@@ -25,11 +25,34 @@
     const hud = createHud(document.getElementById("hud-stage"), client);
     window.__OPENDIVE_HUD__ = hud;
     // A nonactivating macOS panel can become key without a DOM focus event.
-    window.__TAURI__?.event?.listen("hud-focus-changed", ({ payload }) => {
+    const tauriEvent = window.__TAURI__?.event;
+    tauriEvent?.listen("hud-focus-changed", ({ payload }) => {
       if (payload && !hud.getState().isHudFocused) {
         hud.focus();
         client.sendHudFocusChanged(true);
       }
+    });
+    const activateHudFromHotkey = () => {
+      const current = hud.getState();
+      if (current.commandOpen && current.isHudFocused) {
+        hud.setCommand(false);
+        return;
+      }
+      hud.focus();
+      hud.setCommand(true);
+      client.sendHudFocusChanged(true);
+    };
+    tauriEvent?.listen("hotkey-ctrl-space", activateHudFromHotkey);
+    tauriEvent?.listen("tray-show-hud", () => {
+      hud.focus();
+      hud.setCommand(true);
+      client.sendHudFocusChanged(true);
+    });
+    tauriEvent?.listen("tray-abort", () => {
+      client.sendAbortRequest("user_click");
+    });
+    tauriEvent?.listen("sidecar-restarted", () => {
+      client.reconnectNow();
     });
     void client.start();
   </script>

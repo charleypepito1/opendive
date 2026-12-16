@@ -169,9 +169,11 @@ mod fallback {
         let window = app
             .get_webview_window(HUD_PILL_LABEL)
             .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+        let _ = window.unminimize();
         window.show().map_err(|err| err.to_string())?;
         if make_key {
             window.set_focus().map_err(|err| err.to_string())?;
+            let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, true);
         }
         Ok(())
     }

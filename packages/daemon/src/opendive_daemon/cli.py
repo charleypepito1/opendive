@@ -76,6 +76,21 @@ def build_parser() -> argparse.ArgumentParser:
     mode = rtr_p.add_mutually_exclusive_group()
     mode.add_argument("--offline", action="store_true", default=True, help="Use offline fixtures.")
     mode.add_argument("--live", action="store_true", help="Query live SystemOneClient endpoints.")
+
+    setup_p = subparsers.add_parser(
+        "setup", help="Scan host PC hardware/models and run one-click guided setup installation."
+    )
+    setup_p.add_argument("--scan", action="store_true", help="Scan PC hardware, mics, and models (JSON).")
+    setup_p.add_argument("--needs-setup", action="store_true", help="Print JSON needs_setup flag.")
+    setup_p.add_argument("--install", action="store_true", help="Download models and write config (NDJSON).")
+    setup_p.add_argument("--profile", default="free_hybrid", help="Profile to install.")
+    setup_p.add_argument("--moonshine", default="small", help="Moonshine variant (small|tiny).")
+    setup_p.add_argument("--input-device", default=None, help="Preferred microphone name.")
+    setup_p.add_argument("--provider-mode", default=None, help="Router provider mode.")
+    setup_p.add_argument("--install-ocu", action="store_true", help="Also install ocu via npm.")
+    setup_p.add_argument("--secrets-stdin", action="store_true", help="Read optional JSON secrets from stdin.")
+    setup_p.add_argument("--config", type=Path, default=None, help="Override config.toml output path.")
+    setup_p.add_argument("--cache-dir", type=Path, default=None, help="Override model cache directory.")
     return parser
 
 
@@ -154,6 +169,42 @@ def main(argv: Sequence[str] | None = None) -> int:
             output_fn=print,
         )
         return EXIT_OK if report.oos_rejection_rate >= TARGET_OOS_REJECTION else EXIT_ERROR
+
+    if args.command == "setup":
+        import json as _json
+
+        from opendive_daemon.setup_wizard import run_setup_install, scan_pc
+
+        if args.install:
+            secrets: dict[str, str] | None = None
+            if args.secrets_stdin:
+                raw_stdin = sys.stdin.read().strip()
+                if raw_stdin:
+                    parsed = _json.loads(raw_stdin)
+                    if isinstance(parsed, dict):
+                        secrets = {str(k): str(v) for k, v in parsed.items()}
+            try:
+                run_setup_install(
+                    profile=str(args.profile),
+                    moonshine=str(args.moonshine),
+                    input_device=args.input_device,
+                    provider_mode=args.provider_mode,
+                    install_ocu=bool(args.install_ocu),
+                    config_path=args.config,
+                    cache_dir=args.cache_dir,
+                    secrets=secrets,
+                )
+                return EXIT_OK
+            except Exception as exc:
+                print(_json.dumps({"type": "error", "message": str(exc)}), flush=True)
+                return EXIT_ERROR
+
+        report = scan_pc(config_path=args.config, cache_dir=args.cache_dir)
+        if args.needs_setup:
+            print(_json.dumps({"needs_setup": report["needs_setup"], "audio_models_ready": report["audio_models_ready"]}))
+        else:
+            print(_json.dumps(report, indent=2))
+        return EXIT_OK
 
     parser.print_help()
     return EXIT_ERROR

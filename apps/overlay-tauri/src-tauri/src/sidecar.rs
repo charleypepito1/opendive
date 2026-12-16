@@ -73,19 +73,37 @@ pub struct DaemonSidecar {
     child: Mutex<Option<Child>>,
 }
 
+/// Resolve the `opendive` daemon CLI executable (`OPENDIVE_DAEMON_BIN` or `"opendive"`).
+pub fn resolve_daemon_bin() -> String {
+    env::var(DAEMON_BIN_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_DAEMON_BIN.to_string())
+}
+
 impl DaemonSidecar {
     /// Spawn `opendive run --ws --port 0` and parse the startup `WsHandshake`.
     pub fn spawn() -> Result<Self, String> {
-        let bin = env::var(DAEMON_BIN_ENV)
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_DAEMON_BIN.to_string());
+        let bin = resolve_daemon_bin();
 
         let mut cmd = Command::new(&bin);
         cmd.args(["run", "--ws", "--port", "0"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+
+        if let Ok(cfg) = env::var("OPENDIVE_CONFIG") {
+            let trimmed = cfg.trim();
+            if !trimmed.is_empty() {
+                cmd.args(["--config", trimmed]);
+            }
+        }
+        if let Ok(macros) = env::var("OPENDIVE_MACROS") {
+            let trimmed = macros.trim();
+            if !trimmed.is_empty() {
+                cmd.args(["--macros", trimmed]);
+            }
+        }
 
         #[cfg(target_os = "windows")]
         {
@@ -230,6 +248,22 @@ impl SidecarState {
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(sidecar) = guard.take() {
                 sidecar.shutdown();
+            }
+        }
+    }
+
+    /// Shut down the current sidecar and spawn a fresh one (e.g. after Setup finishes).
+    pub fn restart(&self) -> Result<WsHandshake, String> {
+        self.shutdown();
+        match DaemonSidecar::spawn() {
+            Ok(sidecar) => {
+                let hs = sidecar.handshake();
+                self.set_sidecar(sidecar);
+                Ok(hs)
+            }
+            Err(err) => {
+                self.set_error(err.clone());
+                Err(err)
             }
         }
     }

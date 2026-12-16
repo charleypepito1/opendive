@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenDive Setup</title>
+  <link rel="stylesheet" href="./styles/theme.css">
+  <link rel="stylesheet" href="./styles/setup.css">
+</head>
+<body class="setup-body">
+  <div class="setup-shell">
+    <header class="setup-header">
+      <div class="brand-row">
+        <img src="./icons/opendive-icon.svg" width="24" height="24" alt="" aria-hidden="true">
+        <div>
+          <h1>OpenDive Setup</h1>
+          <p class="muted" id="subtitle">Scanning your PC hardware, microphones, and local models…</p>
+        </div>
+      </div>
+      <button id="btn-rescan" class="btn-secondary" type="button">Rescan PC</button>
+    </header>
+
+    <main class="setup-main">
+      <section class="panel" aria-labelledby="h-scan">
+        <div class="panel-head">
+          <h2 id="h-scan">1. Your PC Hardware</h2>
+          <span class="badge" id="scan-status">Scanning…</span>
+        </div>
+        <div class="hw-grid" id="hw-grid">
+          <div class="hw-card"><span class="hw-label">System</span><strong id="hw-os">—</strong><small id="hw-cpu" class="muted">—</small></div>
+          <div class="hw-card"><span class="hw-label">Memory</span><strong id="hw-ram">—</strong><small id="hw-ram-avail" class="muted">—</small></div>
+          <div class="hw-card"><span class="hw-label">GPU</span><strong id="hw-gpu">—</strong><small id="hw-vram" class="muted">—</small></div>
+          <div class="hw-card"><span class="hw-label">Storage</span><strong id="hw-disk">—</strong><small id="hw-cache" class="muted">—</small></div>
+        </div>
+        <div class="rec-banner" id="rec-banner" hidden>
+          <span class="rec-tag">Recommended for your PC</span>
+          <p id="rec-rationale"></p>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="h-build">
+        <div class="panel-head">
+          <h2 id="h-build">2. Choose Your Build</h2>
+          <div class="seg-toggle" role="group" aria-label="Speech model size">
+            <button type="button" class="seg-btn active" data-moonshine="small">Moonshine Small (Best Accuracy)</button>
+            <button type="button" class="seg-btn" data-moonshine="tiny">Moonshine Tiny (Lightest)</button>
+          </div>
+        </div>
+        <div class="profile-grid" id="profile-grid"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="h-audio">
+        <div class="panel-head">
+          <h2 id="h-audio">3. Microphone &amp; AI Router</h2>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Microphone (Double-clap &amp; Voice)</span>
+            <select id="mic-select"></select>
+            <small id="mic-hint" class="muted">Wired or built-in microphones avoid Bluetooth HFP audio degradation.</small>
+          </label>
+          <label class="field">
+            <span class="field-label">Natural-Language Router (System-1)</span>
+            <select id="provider-select">
+              <option value="tier0_only">Local Audio + Fast-Path Commands (Zero Keys Needed)</option>
+              <option value="cloudflare">Cloudflare Workers AI — clef-flash (Free Tier)</option>
+              <option value="openrouter">OpenRouter — typesafe/jev-1.14</option>
+              <option value="local_llama">Local llama-server (127.0.0.1:8080)</option>
+            </select>
+            <small id="provider-hint" class="muted">Fast-path commands, double-clap, and speech-to-text always run 100% locally.</small>
+          </label>
+        </div>
+
+        <div class="secrets-box" id="secrets-cloudflare" hidden>
+          <label class="field">
+            <span class="field-label">CLOUDFLARE_ACCOUNT_ID</span>
+            <input id="cf-account" type="text" placeholder="Optional — stored locally in ~/.config/opendive/.env" autocomplete="off">
+          </label>
+          <label class="field">
+            <span class="field-label">CLOUDFLARE_API_TOKEN</span>
+            <input id="cf-token" type="password" placeholder="Optional API token" autocomplete="off">
+          </label>
+        </div>
+
+        <div class="secrets-box" id="secrets-openrouter" hidden>
+          <label class="field">
+            <span class="field-label">OPENROUTER_API_KEY</span>
+            <input id="or-key" type="password" placeholder="sk-or-… (stored locally in ~/.config/opendive/.env)" autocomplete="off">
+          </label>
+        </div>
+
+        <label class="check-row" id="ocu-row">
+          <input type="checkbox" id="chk-ocu">
+          <span>Also install <code>open-computer-use</code> (<code>ocu</code>) desktop automation MCP via npm</span>
+          <span class="badge" id="ocu-badge">Checking…</span>
+        </label>
+      </section>
+
+      <section class="panel" id="progress-panel" hidden aria-live="polite">
+        <div class="panel-head">
+          <h2 id="progress-title">Installing…</h2>
+          <code id="progress-pct">0%</code>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+        <p class="muted mono progress-detail" id="progress-detail">Preparing download…</p>
+      </section>
+
+      <section class="panel error-panel" id="error-panel" hidden role="alert">
+        <strong>Setup Error</strong>
+        <p id="error-message"></p>
+      </section>
+    </main>
+
+    <footer class="setup-footer">
+      <span class="muted mono" id="footer-summary">Scanning system…</span>
+      <div class="footer-actions">
+        <button id="btn-install" class="btn-primary" type="button" disabled>Install Recommended</button>
+        <button id="btn-launch" class="btn-primary" type="button" hidden>Start OpenDive</button>
+      </div>
+    </footer>
+  </div>
+  <script src="./js/setup.js"></script>
+</body>
+</html>

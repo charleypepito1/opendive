@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import queue
 import signal
 import threading
@@ -33,6 +34,11 @@ from opendive_audio import (
 )
 from opendive_audio.moonshine_stt import cache_models_root
 from opendive_daemon.headless import HeadlessDaemon
+from opendive_daemon.setup_wizard import (
+    build_live_systemone_client,
+    resolve_default_config_path,
+    resolve_default_macros_path,
+)
 from opendive_daemon.telemetry import LatencyLogger
 from opendive_daemon.ws_server import LoopbackWsServer
 from opendive_os import OSAdapter, get_os_adapter
@@ -40,10 +46,13 @@ from opendive_protocol.actions import MacrosFile
 from opendive_protocol.config import OpenDiveConfig, load_config, load_macros
 from opendive_protocol.events import (
     AbortRequestEvent,
+    AudioLevelEvent,
     ClientEvent,
     ConfirmDecisionEvent,
     DaemonState,
+    HudFocusChangedEvent,
     ServerEvent,
+    TranscriptUpdateEvent,
     TriggerSource,
     TypedCommandEvent,
 )
@@ -99,8 +108,22 @@ class AudioPipelineRunner:
                 self.play_earcon("arm" if prev == DaemonState.IDLE else "abort")
 
         if self.speech_branch is not None:
+            if (
+                self.daemon.fsm.state in {DaemonState.ARMED, DaemonState.DICTATING}
+                and self._frames_processed % 3 == 0
+            ):
+                self._emit_audio_level(split.branch_b)
             utterances = self.speech_branch.process_frame(split.branch_b, self.daemon.fsm.state)
             for utt in utterances:
+                if self.daemon.on_event is not None:
+                    self.daemon.on_event(
+                        TranscriptUpdateEvent(
+                            text=utt.text,
+                            is_final=True,
+                            source=utt.trigger_source,
+                            latency_ms=max(0.0, float(utt.stt_ms)),
+                        )
+                    )
                 outcome = self.daemon.on_utterance(
                     utt.text,
                     utt.trigger_source,
@@ -113,6 +136,29 @@ class AudioPipelineRunner:
 
         if self._frames_processed % 100 == 0:
             self.tts.unload_if_idle()
+
+    def _emit_audio_level(self, frame: np.ndarray) -> None:
+        if self.daemon.on_event is None or frame.size == 0:
+            return
+        arr = np.asarray(frame, dtype=np.float32)
+        if np.issubdtype(frame.dtype, np.integer):
+            arr = arr / 32768.0
+        peak = float(min(1.0, np.max(np.abs(arr))))
+        rms = float(np.sqrt(np.mean(arr * arr)))
+        rms_db = 20.0 * math.log10(max(rms, 1e-6))
+        spec = np.abs(np.fft.rfft(arr))
+        bins = np.array_split(spec[1:], 8) if spec.size > 8 else [spec]
+        bands = [float(min(1.0, np.mean(b) * 0.15)) if b.size else 0.0 for b in bins]
+        is_speech = rms > 0.015
+        self.daemon.on_event(
+            AudioLevelEvent(
+                rms_db=round(rms_db, 2),
+                peak=round(peak, 4),
+                bands=[round(v, 4) for v in bands],
+                vad_prob=0.8 if is_speech else 0.1,
+                is_speech=is_speech,
+            )
+        )
 
     def _pump_loop(self) -> None:
         assert self.stream is not None
@@ -200,9 +246,14 @@ def run_headless_loop(
     stop_event: threading.Event | None = None,
 ) -> int:
     """Entrypoint callable from ``opendive run --headless`` with clean SIGINT/SIGTERM handling."""
-    config = load_config(config_path) if config_path is not None else OpenDiveConfig()
-    macros = load_macros(macros_path) if macros_path is not None else MacrosFile()
+    resolved_cfg_path = resolve_default_config_path(config_path)
+    config = load_config(resolved_cfg_path) if resolved_cfg_path is not None else OpenDiveConfig()
+    resolved_macros_path = resolve_default_macros_path(macros_path, config=config)
+    macros = load_macros(resolved_macros_path) if resolved_macros_path is not None else MacrosFile()
     resolved_adapter = adapter if adapter is not None else (None if dry_run else get_os_adapter())
+    resolved_client = (
+        systemone_client if systemone_client is not None else build_live_systemone_client(config)
+    )
 
     clap_detector: ClapDetector | None = None
     speech_branch: SpeechBranch | None = None
@@ -215,7 +266,7 @@ def run_headless_loop(
         config=config,
         macros=macros,
         adapter=resolved_adapter,
-        systemone_client=systemone_client,
+        systemone_client=resolved_client,
         speech_branch=speech_branch,
         latency_logger=LatencyLogger(latency_log),
         dry_run=dry_run,
@@ -274,9 +325,12 @@ async def run_ws_server_loop(
     adapter: OSAdapter | None = None,
 ) -> int:
     """Run the authenticated loopback WebSocket daemon for the Tauri v2 overlay sidecar."""
-    config = load_config(config_path) if config_path is not None else OpenDiveConfig()
-    macros = load_macros(macros_path) if macros_path is not None else MacrosFile()
+    resolved_cfg_path = resolve_default_config_path(config_path)
+    config = load_config(resolved_cfg_path) if resolved_cfg_path is not None else OpenDiveConfig()
+    resolved_macros_path = resolve_default_macros_path(macros_path, config=config)
+    macros = load_macros(resolved_macros_path) if resolved_macros_path is not None else MacrosFile()
     resolved_adapter = adapter if adapter is not None else (None if dry_run else get_os_adapter())
+    resolved_client = build_live_systemone_client(config)
 
     loop = asyncio.get_running_loop()
     shutdown_evt = asyncio.Event()
@@ -291,11 +345,14 @@ async def run_ws_server_loop(
         config=config,
         macros=macros,
         adapter=resolved_adapter,
+        systemone_client=resolved_client,
         latency_logger=LatencyLogger(latency_log),
         dry_run=dry_run,
         on_event=_on_daemon_event,
     )
     daemon.refresh_keyterms()
+
+    audio_runner_ref: list[AudioPipelineRunner | None] = [None]
 
     async def _on_client_event(event: ClientEvent) -> None:
         if isinstance(event, TypedCommandEvent):
@@ -305,6 +362,14 @@ async def run_ws_server_loop(
             daemon.confirm_red(event.action_id, approved=(event.decision == "approve"))
         elif isinstance(event, AbortRequestEvent):
             daemon.on_abort(event.reason)
+        elif (
+            isinstance(event, HudFocusChangedEvent)
+            and event.focused
+            and audio_runner_ref[0] is not None
+            and daemon.fsm.state == DaemonState.IDLE
+        ):
+            _on_daemon_event(daemon.fsm.arm(TriggerSource.HOTKEY, reason="hotkey_ctrl_space"))
+            audio_runner_ref[0].play_earcon("arm")
 
     bind_port = config.overlay.ws_port if port is None else port
     server = LoopbackWsServer(
@@ -325,6 +390,7 @@ async def run_ws_server_loop(
             clap_detector=clap_detector,
             speech_branch=speech_branch,
         )
+        audio_runner_ref[0] = audio_runner
 
     await server.start()
     if stdin_watchdog:

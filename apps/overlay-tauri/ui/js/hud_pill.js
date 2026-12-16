@@ -8,10 +8,13 @@ function createHud(stage, client, timers = window) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const $ = id => stage.querySelector("#" + id);
 
+  const isMac = /mac/i.test(navigator.platform || navigator.userAgent || "");
+  const modKey = isMac ? "⌘D" : "Ctrl+D";
+
   // Static markup only. All daemon content is inserted as text.
   stage.innerHTML = `
     <button id="btn-command" aria-label="Type a command" aria-keyshortcuts="Meta+D Control+D">
-      <span><kbd>Ctrl+Space</kbd><kbd>⌘D</kbd></span>
+      <span><kbd>Ctrl+Space</kbd><kbd>${modKey}</kbd></span>
     </button>
     <div id="hud-pill" class="hud-strip" role="status" hidden>
       <canvas id="voice-trace" aria-hidden="true"></canvas>
@@ -26,8 +29,8 @@ function createHud(stage, client, timers = window) {
     </div>
     <div id="context-strip" class="hud-strip" hidden><span id="context-text"></span></div>
     <form id="command-bar" class="hud-sheet hud-row" autocomplete="off" hidden>
-      <kbd>⌘D</kbd>
-      <input id="command-input" aria-label="Command" placeholder="Type a command" spellcheck="false">
+      <kbd>${modKey}</kbd>
+      <input id="command-input" aria-label="Command" placeholder="Type a command or speak" spellcheck="false">
       <button type="submit">Run <kbd>↵</kbd></button>
       <button type="button" id="command-close" aria-label="Close command bar"><kbd>Esc</kbd></button>
     </form>
@@ -383,7 +386,7 @@ function createHud(stage, client, timers = window) {
   });
 
   reset();
-  return { client, dispatchEvent, reset, focus, resignKey, getState: () => ({
+  return { client, dispatchEvent, reset, focus, resignKey, setCommand, getState: () => ({
     daemonState: state, activeConfirm: pending, commandOpen: command, isHudFocused: focused,
   }) };
 }

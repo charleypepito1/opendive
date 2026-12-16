@@ -1,0 +1,219 @@
+//! Dynamic First-Run PC Scanner & Guided Setup Window for OpenDive.
+//!
+//! Launches `setup.html` in a standard native window (without modifying
+//! `tauri.conf.json`'s two-window overlay contract) and streams hardware scan
+//! and SHA256-verified model download progress from `opendive setup`.
+
+use std::collections::HashMap;
+use std::env;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+use std::thread;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
+
+use crate::sidecar::resolve_daemon_bin;
+
+/// Window label for the dynamic Setup & Model Installer window.
+pub const SETUP_WINDOW_LABEL: &str = "setup-wizard";
+
+/// Tauri event emitted to `setup-wizard` for every NDJSON progress event.
+pub const SETUP_PROGRESS_EVENT: &str = "setup-event";
+
+/// Request payload sent from `setup.html` when the user clicks Install.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetupInstallRequest {
+    pub profile: String,
+    pub moonshine: String,
+    pub input_device: Option<String>,
+    pub provider_mode: Option<String>,
+    #[serde(default)]
+    pub install_ocu: bool,
+    #[serde(default)]
+    pub secrets: HashMap<String, String>,
+}
+
+fn configure_hidden_command(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// Open (or focus if already open) the guided Setup & Model Installer window.
+pub fn open_setup_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(SETUP_WINDOW_LABEL) {
+        let _ = win.unminimize();
+        win.show().map_err(|err| err.to_string())?;
+        win.set_focus().map_err(|err| err.to_string())?;
+        return Ok(());
+    }
+
+    WebviewWindowBuilder::new(
+        app,
+        SETUP_WINDOW_LABEL,
+        WebviewUrl::App("setup.html".into()),
+    )
+    .title("OpenDive Setup")
+    .inner_size(780.0, 700.0)
+    .min_inner_size(640.0, 560.0)
+    .center()
+    .resizable(true)
+    .decorations(true)
+    .build()
+    .map_err(|err| format!("failed to open setup window: {}", err))?;
+
+    Ok(())
+}
+
+/// Fast startup check deciding whether to auto-open Setup on first run.
+pub fn needs_first_run_setup() -> bool {
+    if matches!(
+        env::var("OPENDIVE_SKIP_SETUP").ok().as_deref(),
+        Some("1") | Some("true") | Some("TRUE")
+    ) {
+        return false;
+    }
+    let bin = resolve_daemon_bin();
+    let mut cmd = Command::new(&bin);
+    cmd.args(["setup", "--needs-setup"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    configure_hidden_command(&mut cmd);
+
+    let Ok(output) = cmd.output() else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .ok()
+        .and_then(|v| v.get("needs_setup").and_then(|b| b.as_bool()))
+        .unwrap_or(false)
+}
+
+/// Execute `opendive setup --scan` and return the parsed JSON PC hardware/model report.
+pub fn run_pc_scan() -> Result<serde_json::Value, String> {
+    let bin = resolve_daemon_bin();
+    let mut cmd = Command::new(&bin);
+    cmd.args(["setup", "--scan"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_hidden_command(&mut cmd);
+
+    let output = cmd
+        .output()
+        .map_err(|err| format!("failed to run '{}' setup --scan: {}", bin, err))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("setup scan failed: {}", stderr.trim()));
+    }
+    serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .map_err(|err| format!("invalid JSON from setup scan: {}", err))
+}
+
+/// Spawn `opendive setup --install` in a background thread and stream NDJSON events to `setup-wizard`.
+pub fn start_setup_install<R: Runtime>(
+    app: AppHandle<R>,
+    req: SetupInstallRequest,
+) -> Result<(), String> {
+    let bin = resolve_daemon_bin();
+    thread::Builder::new()
+        .name("opendive-setup-install".to_string())
+        .spawn(move || {
+            let mut cmd = Command::new(&bin);
+            cmd.args([
+                "setup",
+                "--install",
+                "--profile",
+                &req.profile,
+                "--moonshine",
+                &req.moonshine,
+                "--secrets-stdin",
+            ]);
+            if let Some(ref mic) = req.input_device {
+                let trimmed = mic.trim();
+                if !trimmed.is_empty() {
+                    cmd.args(["--input-device", trimmed]);
+                }
+            }
+            if let Some(ref mode) = req.provider_mode {
+                let trimmed = mode.trim();
+                if !trimmed.is_empty() {
+                    cmd.args(["--provider-mode", trimmed]);
+                }
+            }
+            if req.install_ocu {
+                cmd.arg("--install-ocu");
+            }
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            configure_hidden_command(&mut cmd);
+
+            let mut child = match cmd.spawn() {
+                Ok(child) => child,
+                Err(err) => {
+                    let _ = app.emit_to(
+                        SETUP_WINDOW_LABEL,
+                        SETUP_PROGRESS_EVENT,
+                        serde_json::json!({"type": "error", "message": format!("failed to launch installer: {}", err)}),
+                    );
+                    return;
+                }
+            };
+
+            if let Some(mut stdin) = child.stdin.take() {
+                if let Ok(payload) = serde_json::to_string(&req.secrets) {
+                    let _ = stdin.write_all(payload.as_bytes());
+                }
+            }
+
+            let mut saw_terminal = false;
+            if let Some(stdout) = child.stdout.take() {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                        if matches!(
+                            val.get("type").and_then(|t| t.as_str()),
+                            Some("done") | Some("error")
+                        ) {
+                            saw_terminal = true;
+                        }
+                        let _ = app.emit_to(SETUP_WINDOW_LABEL, SETUP_PROGRESS_EVENT, val);
+                    }
+                }
+            }
+
+            let status = child.wait();
+            if !saw_terminal {
+                let msg = match status {
+                    Ok(s) if s.success() => return,
+                    Ok(s) => format!("installer exited with status {}", s),
+                    Err(err) => format!("failed waiting for installer: {}", err),
+                };
+                let _ = app.emit_to(
+                    SETUP_WINDOW_LABEL,
+                    SETUP_PROGRESS_EVENT,
+                    serde_json::json!({"type": "error", "message": msg}),
+                );
+            }
+        })
+        .map_err(|err| format!("failed spawning setup thread: {}", err))?;
+
+    Ok(())
+}

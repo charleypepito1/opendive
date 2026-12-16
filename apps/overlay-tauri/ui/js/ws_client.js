@@ -169,6 +169,24 @@ export class OpenDiveWsClient {
     await this._connect();
   }
 
+  reconnectNow() {
+    if (this._destroyed) return;
+    if (this._reconnectTimer !== null) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
+    this._reconnectAttempt = 0;
+    if (this._ws) {
+      try {
+        this._ws.close(1000, "sidecar_restarted");
+      } catch {
+        // Ignore close errors during reconnect.
+      }
+      this._ws = null;
+    }
+    void this._connect();
+  }
+
   destroy() {
     this._destroyed = true;
     if (this._reconnectTimer !== null) {

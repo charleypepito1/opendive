@@ -24,6 +24,9 @@
     });
     const overlay = createOverlay(document.getElementById("overlay-root"));
     window.__OPENDIVE_OVERLAY__ = { client, ...overlay };
+    window.__TAURI__?.event?.listen("sidecar-restarted", () => {
+      client.reconnectNow();
+    });
     void client.start();
   </script>
 </body>

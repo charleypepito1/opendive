@@ -15,6 +15,7 @@ use crate::sidecar::SidecarState;
 const MENU_SHOW_HUD: &str = "show-hud";
 const MENU_HIDE_HUD: &str = "hide-hud";
 const MENU_ABORT_TASK: &str = "abort-task";
+const MENU_OPEN_SETUP: &str = "open-setup";
 const MENU_TOGGLE_AUTOSTART: &str = "toggle-autostart";
 const MENU_QUIT: &str = "quit";
 
@@ -35,6 +36,13 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let setup_item = MenuItem::with_id(
+        app,
+        MENU_OPEN_SETUP,
+        "Setup & Models…",
+        true,
+        None::<&str>,
+    )?;
     let autostart_item = MenuItem::with_id(
         app,
         MENU_TOGGLE_AUTOSTART,
@@ -51,6 +59,7 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             &show_item,
             &hide_item,
             &abort_item,
+            &setup_item,
             &autostart_item,
             &separator,
             &quit_item,
@@ -94,6 +103,9 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
         }
         MENU_ABORT_TASK => {
             let _ = app.emit_to(HUD_PILL_LABEL, "tray-abort", ());
+        }
+        MENU_OPEN_SETUP => {
+            let _ = crate::setup::open_setup_window(app);
         }
         MENU_TOGGLE_AUTOSTART => {
             let autostart = app.autolaunch();

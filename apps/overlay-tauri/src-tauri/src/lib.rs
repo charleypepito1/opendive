@@ -10,6 +10,7 @@
 //!   to `hud-pill` frontend focus and is NEVER registered globally).
 
 pub mod panel_macos;
+pub mod setup;
 pub mod sidecar;
 pub mod tray;
 
@@ -40,9 +41,15 @@ const HUD_PILL_TOP_MARGIN: f64 = 24.0;
 /// Tauri IPC commands scoped in a submodule so `#[tauri::command]`'s crate-root
 /// macro exports never collide with `pub` re-exports in `lib.rs` (E0255).
 pub mod commands {
-    use tauri::{AppHandle, State};
+    use tauri::{AppHandle, Emitter, Manager, State};
 
-    use crate::panel_macos::{hide_hud_panel, set_hud_panel_focus, show_hud_panel};
+    use crate::panel_macos::{
+        hide_hud_panel, set_hud_panel_focus, show_hud_panel, HUD_PILL_LABEL, OVERLAY_CANVAS_LABEL,
+    };
+    use crate::setup::{
+        open_setup_window, run_pc_scan, start_setup_install as spawn_setup_install,
+        SetupInstallRequest, SETUP_WINDOW_LABEL,
+    };
     use crate::sidecar::{SidecarState, WsHandshake};
 
     /// Return the authenticated loopback WebSocket handshake (`ws_url`, `host`,
@@ -68,6 +75,50 @@ pub mod commands {
     #[tauri::command]
     pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> {
         set_hud_panel_focus(&app, focused)
+    }
+
+    /// Scan host hardware, microphones, model cache, and optional tools for the Setup UI.
+    #[tauri::command]
+    pub async fn scan_pc_setup() -> Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(run_pc_scan)
+            .await
+            .map_err(|err| format!("pc scan task failed: {}", err))?
+    }
+
+    /// Start streaming model downloads and config generation from the Setup UI.
+    #[tauri::command]
+    pub fn start_setup_install(
+        app: AppHandle,
+        request: SetupInstallRequest,
+    ) -> Result<(), String> {
+        spawn_setup_install(app, request)
+    }
+
+    /// Open (or focus) the Setup & Model Installer window.
+    #[tauri::command]
+    pub fn open_setup_wizard(app: AppHandle) -> Result<(), String> {
+        open_setup_window(&app)
+    }
+
+    /// Restart the daemon sidecar with newly installed models/config, close Setup, and show HUD.
+    #[tauri::command]
+    pub async fn finish_setup_and_launch(app: AppHandle) -> Result<(), String> {
+        let restart_app = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let state = restart_app.state::<SidecarState>();
+            if let Err(err) = state.restart() {
+                eprintln!("[opendive-overlay] sidecar restart warning: {}", err);
+            }
+        })
+        .await;
+        let _ = app.emit_to(HUD_PILL_LABEL, "sidecar-restarted", ());
+        let _ = app.emit_to(OVERLAY_CANVAS_LABEL, "sidecar-restarted", ());
+        if let Some(win) = app.get_webview_window(SETUP_WINDOW_LABEL) {
+            let _ = win.close();
+        }
+        let _ = show_hud_panel(&app, true);
+        let _ = app.emit_to(HUD_PILL_LABEL, "tray-show-hud", ());
+        Ok(())
     }
 }
 
@@ -153,7 +204,11 @@ pub fn run() {
             commands::get_ws_handshake,
             commands::show_hud_pill,
             commands::hide_hud_pill,
-            commands::set_hud_focus
+            commands::set_hud_focus,
+            commands::scan_pc_setup,
+            commands::start_setup_install,
+            commands::open_setup_wizard,
+            commands::finish_setup_and_launch
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -164,6 +219,15 @@ pub fn run() {
             if let Err(err) = register_global_ctrl_space(handle) {
                 eprintln!("[opendive-overlay] global shortcut warning: {}", err);
             }
+            let first_run_handle = handle.clone();
+            std::thread::spawn(move || {
+                if setup::needs_first_run_setup() {
+                    let main_handle = first_run_handle.clone();
+                    let _ = first_run_handle.run_on_main_thread(move || {
+                        let _ = setup::open_setup_window(&main_handle);
+                    });
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!())
