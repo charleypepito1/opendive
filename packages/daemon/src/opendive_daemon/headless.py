@@ -94,6 +94,7 @@ class HeadlessDaemon:
         self.pending_confirmation: PendingConfirmation | None = None
         self.recent_actions: list[str] = []
         self.action_memory = RecentActionMemory()
+        self._armed_trigger: TriggerSource | None = None
 
     def set_mode(
         self,
@@ -186,6 +187,7 @@ class HeadlessDaemon:
     def on_double_clap(self) -> StateChangedEvent | None:
         """Arm in ``IDLE``; instant abort in ``EXECUTING`` or any active non-ARMED state."""
         if self.fsm.state == DaemonState.IDLE:
+            self._armed_trigger = TriggerSource.CLAP
             event = self.fsm.arm(TriggerSource.CLAP, reason="double_clap")
             self._emit(event)
             self.latency_logger.log(stage="armed_clap", tier="clap")
@@ -457,9 +459,17 @@ class HeadlessDaemon:
             )
 
         started = time.perf_counter()
+        effective_source = trigger_source
+        if (
+            self.fsm.state == DaemonState.ARMED
+            and trigger_source == TriggerSource.VOICE
+            and self._armed_trigger is not None
+        ):
+            effective_source = self._armed_trigger
         if self.fsm.state == DaemonState.IDLE:
-            self._emit(self.fsm.arm(trigger_source, reason=f"utterance:{trigger_source}"))
+            self._emit(self.fsm.arm(effective_source, reason=f"utterance:{effective_source}"))
         if self.fsm.state == DaemonState.ARMED:
+            self._armed_trigger = None
             self._emit(self.fsm.begin_routing("utterance_received"))
         elif self.fsm.state == DaemonState.EXECUTING:
             if self.agent_loop is not None:
@@ -467,15 +477,15 @@ class HeadlessDaemon:
                 self.agent_loop.steerer.cancelled_event.set()
             self._emit(self.fsm.steer_mid_task("spoken_steer"))
 
-        probe = self._build_probe(cleaned, trigger_source)
+        probe = self._build_probe(cleaned, effective_source)
         t_route = time.perf_counter()
-        plan = self.action_memory.match_followup(cleaned, trigger_source=trigger_source) or match_fastpath(
+        plan = self.action_memory.match_followup(cleaned, trigger_source=effective_source) or match_fastpath(
             cleaned, macros=self.macros, apps=self.apps,
-            trigger_source=trigger_source, min_score=float(self.config.router.tier0_rapidfuzz_min),
+            trigger_source=effective_source, min_score=float(self.config.router.tier0_rapidfuzz_min),
         )
         if plan is not None:
-            return self._dispatch_fastpath(plan, probe, cleaned, trigger_source, stt_ms, t_route, started)
-        return self._dispatch_systemone(probe, cleaned, trigger_source, stt_ms, t_route, started)
+            return self._dispatch_fastpath(plan, probe, cleaned, effective_source, stt_ms, t_route, started)
+        return self._dispatch_systemone(probe, cleaned, effective_source, stt_ms, t_route, started)
 
     def _dispatch_fastpath(
         self, plan: ActionPlan, probe: ContextProbe, cleaned: str,

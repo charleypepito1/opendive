@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import shutil
 import subprocess
@@ -188,4 +189,73 @@ def focus_browser_tab(query: str, *, timeout_s: float = 5.0) -> AdapterResult:
     return AdapterResult(ok=False, code="tab_not_found", message=f"No open tab or window matching '{cleaned}'")
 
 
-__all__ = ["focus_browser_tab"]
+def scroll_viewport(direction: str = "down", amount: int = 360) -> AdapterResult:
+    """Instant native OS mouse-wheel scroll (down/up) for Tier-1.5 fast-path."""
+    down = direction.strip().lower() != "up"
+    delta = -abs(int(amount)) if down else abs(int(amount))
+
+    if sys.platform == "win32":
+        try:
+            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            mouseeventf_wheel = 0x0800
+            user32.mouse_event(mouseeventf_wheel, 0, 0, delta, 0)
+            return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'}")
+        except Exception as exc:
+            return AdapterResult(ok=False, code="scroll_error", message=f"Scroll failed: {exc}")
+
+    if sys.platform == "darwin":
+        try:
+            cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+            create = cg.CGEventCreateScrollWheelEvent
+            create.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32]
+            create.restype = ctypes.c_void_p
+            post = cg.CGEventPost
+            post.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+            release = cf.CFRelease
+            release.argtypes = [ctypes.c_void_p]
+            lines = -max(1, abs(delta) // 60) if down else max(1, abs(delta) // 60)
+            ev = create(None, 1, 1, lines)
+            if ev:
+                post(0, ev)
+                release(ev)
+                return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'}")
+        except Exception as exc:
+            return AdapterResult(ok=False, code="scroll_error", message=f"Scroll failed: {exc}")
+
+    if shutil.which("xdotool"):
+        btn = "5" if down else "4"
+        repeats = str(max(1, abs(delta) // 120))
+        subprocess.run(["xdotool", "click", "--repeat", repeats, btn], check=False, timeout=2.0)
+        return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'}")
+    return AdapterResult(ok=False, code="scroll_unavailable", message="No scroll backend available")
+
+
+def send_viewport_shortcut(command: str) -> AdapterResult:
+    """Instant native OS keyboard shortcut for next_tab / prev_tab / zoom_in / zoom_out."""
+    key_map_win = {
+        "next_tab": (0x11, None, 0x09),        # Ctrl+Tab
+        "prev_tab": (0x11, 0x10, 0x09),        # Ctrl+Shift+Tab
+        "zoom_in": (0x11, None, 0xBB),         # Ctrl+=
+        "zoom_out": (0x11, None, 0xBD),        # Ctrl+-
+    }
+    if sys.platform == "win32" and command in key_map_win:
+        try:
+            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            keyup = 0x0002
+            mod1, mod2, vk = key_map_win[command]
+            user32.keybd_event(mod1, 0, 0, 0)
+            if mod2:
+                user32.keybd_event(mod2, 0, 0, 0)
+            user32.keybd_event(vk, 0, 0, 0)
+            user32.keybd_event(vk, 0, keyup, 0)
+            if mod2:
+                user32.keybd_event(mod2, 0, keyup, 0)
+            user32.keybd_event(mod1, 0, keyup, 0)
+            return AdapterResult(ok=True, code="ok", message=f"Ran {command.replace('_', ' ')}")
+        except Exception as exc:
+            return AdapterResult(ok=False, code="shortcut_error", message=f"Shortcut failed: {exc}")
+    return AdapterResult(ok=False, code="shortcut_unavailable", message=f"Unsupported shortcut: {command}")
+
+
+__all__ = ["focus_browser_tab", "scroll_viewport", "send_viewport_shortcut"]

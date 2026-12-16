@@ -474,6 +474,7 @@ async def run_ws_server_loop(
             and audio_runner_ref[0] is not None
             and daemon.fsm.state == DaemonState.IDLE
         ):
+            daemon._armed_trigger = TriggerSource.HOTKEY
             _on_daemon_event(daemon.fsm.arm(TriggerSource.HOTKEY, reason="hotkey_ctrl_space"))
             audio_runner_ref[0].play_earcon("arm")
 

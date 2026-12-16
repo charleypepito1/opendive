@@ -90,6 +90,8 @@ def test_whisper_noise_filter_and_discovery(tmp_path: Path) -> None:
 def test_youtube_tab_phrases_match_tier15_focus_tab() -> None:
     for phrase in (
         "open the youtube tab on my screen",
+        "can you open the youtube tab",
+        "could you please open the youtube tab?",
         "switch to the youtube tab",
         "go to my YouTube tab",
         "click on the gmail tab",
@@ -100,6 +102,50 @@ def test_youtube_tab_phrases_match_tier15_focus_tab() -> None:
         assert plan.steps[0].kind == ActionKind.FOCUS_WINDOW
         assert plan.steps[0].params["command"] == "focus_tab"
         assert plan.steps[0].params["tab_query"]
+
+
+def test_polite_scroll_and_explicit_trigger_bypasses_low_directed_prob() -> None:
+    from opendive_protocol.config import ModelThresholds, SafetyConfig
+    from opendive_protocol.events import TriggerSource
+    from opendive_protocol.systemone import ChoiceResult, ScoreResult, SystemOneResult
+    from opendive_router import evaluate_systemone
+
+    for phrase, expected_dir in (
+        ("can you scroll down", "down"),
+        ("please scroll up", "up"),
+        ("scroll down a little", "down"),
+    ):
+        plan = match_fastpath(phrase)
+        assert plan is not None, f"Expected scroll match for {phrase!r}"
+        assert plan.steps[0].kind == ActionKind.WINDOW_MANAGE
+        assert plan.steps[0].params["command"] == "scroll"
+        assert plan.steps[0].params["direction"] == expected_dir
+
+    # When user explicitly pressed Ctrl+Space (HOTKEY) or double-clapped (CLAP),
+    # low_directed_prob from ambient-chatter scoring must NOT reject their command.
+    s1 = SystemOneResult(
+        noul_answers={"is_directed_command": 0.30, "needs_tier2_agent": 0.9},
+        choice_answers={
+            "intent": ChoiceResult(
+                choice="multi_step_task",
+                confidence=0.9,
+                probabilities={"multi_step_task": 0.9, "other_or_unclear": 0.1},
+                top1_prob=0.9,
+                top2_prob=0.1,
+                margin=0.8,
+            )
+        },
+        score_answers={"risk_level": ScoreResult(score=0.0, level_index=0, probabilities=[1.0, 0.0, 0.0])},
+    )
+    thresh = ModelThresholds(directed_min=0.56, choice_min=0.45, margin_min=0.15)
+    dec_hotkey = evaluate_systemone(
+        s1, ContextProbe(utterance="can you do that thing", trigger_source=TriggerSource.HOTKEY), thresh, SafetyConfig()
+    )
+    assert dec_hotkey.accepted is True
+    dec_passive = evaluate_systemone(
+        s1, ContextProbe(utterance="can you do that thing", trigger_source=TriggerSource.VOICE), thresh, SafetyConfig()
+    )
+    assert dec_passive.accepted is False and dec_passive.reason == "low_directed_prob"
 
 
 def test_observe_does_not_spawn_isolated_playwright_on_real_browser() -> None:

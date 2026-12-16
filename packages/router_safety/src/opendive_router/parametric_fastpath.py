@@ -42,11 +42,29 @@ SET_VOLUME_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+POLITE_PREFIX_RE = re.compile(
+    r"^(?:(?:hey\s+opendive|opendive|please|can\s+you|could\s+you|would\s+you|will\s+you|go\s+ahead\s+and)\s*,?\s*)+",
+    flags=re.IGNORECASE,
+)
+
 BROWSER_TAB_FOCUS_RE = re.compile(
     r"^(?:open|switch(?:\s+to)?|go\s+to|focus|show|bring\s+up|click(?:\s+on)?)\s+"
     r"(?:the\s+|my\s+)?(.+?)\s+tab(?:\s+(?:on\s+(?:my\s+)?screen|in\s+\w+|that(?:'s| is)\s+open))?$",
     flags=re.IGNORECASE,
 )
+
+SCROLL_RE = re.compile(
+    r"^(?:scroll|page)\s+(down|up)(?:\s+(a\s+lot|a\s+little|a\s+bit|more|slightly))?$",
+    flags=re.IGNORECASE,
+)
+
+VIEWPORT_SHORTCUTS: dict[str, tuple[str, str]] = {
+    "next tab": ("next_tab", "Switch to next tab"),
+    "previous tab": ("prev_tab", "Switch to previous tab"),
+    "prev tab": ("prev_tab", "Switch to previous tab"),
+    "zoom in": ("zoom_in", "Zoom in"),
+    "zoom out": ("zoom_out", "Zoom out"),
+}
 
 FOLLOWUP_REPEAT_PHRASES: frozenset[str] = frozenset(
     {"again", "do that again", "repeat", "one more time"}
@@ -214,12 +232,16 @@ def match_parametric(
 ) -> ActionPlan | None:
     """Match Tier-1.5 parametric offline commands in < 5 ms, else return ``None``."""
     cleaned = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).strip()
+    cleaned = cleaned.rstrip("?").strip()
     if not cleaned:
         return None
+    normalized = POLITE_PREFIX_RE.sub("", cleaned).strip()
+    if not normalized:
+        normalized = cleaned
 
-    # 0. Open/switch to an already-open browser tab on screen (e.g. "open the youtube tab on my screen").
-    tab_match = BROWSER_TAB_FOCUS_RE.match(cleaned)
-    if tab_match is not None and not any(m in cleaned.lower() for m in (" and ", " then ")):
+    # 0. Open/switch to an already-open browser tab on screen (e.g. "can you open the youtube tab").
+    tab_match = BROWSER_TAB_FOCUS_RE.match(normalized)
+    if tab_match is not None and not any(m in normalized.lower() for m in (" and ", " then ")):
         tab_query = tab_match.group(1).strip()
         if tab_query:
             summary = f"Switch to {tab_query} tab"
@@ -242,6 +264,57 @@ def match_parametric(
                 confidence=1.0,
                 margin=1.0,
             )
+
+    # 0b. Instant viewport scroll ("can you scroll down", "scroll up", "page down").
+    scroll_match = SCROLL_RE.match(normalized)
+    if scroll_match is not None:
+        direction = scroll_match.group(1).lower()
+        modifier = (scroll_match.group(2) or "").lower()
+        amount = 720 if "lot" in modifier else (180 if ("little" in modifier or "bit" in modifier or "slightly" in modifier) else 360)
+        summary = f"Scroll {direction}"
+        step = PlannedStep(
+            step_id="step-1",
+            kind=ActionKind.WINDOW_MANAGE,
+            target=direction,
+            params={"command": "scroll", "direction": direction, "amount": amount},
+            summary=summary,
+            risk=RiskTier.GREEN,
+        )
+        return ActionPlan(
+            action_id=_new_action_id(),
+            utterance=utterance,
+            tier=ExecutionTier.TIER1_5,
+            risk=RiskTier.GREEN,
+            summary=summary,
+            steps=[step],
+            trigger_source=trigger_source,
+            confidence=1.0,
+            margin=1.0,
+        )
+
+    # 0c. Instant viewport tab/zoom shortcuts ("next tab", "zoom in").
+    vp = VIEWPORT_SHORTCUTS.get(normalized.lower())
+    if vp is not None:
+        cmd_key, summary = vp
+        step = PlannedStep(
+            step_id="step-1",
+            kind=ActionKind.WINDOW_MANAGE,
+            target=cmd_key,
+            params={"command": cmd_key},
+            summary=summary,
+            risk=RiskTier.GREEN,
+        )
+        return ActionPlan(
+            action_id=_new_action_id(),
+            utterance=utterance,
+            tier=ExecutionTier.TIER1_5,
+            risk=RiskTier.GREEN,
+            summary=summary,
+            steps=[step],
+            trigger_source=trigger_source,
+            confidence=1.0,
+            margin=1.0,
+        )
 
     if should_escalate(utterance):
         return None

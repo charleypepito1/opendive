@@ -22,7 +22,7 @@ from opendive_protocol.actions import (
     SensitiveBlindfoldConfig,
 )
 from opendive_protocol.config import ModelThresholds, SafetyConfig
-from opendive_protocol.events import ExecutionTier, RiskTier
+from opendive_protocol.events import ExecutionTier, RiskTier, TriggerSource
 from opendive_protocol.systemone import OOS_CHOICE_KEY, SystemOneResult
 
 SCREEN_INSPECTION_INTENTS: frozenset[str] = frozenset({"multi_step_task", "question_or_chat"})
@@ -237,6 +237,11 @@ def _classify_systemone_risk(
     return (RiskTier.GREEN, False, None, False)
 
 
+_EXPLICIT_TRIGGERS: frozenset[TriggerSource] = frozenset(
+    {TriggerSource.TYPED, TriggerSource.HOTKEY, TriggerSource.CLAP, TriggerSource.CLI}
+)
+
+
 def evaluate_systemone(
     result: SystemOneResult,
     probe: ContextProbe,
@@ -281,8 +286,12 @@ def evaluate_systemone(
             return _reject("sensitive_app_blindfold", blocked_by_blindfold=True)
 
     # 3. Fail-closed confidence + margin gate using ONLY parser-derived top1_prob and margin.
+    # Skip ambient-chatter `is_directed_command` rejection when the user explicitly armed
+    # OpenDive via Ctrl+Space hotkey, double-clap, typed command bar, or CLI.
     directed = result.is_directed_command
-    if directed is None or directed < thresholds.directed_min:
+    if probe.trigger_source not in _EXPLICIT_TRIGGERS and (
+        directed is None or directed < thresholds.directed_min
+    ):
         return _reject("low_directed_prob")
 
     if intent is None or intent.choice == OOS_CHOICE_KEY:

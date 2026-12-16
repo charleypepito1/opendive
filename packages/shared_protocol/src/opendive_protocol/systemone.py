@@ -151,11 +151,11 @@ def default_systemone_questions() -> dict[str, NoulQuestion | ChoiceQuestion | S
     return {
         "is_directed_command": NoulQuestion(
             instructions=(
-                "Is the user giving a direct command, dictation request, or question to the "
-                "desktop assistant (including commands starting with 'dictate', 'open', "
-                "'search', 'delete', 'send', 'copy', or questions) rather than casual "
-                "third-party conversation, quoted/reported speech ('he said...', "
-                "'she told me...'), or filler?"
+                "Is the user giving a direct command, polite request ('can you...', 'could you...', "
+                "'please...'), dictation request, or question to the desktop assistant (including "
+                "commands like 'dictate', 'open', 'scroll', 'search', 'delete', 'send', 'copy', "
+                "or questions) rather than casual third-party conversation, quoted/reported speech "
+                "('he said...', 'she told me...'), or filler?"
             ),
         ),
         "intent": ChoiceQuestion(
