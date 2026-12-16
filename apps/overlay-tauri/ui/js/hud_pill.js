@@ -319,11 +319,12 @@ function createHud(stage, client, timers = window) {
       case "action_result":
         if (pending && event.action_id === pending.action_id) clearConfirm();
         if (event.type === "action_result") finished = true;
+        command = false;
         feedback = true;
         $("result-message").textContent = event.action_summary || event.message || event.command || event.status;
         $("result-meta").textContent = event.latency_ms.toFixed(1) + " ms";
         timers.clearTimeout(resultTimer);
-        resultTimer = timers.setTimeout(() => { feedback = false; render(); }, event.type === "tier0_flash" ? 2600 : 3500);
+        resultTimer = timers.setTimeout(() => { feedback = false; render(); }, event.type === "tier0_flash" ? 2600 : 4500);
         break;
       default: return;
     }
