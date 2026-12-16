@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import json
 import queue
 import signal
 import threading
@@ -32,10 +34,19 @@ from opendive_audio import (
 from opendive_audio.moonshine_stt import cache_models_root
 from opendive_daemon.headless import HeadlessDaemon
 from opendive_daemon.telemetry import LatencyLogger
+from opendive_daemon.ws_server import LoopbackWsServer
 from opendive_os import OSAdapter, get_os_adapter
 from opendive_protocol.actions import MacrosFile
 from opendive_protocol.config import OpenDiveConfig, load_config, load_macros
-from opendive_protocol.events import DaemonState, TriggerSource
+from opendive_protocol.events import (
+    AbortRequestEvent,
+    ClientEvent,
+    ConfirmDecisionEvent,
+    DaemonState,
+    ServerEvent,
+    TriggerSource,
+    TypedCommandEvent,
+)
 from opendive_router import SystemOneClient
 
 
@@ -250,4 +261,98 @@ def run_headless_loop(
             signal.signal(sig, prev)
 
 
-__all__ = ["AudioPipelineRunner", "build_local_audio_components", "run_headless_loop"]
+async def run_ws_server_loop(
+    *,
+    config_path: Path | None = None,
+    macros_path: Path | None = None,
+    latency_log: Path | None = None,
+    dry_run: bool = False,
+    no_audio: bool = True,
+    port: int | None = None,
+    stdin_watchdog: bool = True,
+    emit_handshake: bool = True,
+    adapter: OSAdapter | None = None,
+) -> int:
+    """Run the authenticated loopback WebSocket daemon for the Tauri v2 overlay sidecar."""
+    config = load_config(config_path) if config_path is not None else OpenDiveConfig()
+    macros = load_macros(macros_path) if macros_path is not None else MacrosFile()
+    resolved_adapter = adapter if adapter is not None else (None if dry_run else get_os_adapter())
+
+    loop = asyncio.get_running_loop()
+    shutdown_evt = asyncio.Event()
+    server_holder: list[LoopbackWsServer] = []
+
+    def _on_daemon_event(event: Any) -> None:
+        if server_holder:
+            srv = server_holder[0]
+            loop.call_soon_threadsafe(lambda: asyncio.create_task(srv.broadcast(event)))
+
+    daemon = HeadlessDaemon(
+        config=config,
+        macros=macros,
+        adapter=resolved_adapter,
+        latency_logger=LatencyLogger(latency_log),
+        dry_run=dry_run,
+        on_event=_on_daemon_event,
+    )
+    daemon.refresh_keyterms()
+
+    async def _on_client_event(event: ClientEvent) -> None:
+        if isinstance(event, TypedCommandEvent):
+            src = TriggerSource.TYPED if event.source == "hud_pill" else TriggerSource.CLI
+            daemon.on_utterance(event.text, src)
+        elif isinstance(event, ConfirmDecisionEvent):
+            daemon.confirm_red(event.action_id, approved=(event.decision == "approve"))
+        elif isinstance(event, AbortRequestEvent):
+            daemon.on_abort(event.reason)
+
+    bind_port = config.overlay.ws_port if port is None else port
+    server = LoopbackWsServer(
+        host=config.overlay.ws_host,
+        port=bind_port,
+        on_client_event=_on_client_event,
+    )
+    server_holder.append(server)
+
+    audio_runner: AudioPipelineRunner | None = None
+    if not no_audio:
+        clap_detector, speech_branch = build_local_audio_components(config)
+        daemon.speech_branch = speech_branch
+        daemon.refresh_keyterms()
+        audio_runner = AudioPipelineRunner(
+            daemon,
+            stream=DuplexAudioStream(config.audio),
+            clap_detector=clap_detector,
+            speech_branch=speech_branch,
+        )
+
+    await server.start()
+    if stdin_watchdog:
+        server.attach_stdin_watcher(on_eof=shutdown_evt.set)
+    if emit_handshake:
+        handshake = {"ws_url": f"{server.url}/events", **server.handover_info()}
+        print(json.dumps(handshake, separators=(",", ":")), flush=True)
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with contextlib.suppress(NotImplementedError):
+            loop.add_signal_handler(sig, shutdown_evt.set)
+
+    try:
+        if audio_runner is not None:
+            audio_runner.start()
+        await shutdown_evt.wait()
+        return 0
+    finally:
+        if audio_runner is not None:
+            audio_runner.stop()
+        daemon.on_abort("shutdown")
+        await server.stop()
+
+
+__all__ = [
+    "AudioPipelineRunner",
+    "ServerEvent",
+    "build_local_audio_components",
+    "run_headless_loop",
+    "run_ws_server_loop",
+]

@@ -367,6 +367,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run without the Tauri overlay shell.",
     )
     run_parser.add_argument(
+        "--ws",
+        action="store_true",
+        help="Run authenticated loopback WebSocket server for Tauri overlay sidecar.",
+    )
+    run_parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Loopback WebSocket port (0 = ephemeral).",
+    )
+    run_parser.add_argument(
+        "--no-stdin-watchdog",
+        action="store_true",
+        help="Disable stdin-EOF parent-death watchdog in --ws mode.",
+    )
+    run_parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Do not execute host OS mutations.",
@@ -394,6 +410,23 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to macros.toml.",
     )
+
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        help="Audit host RAM, profile recommendation, macOS TCC, audio, cache, and MCP readiness.",
+    )
+    doctor_parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit structured JSON diagnostics.",
+    )
+    doctor_parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Optional path to config.toml.",
+    )
     return parser
 
 
@@ -415,8 +448,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         return code
 
     if args.command == "run":
-        from opendive_daemon.runner import run_headless_loop
+        import asyncio
 
+        from opendive_daemon.runner import run_headless_loop, run_ws_server_loop
+
+        if args.ws:
+            return asyncio.run(
+                run_ws_server_loop(
+                    config_path=args.config,
+                    macros_path=args.macros,
+                    latency_log=args.latency_log,
+                    dry_run=bool(args.dry_run),
+                    no_audio=bool(args.no_audio),
+                    port=args.port,
+                    stdin_watchdog=not bool(args.no_stdin_watchdog),
+                )
+            )
         return run_headless_loop(
             config_path=args.config,
             macros_path=args.macros,
@@ -424,6 +471,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             dry_run=bool(args.dry_run),
             no_audio=bool(args.no_audio),
         )
+
+    if args.command == "doctor":
+        from opendive_daemon.doctor import run_doctor
+
+        cfg = load_config(args.config) if args.config is not None else OpenDiveConfig()
+        report = run_doctor(cfg)
+        print(report.to_json() if args.as_json else report.format_text())
+        return EXIT_OK if report.ok else EXIT_ERROR
 
     parser.print_help()
     return EXIT_ERROR
