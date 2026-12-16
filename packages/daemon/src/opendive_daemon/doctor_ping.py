@@ -7,6 +7,7 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
+from opendive_audio.whisper_stt import find_whisper_cli_and_model
 from opendive_mcp.byom import (
     DEFAULT_ANTHROPIC_URL,
     DEFAULT_GEMINI_URL,
@@ -14,6 +15,7 @@ from opendive_mcp.byom import (
     probe_local_runtimes,
     probe_vision_capability,
 )
+from opendive_mcp.visual_planner import resolve_vision_planner_endpoint
 
 
 async def run_doctor_ping(env: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -42,7 +44,28 @@ async def run_doctor_ping(env: Mapping[str, str] | None = None) -> dict[str, Any
         ok, detail = await probe_vision_capability(url=url, model=model, api_key=key, wire_format=wire)
         vision_probes.append({"provider": provider, "model": model, "vision_ok": ok, "detail": detail})
 
+    w_bin, w_model = find_whisper_cli_and_model()
+    stt_info = (
+        {"engine": "whisper_cpp", "binary": str(w_bin), "model": w_model.name}
+        if (w_bin is not None and w_model is not None)
+        else {
+            "engine": "moonshine_fallback",
+            "hint": "Run scripts/install_whisper_windows.ps1 for Switchboard-grade whisper.cpp large-v3-turbo",
+        }
+    )
+    v_ep = resolve_vision_planner_endpoint(env=source, probe_local=True)
+    vision_brain = (
+        {"ready": True, "provider": v_ep.provider, "model": v_ep.model}
+        if v_ep is not None
+        else {
+            "ready": False,
+            "hint": "Add OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY in Setup, or run 'ollama pull qwen2.5vl:7b' for full visual computer control.",
+        }
+    )
+
     return {
+        "stt_active": stt_info,
+        "vision_brain": vision_brain,
         "local_runtimes": local_results,
         "vision_probes": vision_probes,
     }

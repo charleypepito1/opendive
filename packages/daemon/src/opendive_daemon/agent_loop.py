@@ -17,6 +17,7 @@ from opendive_daemon.agent_backends import (
 )
 from opendive_daemon.app_notes import AppNotesStore
 from opendive_daemon.telemetry import LatencyLogger
+from opendive_daemon.visual_executor import run_visual_task
 from opendive_mcp.ax_pruner import prune_ax_snapshot
 from opendive_mcp.line_parser import build_byom_planner_endpoints
 from opendive_mcp.ocu_client import OcuClient
@@ -25,6 +26,8 @@ from opendive_mcp.playwright_client import PlaywrightClient
 from opendive_mcp.qa_steer import MidTaskSteerer, ScreenQaEngine
 from opendive_mcp.vision_helpers import ChangeGate
 from opendive_mcp.vision_tier3 import FrontierBurstBudget
+from opendive_mcp.visual_planner import VisualPlannerClient, resolve_vision_planner_endpoint
+from opendive_os.base import OSAdapter
 from opendive_protocol.actions import ContextProbe
 from opendive_protocol.config import OpenDiveConfig
 from opendive_protocol.events import (
@@ -57,6 +60,8 @@ class LiveAgentLoop:
         config: OpenDiveConfig | None = None,
         *,
         planner: PlannerLlmClient | None = None,
+        visual_planner: VisualPlannerClient | None = None,
+        adapter: OSAdapter | None = None,
         ocu_client: OcuClient | None = None,
         playwright_client: PlaywrightClient | None = None,
         qa_engine: ScreenQaEngine | None = None,
@@ -70,6 +75,9 @@ class LiveAgentLoop:
     ) -> None:
         self.config = config or OpenDiveConfig()
         self._planner = planner
+        self._planner_explicit = planner is not None
+        self._visual_planner = visual_planner
+        self._adapter = adapter
         self._ocu = ocu_client
         self._playwright = playwright_client
         self._qa_engine = qa_engine
@@ -254,10 +262,36 @@ class LiveAgentLoop:
         if mode == ExecutionMode.GUIDE:
             return await self.run_qa(utterance, probe, guide_highlight=True)
 
-        planner = self._ensure_planner()
-        history: list[str] = []
         notes = self.app_notes.get_for_app(probe.active_app)
         goal = utterance if not notes else f"{utterance}\nApp notes: {'; '.join(notes)}"
+
+        # Prefer the universal multimodal Vision+Native-OS loop whenever a Vision model
+        # (Cloud BYOM key or local Ollama/LM Studio Vision) is available, unless a text
+        # planner was explicitly injected for deterministic AX-only testing.
+        v_planner = self._visual_planner
+        if v_planner is None and not self._planner_explicit:
+            v_ep = resolve_vision_planner_endpoint(self.config, probe_local=True)
+            if v_ep is not None:
+                v_planner = VisualPlannerClient(v_ep)
+        if v_planner is not None:
+            return await run_visual_task(
+                goal,
+                probe,
+                visual_planner=v_planner,
+                config=self.config,
+                mode=mode,
+                max_steps=self.max_steps,
+                observe_fn=self.observe,
+                adapter=self._adapter,
+                change_gate=self.change_gate,
+                telemetry=self.telemetry,
+                emit=self._emit,
+                abort_check=abort_check,
+                human_approved=human_approved,
+            )
+
+        planner = self._ensure_planner()
+        history: list[str] = []
         self.steerer.start_task(goal)
         last_tier = ExecutionTier.TIER2
 

@@ -179,3 +179,77 @@ def test_observe_does_not_spawn_isolated_playwright_on_real_browser() -> None:
     obs2 = asyncio.run(loop.observe(ContextProbe(utterance="click youtube video", active_app="opendive-overlay")))
     assert obs2.source == "ax"
     assert ocu.queried_apps[-1] == "Google Chrome"
+
+
+def test_goodbye_word_stripped_cleanly_and_new_tab_and_slow_scroll() -> None:
+    from opendive_audio.speech_branch import strip_goodbye_word
+
+    cmd, had = strip_goodbye_word("can you open a new tab, thank you.")
+    assert had is True
+    assert cmd == "can you open a new tab"
+
+    cmd2, had2 = strip_goodbye_word("scroll slowly down thanks!")
+    assert had2 is True
+    assert cmd2 == "scroll slowly down"
+
+    cmd3, had3 = strip_goodbye_word("open youtube")
+    assert had3 is False and cmd3 == "open youtube"
+
+    plan_tab = match_fastpath(cmd)
+    assert plan_tab is not None and plan_tab.steps[0].params["command"] == "new_tab"
+
+    plan_slow = match_fastpath(cmd2)
+    assert plan_slow is not None and plan_slow.steps[0].params["command"] == "slow_scroll"
+
+    plan_past = match_fastpath("scrolled down")
+    assert plan_past is not None and plan_past.steps[0].params["command"] == "scroll"
+
+
+def test_universal_visual_planner_loop_end_to_end(monkeypatch: Any) -> None:
+    import json as _json
+
+    import httpx
+    from PIL import Image
+
+    from opendive_daemon import visual_executor as ve
+    from opendive_mcp.vision_tier3 import CapturedWindow
+    from opendive_mcp.visual_planner import VisionEndpoint, VisualPlannerClient
+    from opendive_protocol.events import OverlayHighlightEvent, ScreenRect
+
+    responses = [
+        {"action": "click", "x": 500, "y": 500, "label": "Chess video", "reasoning": "Open chess video", "is_destructive_ui": False},
+        {"action": "slow_scroll", "direction": "down", "amount": 3, "label": "Comments", "reasoning": "Slowly scroll comments", "is_destructive_ui": False},
+        {"action": "done", "text": "Opened chess video and scrolled comments", "label": "Done", "reasoning": "Finished", "is_destructive_ui": False},
+    ]
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        step = responses.pop(0)
+        return httpx.Response(200, json={"choices": [{"message": {"content": _json.dumps(step)}}]})
+
+    ep = VisionEndpoint("openai", "gpt-4o-mini", "https://api.openai.com/v1/chat/completions", "sk-test-12345678", "openai")
+    vclient = VisualPlannerClient(ep, transport=httpx.MockTransport(_handler))
+
+    fake_img = Image.new("RGB", (800, 600), (40, 40, 40))
+    monkeypatch.setattr(
+        ve,
+        "capture_active_window_ram",
+        lambda _b: CapturedWindow(image=fake_img, window_bounds=ScreenRect(x=0, y=0, width=800, height=600), backend="test"),
+    )
+    executed: list[str] = []
+    monkeypatch.setattr(ve, "click_point", lambda x, y, **kw: executed.append(f"click:{round(x)},{round(y)}") or type("_R", (), {"ok": True, "message": "clicked"})())
+    monkeypatch.setattr(ve, "slow_scroll", lambda d, **kw: executed.append(f"slow_scroll:{d}") or type("_R", (), {"ok": True, "message": "scrolled"})())
+
+    events: list[Any] = []
+    loop = LiveAgentLoop(OpenDiveConfig(), visual_planner=vclient, on_event=events.append)
+    res = asyncio.run(
+        loop.run_task(
+            "open the chess video right here and slowly scroll comments",
+            ContextProbe(utterance="open chess video", active_app="Chrome"),
+        )
+    )
+    assert res.status == "ok"
+    assert "chess video" in res.message.lower()
+    assert len(executed) == 2
+    assert executed[0].startswith("click:")
+    assert executed[1] == "slow_scroll:down"
+    assert any(isinstance(e, OverlayHighlightEvent) and e.label == "Chess video" for e in events)

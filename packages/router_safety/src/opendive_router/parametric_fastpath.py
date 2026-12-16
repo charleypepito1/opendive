@@ -54,11 +54,17 @@ BROWSER_TAB_FOCUS_RE = re.compile(
 )
 
 SCROLL_RE = re.compile(
-    r"^(?:scroll|page)\s+(down|up)(?:\s+(a\s+lot|a\s+little|a\s+bit|more|slightly))?$",
+    r"^(?:scroll(?:ed)?|page)\s+(?:(slowly)\s+)?(down|up)(?:\s+(slowly|a\s+lot|a\s+little|a\s+bit|more|slightly))?$",
     flags=re.IGNORECASE,
 )
 
 VIEWPORT_SHORTCUTS: dict[str, tuple[str, str]] = {
+    "open a new tab": ("new_tab", "Open a new tab"),
+    "open new tab": ("new_tab", "Open a new tab"),
+    "new tab": ("new_tab", "Open a new tab"),
+    "close tab": ("close_tab", "Close current tab"),
+    "close this tab": ("close_tab", "Close current tab"),
+    "close the tab": ("close_tab", "Close current tab"),
     "next tab": ("next_tab", "Switch to next tab"),
     "previous tab": ("prev_tab", "Switch to previous tab"),
     "prev tab": ("prev_tab", "Switch to previous tab"),
@@ -239,7 +245,32 @@ def match_parametric(
     if not normalized:
         normalized = cleaned
 
-    # 0. Open/switch to an already-open browser tab on screen (e.g. "can you open the youtube tab").
+    # 0. Exact viewport tab/zoom shortcuts FIRST ("open a new tab", "next tab", "close tab", "zoom in")
+    # so "open a new tab" never gets captured as a tab-search query ("a new").
+    vp = VIEWPORT_SHORTCUTS.get(normalized.lower())
+    if vp is not None:
+        cmd_key, summary = vp
+        step = PlannedStep(
+            step_id="step-1",
+            kind=ActionKind.WINDOW_MANAGE,
+            target=cmd_key,
+            params={"command": cmd_key},
+            summary=summary,
+            risk=RiskTier.GREEN,
+        )
+        return ActionPlan(
+            action_id=_new_action_id(),
+            utterance=utterance,
+            tier=ExecutionTier.TIER1_5,
+            risk=RiskTier.GREEN,
+            summary=summary,
+            steps=[step],
+            trigger_source=trigger_source,
+            confidence=1.0,
+            margin=1.0,
+        )
+
+    # 0a. Open/switch to an already-open browser tab on screen (e.g. "can you open the youtube tab").
     tab_match = BROWSER_TAB_FOCUS_RE.match(normalized)
     if tab_match is not None and not any(m in normalized.lower() for m in (" and ", " then ")):
         tab_query = tab_match.group(1).strip()
@@ -265,45 +296,33 @@ def match_parametric(
                 margin=1.0,
             )
 
-    # 0b. Instant viewport scroll ("can you scroll down", "scroll up", "page down").
+    # 0b. Instant viewport scroll ("can you scroll down", "scroll slowly down", "page down").
     scroll_match = SCROLL_RE.match(normalized)
     if scroll_match is not None:
-        direction = scroll_match.group(1).lower()
-        modifier = (scroll_match.group(2) or "").lower()
-        amount = 720 if "lot" in modifier else (180 if ("little" in modifier or "bit" in modifier or "slightly" in modifier) else 360)
-        summary = f"Scroll {direction}"
-        step = PlannedStep(
-            step_id="step-1",
-            kind=ActionKind.WINDOW_MANAGE,
-            target=direction,
-            params={"command": "scroll", "direction": direction, "amount": amount},
-            summary=summary,
-            risk=RiskTier.GREEN,
-        )
-        return ActionPlan(
-            action_id=_new_action_id(),
-            utterance=utterance,
-            tier=ExecutionTier.TIER1_5,
-            risk=RiskTier.GREEN,
-            summary=summary,
-            steps=[step],
-            trigger_source=trigger_source,
-            confidence=1.0,
-            margin=1.0,
-        )
-
-    # 0c. Instant viewport tab/zoom shortcuts ("next tab", "zoom in").
-    vp = VIEWPORT_SHORTCUTS.get(normalized.lower())
-    if vp is not None:
-        cmd_key, summary = vp
-        step = PlannedStep(
-            step_id="step-1",
-            kind=ActionKind.WINDOW_MANAGE,
-            target=cmd_key,
-            params={"command": cmd_key},
-            summary=summary,
-            risk=RiskTier.GREEN,
-        )
+        slow_pre = (scroll_match.group(1) or "").lower()
+        direction = scroll_match.group(2).lower()
+        modifier = (scroll_match.group(3) or "").lower()
+        if slow_pre == "slowly" or modifier == "slowly":
+            summary = f"Slow-scroll {direction}"
+            step = PlannedStep(
+                step_id="step-1",
+                kind=ActionKind.WINDOW_MANAGE,
+                target=direction,
+                params={"command": "slow_scroll", "direction": direction, "steps": 12},
+                summary=summary,
+                risk=RiskTier.GREEN,
+            )
+        else:
+            amount = 720 if "lot" in modifier else (180 if ("little" in modifier or "bit" in modifier or "slightly" in modifier) else 360)
+            summary = f"Scroll {direction}"
+            step = PlannedStep(
+                step_id="step-1",
+                kind=ActionKind.WINDOW_MANAGE,
+                target=direction,
+                params={"command": "scroll", "direction": direction, "amount": amount},
+                summary=summary,
+                risk=RiskTier.GREEN,
+            )
         return ActionPlan(
             action_id=_new_action_id(),
             utterance=utterance,

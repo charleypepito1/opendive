@@ -439,7 +439,9 @@ class HeadlessDaemon:
         stt_ms: float = 0.0,
     ) -> DispatchOutcome:
         """Route and execute (or pause for confirmation) a finalized utterance."""
-        cleaned = text.strip()
+        from opendive_audio.speech_branch import strip_goodbye_word
+
+        cleaned, _had_goodbye = strip_goodbye_word(text)
         if not cleaned:
             if self.fsm.state == DaemonState.ARMED:
                 self._emit(self.fsm.complete("empty_utterance"))

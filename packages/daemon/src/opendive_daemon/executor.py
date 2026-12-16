@@ -113,16 +113,31 @@ def _execute_step(step: PlannedStep, adapter: OSAdapter) -> AdapterResult:
     if step.kind == ActionKind.WINDOW_MANAGE:
         raw_cmd = str(step.params.get("command") or step.target).strip().lower()
         if raw_cmd == "scroll":
-            from opendive_os.tab_switcher import scroll_viewport
+            from opendive_os.native_actions import scroll_with_focus_restore
 
             direction = str(step.params.get("direction") or step.target or "down")
             raw_amt = step.params.get("amount", 360)
             amt = int(raw_amt) if isinstance(raw_amt, (int, float)) else 360
-            return scroll_viewport(direction, amt)
-        if raw_cmd in {"next_tab", "prev_tab", "zoom_in", "zoom_out"}:
-            from opendive_os.tab_switcher import send_viewport_shortcut
+            return scroll_with_focus_restore(direction, amt)
+        if raw_cmd == "slow_scroll":
+            from opendive_os.native_actions import slow_scroll
 
-            return send_viewport_shortcut(raw_cmd)
+            direction = str(step.params.get("direction") or step.target or "down")
+            raw_steps = step.params.get("steps", 12)
+            steps = int(raw_steps) if isinstance(raw_steps, (int, float)) else 12
+            return slow_scroll(direction, steps=steps)
+        if raw_cmd in {"next_tab", "prev_tab", "zoom_in", "zoom_out", "new_tab", "close_tab"}:
+            from opendive_os.native_actions import press_hotkey
+
+            combo_map = {
+                "next_tab": "ctrl+tab",
+                "prev_tab": "ctrl+shift+tab",
+                "zoom_in": "ctrl++",
+                "zoom_out": "ctrl+-",
+                "new_tab": "ctrl+t",
+                "close_tab": "ctrl+w",
+            }
+            return press_hotkey(combo_map[raw_cmd])
         win_cmd = _WINDOW_ALIASES.get(raw_cmd)
         if win_cmd is None:
             return AdapterResult(

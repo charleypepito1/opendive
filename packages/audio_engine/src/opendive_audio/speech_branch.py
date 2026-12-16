@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -166,6 +167,28 @@ class StreamingTranscriber(Protocol):
     def stop(self) -> None: ...
 
 
+_GOODBYE_SUFFIX_RE = re.compile(
+    r"[\s,;:-]+(?:thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks(?:\s+a\s+lot)?)[.!?\s]*$",
+    flags=re.IGNORECASE,
+)
+
+
+def strip_goodbye_word(text: str) -> tuple[str, bool]:
+    """Strip a trailing goodbye cue (``thank you`` / ``thanks``) from a command utterance.
+
+    Returns ``(cleaned_command, had_goodbye_word)`` so the goodbye word signals command
+    completion without cluttering the downstream router or LLM prompt.
+    """
+    raw = text.strip()
+    if not raw:
+        return ("", False)
+    m = _GOODBYE_SUFFIX_RE.search(raw)
+    if m is None:
+        return (raw, False)
+    cleaned = raw[: m.start()].strip(" ,;:-")
+    return (cleaned, True)
+
+
 class SpeechBranch:
     """Activation-gated speech pipeline (Pre-roll -> Rechunker -> Silero VAD -> Smart Turn -> STT)."""
 
@@ -237,8 +260,11 @@ class SpeechBranch:
             self.vad.reset()
         if not text:
             return None
+        cleaned_text, _had_goodbye = strip_goodbye_word(text)
+        if not cleaned_text:
+            return None
         result = UtteranceResult(
-            text=text,
+            text=cleaned_text,
             trigger_source=TriggerSource.VOICE,
             stt_ms=stt_ms,
             turn_probability=turn_prob,
@@ -332,5 +358,6 @@ __all__ = [
     "default_moonshine_model_dir",
     "default_silero_vad_path",
     "sanitize_keyterms",
+    "strip_goodbye_word",
     "validate_moonshine_model_dir",
 ]

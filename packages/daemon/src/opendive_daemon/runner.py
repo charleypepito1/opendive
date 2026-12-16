@@ -145,6 +145,10 @@ class AudioPipelineRunner:
 
         if self._frames_processed % 100 == 0:
             self.tts.unload_if_idle()
+            if self.daemon.fsm.state == DaemonState.IDLE:
+                from opendive_os.native_actions import remember_foreground_window
+
+                remember_foreground_window()
 
     def _emit_audio_level(self, frame: np.ndarray) -> None:
         if self.daemon.on_event is None or frame.size == 0:
@@ -288,7 +292,7 @@ def run_headless_loop(
         clap_detector, speech_branch = build_local_audio_components(config)
 
     lat_logger = LatencyLogger(latency_log)
-    agent_loop = LiveAgentLoop(config=config, telemetry=lat_logger)
+    agent_loop = LiveAgentLoop(config=config, adapter=resolved_adapter, telemetry=lat_logger)
     daemon_ref: list[HeadlessDaemon] = []
 
     def _on_guard_abort(reason: str) -> None:
@@ -399,7 +403,9 @@ async def run_ws_server_loop(
             loop.call_soon_threadsafe(lambda: asyncio.create_task(srv.broadcast(event)))
 
     lat_logger = LatencyLogger(latency_log)
-    agent_loop = LiveAgentLoop(config=config, telemetry=lat_logger, on_event=_on_daemon_event)
+    agent_loop = LiveAgentLoop(
+        config=config, adapter=resolved_adapter, telemetry=lat_logger, on_event=_on_daemon_event
+    )
     daemon_ref: list[HeadlessDaemon] = []
 
     def _on_guard_abort(reason: str) -> None:
