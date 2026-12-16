@@ -20,9 +20,128 @@ EofCallback = Callable[[], Awaitable[None] | None]
 
 
 def _is_live_process(proc: psutil.Process) -> bool:
-    with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-        return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
-    return False
+    try:
+        if not proc.is_running():
+            return False
+        return proc.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:
+        return psutil.pid_exists(proc.pid)
+
+
+def snapshot_process_tree(pid: int) -> list[psutil.Process]:
+    """Capture ``pid`` and all currently alive descendants before closing stdin."""
+    pgid: int | None = None
+    if sys.platform != "win32":
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            pgid = os.getpgid(pid)
+    return _alive_group_members(pid, pgid)
+
+
+class WinJobObject:
+    """Windows Job Object helper guaranteeing zero-orphan process-tree teardown."""
+
+    def __init__(self) -> None:
+        self._handle: int | None = None
+        if sys.platform != "win32":
+            return
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            create_job = kernel32.CreateJobObjectW
+            create_job.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+            create_job.restype = ctypes.c_void_p
+            handle = create_job(None, None)
+            if not handle:
+                return
+            self._handle = int(handle)
+            self._enable_kill_on_close(kernel32, handle)
+        except OSError:
+            self.close()
+
+    @staticmethod
+    def _enable_kill_on_close(kernel32: Any, handle: int) -> None:
+        class _BasicLimitInfo(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", ctypes.c_uint32),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", ctypes.c_uint32),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", ctypes.c_uint32),
+                ("SchedulingClass", ctypes.c_uint32),
+            ]
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class _ExtendedLimitInfo(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BasicLimitInfo),
+                ("IoInfo", _IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        info = _ExtendedLimitInfo()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        set_info = kernel32.SetInformationJobObject
+        set_info.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+        set_info.restype = ctypes.c_int
+        set_info(ctypes.c_void_p(handle), 9, ctypes.byref(info), ctypes.sizeof(info))
+
+    def assign(self, pid: int) -> bool:
+        if sys.platform != "win32" or self._handle is None:
+            return False
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_proc = kernel32.OpenProcess
+        open_proc.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        open_proc.restype = ctypes.c_void_p
+        assign_job = kernel32.AssignProcessToJobObject
+        assign_job.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        assign_job.restype = ctypes.c_int
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [ctypes.c_void_p]
+        close_handle.restype = ctypes.c_int
+
+        # PROCESS_SET_QUOTA (0x0100) | PROCESS_TERMINATE (0x0001)
+        proc_handle = open_proc(0x0101, 0, pid)
+        if not proc_handle:
+            return False
+        try:
+            return bool(assign_job(ctypes.c_void_p(self._handle), ctypes.c_void_p(proc_handle)))
+        finally:
+            close_handle(ctypes.c_void_p(proc_handle))
+
+    def terminate(self, exit_code: int = 1) -> None:
+        if sys.platform != "win32" or self._handle is None:
+            return
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        term_job = kernel32.TerminateJobObject
+        term_job.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        term_job.restype = ctypes.c_int
+        term_job(ctypes.c_void_p(self._handle), exit_code)
+
+    def close(self) -> None:
+        if sys.platform != "win32" or self._handle is None:
+            return
+        handle, self._handle = self._handle, None
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [ctypes.c_void_p]
+        close_handle.restype = ctypes.c_int
+        close_handle(ctypes.c_void_p(handle))
 
 
 def _alive_group_members(pid: int, pgid: int | None) -> list[psutil.Process]:
@@ -41,6 +160,17 @@ def _alive_group_members(pid: int, pgid: int | None) -> list[psutil.Process]:
             ):
                 if os.getpgid(proc.pid) == pgid and proc.status() != psutil.STATUS_ZOMBIE:
                     found[proc.pid] = proc
+    elif sys.platform == "win32" and pid not in found:
+        # On Windows, orphaned children keep ppid == dead_parent_pid even after parent exits.
+        for proc in psutil.process_iter(["pid", "ppid"]):
+            if proc.pid in found:
+                continue
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                if proc.info.get("ppid") == pid and _is_live_process(proc):
+                    found[proc.pid] = proc
+                    for child in proc.children(recursive=True):
+                        if _is_live_process(child):
+                            found[child.pid] = child
     return list(found.values())
 
 
@@ -64,7 +194,13 @@ async def _finalize_subprocess_transport(proc: asyncio.subprocess.Process, deadl
     await asyncio.sleep(0)
 
 
-async def terminate_process_group(proc: asyncio.subprocess.Process, *, timeout_ms: int = 500) -> None:
+async def terminate_process_group(
+    proc: asyncio.subprocess.Process,
+    *,
+    timeout_ms: int = 500,
+    pre_tracked: Iterable[psutil.Process] = (),
+    win_job: WinJobObject | None = None,
+) -> None:
     """Terminate an MCP subprocess and its entire process group/tree cleanly."""
     pid, budget_s = proc.pid, max(timeout_ms, 50) / 1000.0
     deadline = time.monotonic() + budget_s
@@ -75,35 +211,43 @@ async def terminate_process_group(proc: asyncio.subprocess.Process, *, timeout_m
         except ProcessLookupError:
             pgid = pid
 
-    tracked = _alive_group_members(pid, pgid)
-    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-        if pgid is not None and sys.platform != "win32":
-            os.killpg(pgid, signal.SIGTERM)
-        else:
-            proc.terminate()
-            for member in tracked:
-                if member.pid != pid:
-                    with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-                        member.terminate()
+    tracked = _still_alive(pre_tracked, pid, pgid)
+    try:
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            if pgid is not None and sys.platform != "win32":
+                os.killpg(pgid, signal.SIGTERM)
+            else:
+                if win_job is not None:
+                    win_job.terminate()
+                proc.terminate()
+                for member in tracked:
+                    if member.pid != pid:
+                        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                            member.terminate()
 
-    term_deadline = min(deadline, time.monotonic() + min(0.20, budget_s / 2.0))
-    while time.monotonic() < term_deadline:
-        if proc.returncode is not None and not _still_alive(tracked, pid, pgid):
-            await _finalize_subprocess_transport(proc, deadline)
-            return
-        await asyncio.sleep(0.01)
+        term_deadline = min(deadline, time.monotonic() + min(0.20, budget_s / 2.0))
+        while time.monotonic() < term_deadline:
+            if proc.returncode is not None and not _still_alive(tracked, pid, pgid):
+                await _finalize_subprocess_transport(proc, deadline)
+                return
+            await asyncio.sleep(0.01)
 
-    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-        if pgid is not None and sys.platform != "win32":
-            os.killpg(pgid, signal.SIGKILL)
-        else:
-            proc.kill()
-    for member in _still_alive(tracked, pid, pgid):
-        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-            member.kill()
-    await _finalize_subprocess_transport(proc, deadline)
-    while time.monotonic() < deadline and _still_alive(tracked, pid, pgid):
-        await asyncio.sleep(0.005)
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            if pgid is not None and sys.platform != "win32":
+                os.killpg(pgid, signal.SIGKILL)
+            else:
+                if win_job is not None:
+                    win_job.terminate()
+                proc.kill()
+        for member in _still_alive(tracked, pid, pgid):
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                member.kill()
+        await _finalize_subprocess_transport(proc, deadline)
+        while time.monotonic() < deadline and _still_alive(tracked, pid, pgid):
+            await asyncio.sleep(0.005)
+    finally:
+        if win_job is not None:
+            win_job.close()
 
 
 def _poll_fd_nonblocking(fd: int) -> Literal["data", "eof", "wait"]:

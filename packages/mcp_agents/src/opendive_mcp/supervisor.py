@@ -14,6 +14,8 @@ from typing import Any
 from opendive_mcp.watchdog import (
     EofCallback,
     StdinEofWatchdog,
+    WinJobObject,
+    snapshot_process_tree,
     terminate_process_group,
 )
 
@@ -93,6 +95,7 @@ class McpStdioSupervisor:
         self._backoff_base_s, self._backoff_max_s = backoff_base_s, backoff_max_s
         self._protocol_version, self._client_info = protocol_version, {"name": client_name, "version": client_version}
         self._proc: asyncio.subprocess.Process | None = None
+        self._win_job: WinJobObject | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._write_lock, self._lifecycle_lock = asyncio.Lock(), asyncio.Lock()
@@ -143,6 +146,11 @@ class McpStdioSupervisor:
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             env=self._env, cwd=self._cwd, start_new_session=True, limit=4 * 1024 * 1024,
         )
+        win_job = WinJobObject()
+        if win_job.assign(self._proc.pid):
+            self._win_job = win_job
+        else:
+            win_job.close()
         self._reader_task = asyncio.create_task(self._reader_loop(), name=f"mcp-read-{self.name}")
         self._stderr_task = asyncio.create_task(self._stderr_loop(), name=f"mcp-err-{self.name}")
         try:
@@ -183,6 +191,8 @@ class McpStdioSupervisor:
 
     async def _teardown_proc(self) -> None:
         proc, self._proc = self._proc, None
+        win_job, self._win_job = self._win_job, None
+        pre_tracked = snapshot_process_tree(proc.pid) if proc is not None else []
         self._fail_pending(McpProcessError(f"MCP subprocess '{self.name}' terminated"))
         if proc is not None and proc.stdin is not None and not proc.stdin.is_closing():
             with contextlib.suppress(OSError):
@@ -195,7 +205,14 @@ class McpStdioSupervisor:
                     await task
         self._reader_task = self._stderr_task = None
         if proc is not None:
-            await terminate_process_group(proc, timeout_ms=self._teardown_timeout_ms)
+            await terminate_process_group(
+                proc,
+                timeout_ms=self._teardown_timeout_ms,
+                pre_tracked=pre_tracked,
+                win_job=win_job,
+            )
+        elif win_job is not None:
+            win_job.close()
 
     def _fail_pending(self, exc: Exception) -> None:
         for fut in list(self._pending.values()):
