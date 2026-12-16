@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import os
-import select
-import signal
-import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import psutil
+from opendive_mcp.watchdog import (
+    EofCallback,
+    StdinEofWatchdog,
+    terminate_process_group,
+)
 
 
 class McpError(RuntimeError):
@@ -59,57 +59,6 @@ class McpCallResult:
     @property
     def text(self) -> str:
         return "\n".join(str(i["text"]) for i in self.content if isinstance(i, dict) and i.get("type") == "text" and i.get("text"))
-
-
-def _alive_group_members(pid: int, pgid: int | None) -> list[psutil.Process]:
-    found: dict[int, psutil.Process] = {}
-    with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-        root = psutil.Process(pid)
-        for proc in (root, *root.children(recursive=True)):
-            if proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
-                found[proc.pid] = proc
-    if pgid is not None and os.name == "posix":
-        for proc in psutil.process_iter(["pid"]):
-            if proc.pid in found:
-                continue
-            with contextlib.suppress(
-                ProcessLookupError, PermissionError, psutil.NoSuchProcess, psutil.AccessDenied
-            ):
-                if os.getpgid(proc.pid) == pgid and proc.status() != psutil.STATUS_ZOMBIE:
-                    found[proc.pid] = proc
-    return list(found.values())
-
-
-async def terminate_process_group(proc: asyncio.subprocess.Process, *, timeout_ms: int = 500) -> None:
-    """Terminate an MCP subprocess and its entire POSIX process group cleanly."""
-    pid, budget_s = proc.pid, max(timeout_ms, 50) / 1000.0
-    deadline = time.monotonic() + budget_s
-    pgid: int | None = None
-    if os.name == "posix":
-        try:
-            pgid = os.getpgid(pid)
-        except ProcessLookupError:
-            pgid = pid
-
-    tracked = _alive_group_members(pid, pgid)
-    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-        os.killpg(pgid, signal.SIGTERM) if pgid is not None else proc.terminate()
-
-    term_deadline = min(deadline, time.monotonic() + min(0.20, budget_s / 2.0))
-    while time.monotonic() < term_deadline:
-        if proc.returncode is not None and not _alive_group_members(pid, pgid):
-            return
-        await asyncio.sleep(0.01)
-
-    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-        os.killpg(pgid, signal.SIGKILL) if pgid is not None else proc.kill()
-    for member in tracked + _alive_group_members(pid, pgid):
-        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-            member.kill()
-    with contextlib.suppress(TimeoutError, ProcessLookupError):
-        await asyncio.wait_for(proc.wait(), timeout=max(0.02, deadline - time.monotonic()))
-    while time.monotonic() < deadline and _alive_group_members(pid, pgid):
-        await asyncio.sleep(0.005)
 
 
 class McpStdioSupervisor:
@@ -379,66 +328,15 @@ class McpStdioSupervisor:
         await self.send_notification("notifications/turn-ended", params or {})
 
 
-EofCallback = Callable[[], Awaitable[None] | None]
-
-
-class StdinEofWatchdog:
-    """Watches a readable fd/stream and runs a teardown callback within ``timeout_ms`` on EOF."""
-
-    def __init__(self, stream_or_fd: int | Any, on_eof: EofCallback, *, timeout_ms: int = 500) -> None:
-        self._fd = stream_or_fd if isinstance(stream_or_fd, int) else int(stream_or_fd.fileno())
-        self._on_eof, self._timeout_ms = on_eof, timeout_ms
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._eof_event, self._done_event = asyncio.Event(), asyncio.Event()
-        self._teardown_task: asyncio.Task[None] | None = None
-        self._triggered = self._watching = False
-        self._elapsed_ms: float | None = None
-
-    @property
-    def eof_detected(self) -> bool:
-        return self._eof_event.is_set()
-
-    @property
-    def elapsed_ms(self) -> float | None:
-        return self._elapsed_ms
-
-    def start(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
-        if not self._watching:
-            self._loop, self._watching = loop or asyncio.get_running_loop(), True
-            self._loop.add_reader(self._fd, self._handle_readable)
-
-    def stop(self) -> None:
-        if self._watching and self._loop is not None:
-            self._watching = False
-            with contextlib.suppress(ValueError, OSError):
-                self._loop.remove_reader(self._fd)
-
-    async def wait_for_teardown(self, *, timeout_s: float | None = None) -> None:
-        await (self._done_event.wait() if timeout_s is None else asyncio.wait_for(self._done_event.wait(), timeout=timeout_s))
-
-    def _handle_readable(self) -> None:
-        if self._triggered:
-            return
-        try:
-            ready, _, _ = select.select([self._fd], [], [], 0.0)
-            if not ready:
-                return
-            chunk = os.read(self._fd, 4096)
-        except OSError:
-            chunk = b""
-        if chunk:
-            return
-        self._triggered = True
-        self.stop()
-        self._eof_event.set()
-        assert self._loop is not None
-        self._teardown_task = self._loop.create_task(self._run_teardown(), name="stdin-eof-teardown")
-
-    async def _run_teardown(self) -> None:
-        started = time.monotonic()
-        try:
-            if (maybe_coro := self._on_eof()) is not None:
-                await asyncio.wait_for(maybe_coro, timeout=max(self._timeout_ms, 50) / 1000.0)
-        finally:
-            self._elapsed_ms = (time.monotonic() - started) * 1000.0
-            self._done_event.set()
+__all__ = [
+    "EofCallback",
+    "McpCallResult",
+    "McpError",
+    "McpProcessError",
+    "McpRpcError",
+    "McpStdioSupervisor",
+    "McpToolInfo",
+    "StdinEofWatchdog",
+    "ToolDeniedError",
+    "terminate_process_group",
+]

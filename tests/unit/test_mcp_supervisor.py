@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import signal
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import psutil
 import pytest
@@ -148,7 +148,7 @@ async def test_supervisor_auto_restart_after_unexpected_crash(mock_mcp_script: P
     async with sup:
         first_pid = sup.pid
         assert first_pid is not None
-        os.kill(first_pid, signal.SIGKILL)
+        psutil.Process(first_pid).kill()
         await asyncio.sleep(0.05)
 
         res = await sup.call_tool("echo", {"after": "crash"})
@@ -197,6 +197,43 @@ async def test_process_group_teardown_and_stdin_eof_watchdog_under_500ms(
             os.close(write_fd)
         if sup.is_running:
             await sup.stop()
+
+
+async def test_stdin_eof_watchdog_threaded_fallback_when_add_reader_unsupported() -> None:
+    """Exercise the Windows/ProactorEventLoop fallback where add_reader raises NotImplementedError."""
+    real_loop = asyncio.get_running_loop()
+
+    class _ProactorLikeLoop:
+        def add_reader(self, _fd: int, _cb: Any, *_args: Any) -> None:
+            raise NotImplementedError
+
+        def remove_reader(self, _fd: int) -> bool:
+            raise NotImplementedError
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real_loop, name)
+
+    read_fd, write_fd = os.pipe()
+    fired = asyncio.Event()
+    watchdog = StdinEofWatchdog(read_fd, fired.set, timeout_ms=450)
+    try:
+        watchdog.start(loop=_ProactorLikeLoop())  # type: ignore[arg-type]
+        os.write(write_fd, b"keepalive")
+        await asyncio.sleep(0.03)
+        assert not watchdog.eof_detected and not fired.is_set()
+
+        t0 = time.monotonic()
+        os.close(write_fd)
+        write_fd = -1
+        await watchdog.wait_for_teardown(timeout_s=1.0)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        assert watchdog.eof_detected and fired.is_set()
+        assert elapsed_ms < 500.0
+    finally:
+        watchdog.stop()
+        os.close(read_fd)
+        if write_fd != -1:
+            os.close(write_fd)
 
 
 def test_ocu_env_hardening_and_bounds_parser() -> None:

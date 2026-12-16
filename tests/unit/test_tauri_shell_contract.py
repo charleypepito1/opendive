@@ -5,9 +5,10 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import queue
 import re
-import selectors
 import subprocess
+import threading
 import time
 import tomllib
 from pathlib import Path
@@ -48,22 +49,21 @@ FORBIDDEN_CRATES = {"webkit2gtk-sys-gpl", "gpl", "agpl", "espeak-rs"}
 
 def _read_line_with_timeout(proc: subprocess.Popen[str], timeout_s: float) -> str:
     assert proc.stdout is not None
-    fd = proc.stdout.fileno()
-    deadline = time.monotonic() + timeout_s
-    buf = bytearray()
-    with selectors.DefaultSelector() as sel:
-        sel.register(fd, selectors.EVENT_READ)
-        while time.monotonic() < deadline:
-            remaining = max(0.01, deadline - time.monotonic())
-            if not sel.select(timeout=remaining):
-                continue
-            chunk = os.read(fd, 1)
-            if not chunk:
-                break
-            if chunk == b"\n":
-                return buf.decode("utf-8").strip()
-            buf.extend(chunk)
-    stderr_out = proc.stderr.read() if proc.stderr is not None else ""
+    out_q: queue.Queue[str] = queue.Queue(maxsize=1)
+
+    def _reader() -> None:
+        assert proc.stdout is not None
+        with contextlib.suppress(OSError, ValueError):
+            out_q.put(proc.stdout.readline())
+
+    threading.Thread(target=_reader, daemon=True).start()
+    try:
+        line = out_q.get(timeout=timeout_s).strip()
+    except queue.Empty:
+        line = ""
+    if line:
+        return line
+    stderr_out = proc.stderr.read() if proc.stderr is not None and proc.poll() is not None else ""
     raise TimeoutError(f"Timed out waiting for WsHandshake line; stderr={stderr_out!r}")
 
 
@@ -217,15 +217,15 @@ def test_tray_rs_contract() -> None:
 
 def test_macos_self_sign_script_contract() -> None:
     assert SELF_SIGN_SH.is_file()
-    assert os.access(SELF_SIGN_SH, os.X_OK), "scripts/macos_self_sign.sh must be executable"
-
-    syntax = subprocess.run(
-        ["bash", "-n", str(SELF_SIGN_SH)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert syntax.returncode == 0, f"bash -n failed: {syntax.stderr}"
+    if os.name == "posix":
+        assert os.access(SELF_SIGN_SH, os.X_OK), "scripts/macos_self_sign.sh must be executable"
+        syntax = subprocess.run(
+            ["bash", "-n", str(SELF_SIGN_SH)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert syntax.returncode == 0, f"bash -n failed: {syntax.stderr}"
 
     src = SELF_SIGN_SH.read_text(encoding="utf-8")
     assert "set -euo pipefail" in src
@@ -242,8 +242,9 @@ def test_live_sidecar_handshake_and_stdin_eof_teardown(tmp_path: Path) -> None:
     env = os.environ.copy()
     env["OPENDIVE_CACHE_DIR"] = str(tmp_path / "cache")
     env["XDG_CONFIG_HOME"] = str(tmp_path / "config")
-    # Preserve uv cache dir if isolated HOME is used so uv never touches network.
-    env.setdefault("UV_CACHE_DIR", str(Path.home() / ".cache" / "uv"))
+    # Preserve uv cache dir on POSIX when HOME is isolated so uv never touches network.
+    if os.name == "posix":
+        env.setdefault("UV_CACHE_DIR", str(Path.home() / ".cache" / "uv"))
     env["HOME"] = str(tmp_path / "home")
     Path(env["HOME"]).mkdir(parents=True, exist_ok=True)
 
