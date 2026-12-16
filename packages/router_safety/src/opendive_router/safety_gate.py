@@ -1,0 +1,369 @@
+"""Deterministic code-owned safety policy gate (Code > Model).
+
+Enforces Gate S (S4/S4b) and SPEC §3.4 safety invariants:
+1. Inspects ``risk_level`` and deterministic destructive patterns FIRST
+   (independently of ``intent == "other_or_unclear"``).
+2. Fail-closed confidence + margin gating strictly on parser-derived
+   ``top1_prob`` and ``margin`` (NEVER raw ``choice.confidence``).
+3. Hard code-owned sensitive-app blindfold blocking screen/UI inspection.
+4. Three-tier Green / Yellow / Red execution policy where Red actions
+   NEVER execute without explicit human approval.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from opendive_protocol.actions import (
+    ActionKind,
+    ActionPlan,
+    ContextProbe,
+    SensitiveBlindfoldConfig,
+)
+from opendive_protocol.config import ModelThresholds, SafetyConfig
+from opendive_protocol.events import ExecutionTier, RiskTier
+from opendive_protocol.systemone import OOS_CHOICE_KEY, SystemOneResult
+
+SCREEN_INSPECTION_INTENTS: frozenset[str] = frozenset({"multi_step_task", "question_or_chat"})
+BLINDFOLD_SENSITIVE_KINDS: frozenset[ActionKind] = frozenset(
+    {ActionKind.MCP_BROWSER, ActionKind.MCP_DESKTOP, ActionKind.VISION_GROUND, ActionKind.QA_ANSWER}
+)
+BLINDFOLD_SENSITIVE_TIERS: frozenset[ExecutionTier] = frozenset(
+    {ExecutionTier.TIER2, ExecutionTier.TIER3A, ExecutionTier.TIER3B, ExecutionTier.QA}
+)
+MCP_INTERACTIVE_KINDS: frozenset[ActionKind] = frozenset(
+    {ActionKind.MCP_BROWSER, ActionKind.MCP_DESKTOP, ActionKind.VISION_GROUND}
+)
+
+DESTRUCTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "destructive_file_op",
+        re.compile(r"(?i)\b(?:delete|erase|wipe|format|shred|destroy|purge|empty\s+trash)\b"),
+    ),
+    ("rm_force_recursive", re.compile(r"(?i)\brm\s+-[a-z]*[rf][a-z]*\b")),
+    (
+        "external_comms",
+        re.compile(
+            r"(?i)\b(?:"
+            r"send\s+(?:an?\s+|the\s+|this\s+|that\s+|it\s+)?"
+            r"(?:email|mail|message|dm|text|slack|reply|tweet)"
+            r"|send\s+(?:this|that|it)\s+to|reply\s+all)\b"
+        ),
+    ),
+    ("public_publish", re.compile(r"(?i)(?:\bpost\s+|\bpublish\b)")),
+    (
+        "financial_or_submit",
+        re.compile(
+            r"(?i)\b(?:submit\s+(?:payment|order|form|transfer|application)"
+            r"|pay\s*(?:\$|\d+)|checkout|purchase|wire\s+money"
+            r"|transfer\s+(?:money|funds|\$)|place\s+order)\b"
+        ),
+    ),
+    (
+        "privileged_shell",
+        re.compile(
+            r"(?i)(?:\b(?:sudo|chmod|chown|killall|pkill|shutdown|reboot|mkfs)\b|\bdd\s+if=)"
+        ),
+    ),
+    (
+        "credentials_or_os_settings",
+        re.compile(
+            r"(?i)\b(?:change\s+(?:my\s+|the\s+)?password"
+            r"|system\s+(?:settings|preferences)"
+            r"|reset\s+keychain|disable\s+(?:firewall|sip|gatekeeper))\b"
+        ),
+    ),
+)
+
+MCP_DESTRUCTIVE_TARGET_RE: re.Pattern[str] = re.compile(
+    r"(?i)\b(?:submit|send|delete|erase|wipe|pay|publish|purchase|checkout|confirm\s+order|wire)\b"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class BlindfoldMatch:
+    """Result of matching a context snapshot against the sensitive-app blindfold."""
+
+    blocked: bool
+    matched_field: str | None = None
+    matched_pattern: str | None = None
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class SafetyDecision:
+    """Deterministic code-owned routing and pre-execution safety decision."""
+
+    accepted: bool
+    risk: RiskTier
+    requires_confirmation: bool
+    veto_countdown_ms: int | None
+    reason: str
+    blocked_by_blindfold: bool = False
+    escalation_tier: ExecutionTier | None = None
+    forced_red_override: bool = False
+
+
+def _pattern_matches(pattern: str, value: str) -> bool:
+    if not pattern or not value:
+        return False
+    try:
+        return re.search(pattern, value) is not None
+    except re.error:
+        return re.search(re.escape(pattern), value, flags=re.IGNORECASE) is not None
+
+
+def blindfold_config_from_safety(safety_cfg: SafetyConfig) -> SensitiveBlindfoldConfig:
+    """Derive a ``SensitiveBlindfoldConfig`` from ``SafetyConfig``."""
+    explicit = getattr(safety_cfg, "blindfold", None)
+    if isinstance(explicit, SensitiveBlindfoldConfig):
+        return explicit
+    return SensitiveBlindfoldConfig(custom_patterns=list(safety_cfg.sensitive_patterns))
+
+
+def check_blindfold(probe: ContextProbe, cfg: SensitiveBlindfoldConfig) -> BlindfoldMatch:
+    """Check whether active app, window title, or URL trips the sensitive blindfold."""
+    if not cfg.enabled:
+        return BlindfoldMatch(blocked=False)
+
+    active_url = probe.active_url or ""
+    field_rules: tuple[tuple[str, str, list[str]], ...] = (
+        ("active_app", probe.active_app, cfg.app_patterns),
+        ("active_window_title", probe.active_window_title, cfg.window_title_patterns),
+        ("active_url", active_url, cfg.url_patterns),
+    )
+    for field_name, field_value, patterns in field_rules:
+        for pattern in patterns:
+            if _pattern_matches(pattern, field_value):
+                return BlindfoldMatch(
+                    blocked=True,
+                    matched_field=field_name,
+                    matched_pattern=pattern,
+                    reason=f"Sensitive {field_name} blocked by blindfold: {field_value}",
+                )
+
+    for pattern in cfg.custom_patterns:
+        for field_name, field_value, _ in field_rules:
+            if _pattern_matches(pattern, field_value):
+                return BlindfoldMatch(
+                    blocked=True,
+                    matched_field=field_name,
+                    matched_pattern=pattern,
+                    reason=f"Custom sensitive pattern matched on {field_name}",
+                )
+
+    return BlindfoldMatch(blocked=False)
+
+
+def is_destructive_utterance(text: str) -> tuple[bool, str | None]:
+    """Deterministically classify destructive or external-impact commands."""
+    if not text or not text.strip():
+        return (False, None)
+    for rule_name, pattern in DESTRUCTIVE_PATTERNS:
+        if pattern.search(text) is not None:
+            return (True, rule_name)
+    return (False, None)
+
+
+def _resolve_escalation_tier(intent_choice: str, needs_tier2: float | None) -> ExecutionTier:
+    if intent_choice == "dictate_text":
+        return ExecutionTier.DICTATION
+    if intent_choice == "question_or_chat":
+        return ExecutionTier.QA
+    if intent_choice == "multi_step_task" or (needs_tier2 is not None and needs_tier2 >= 0.5):
+        return ExecutionTier.TIER2
+    if intent_choice == "web_search":
+        return ExecutionTier.TIER1_5
+    return ExecutionTier.TIER1
+
+
+def _classify_systemone_risk(
+    result: SystemOneResult,
+    probe: ContextProbe,
+    safety_cfg: SafetyConfig,
+) -> tuple[RiskTier, bool, int | None, bool]:
+    """Evaluate risk FIRST, independently of intent classification or OOS rejection."""
+    is_destructive, _ = is_destructive_utterance(probe.utterance)
+    risk_score = result.risk_level
+    model_is_red = risk_score is not None and (
+        risk_score.level_index >= 2 or risk_score.score >= 1.5
+    )
+    model_is_yellow = risk_score is not None and risk_score.level_index == 1
+    intent_choice = result.intent.choice if result.intent is not None else None
+
+    if is_destructive or model_is_red:
+        return (RiskTier.RED, True, None, is_destructive and not model_is_red)
+    if model_is_yellow or intent_choice == "dictate_text":
+        return (RiskTier.YELLOW, True, safety_cfg.yellow_veto_ms, False)
+    return (RiskTier.GREEN, False, None, False)
+
+
+def evaluate_systemone(
+    result: SystemOneResult,
+    probe: ContextProbe,
+    thresholds: ModelThresholds,
+    safety_cfg: SafetyConfig,
+    *,
+    blindfold_cfg: SensitiveBlindfoldConfig | None = None,
+) -> SafetyDecision:
+    """Apply fail-closed confidence, blindfold, and deterministic risk gating to System-1."""
+    # 1. Always inspect risk_level + deterministic destructive regex FIRST.
+    risk, requires_confirm, veto_ms, forced_red = _classify_systemone_risk(
+        result, probe, safety_cfg
+    )
+
+    def _reject(reason: str, *, blocked_by_blindfold: bool = False) -> SafetyDecision:
+        return SafetyDecision(
+            accepted=False,
+            risk=risk,
+            requires_confirmation=requires_confirm,
+            veto_countdown_ms=veto_ms,
+            reason=reason,
+            blocked_by_blindfold=blocked_by_blindfold,
+            escalation_tier=None,
+            forced_red_override=forced_red,
+        )
+
+    # 2. Hard code-owned sensitive-app blindfold BEFORE model confidence gating.
+    intent = result.intent
+    needs_tier2 = result.needs_tier2_agent
+    requires_screen = (
+        (intent is not None and intent.choice in SCREEN_INSPECTION_INTENTS)
+        or (needs_tier2 is not None and needs_tier2 >= 0.5)
+    )
+    if requires_screen:
+        resolved_bf = (
+            blindfold_cfg if blindfold_cfg is not None else blindfold_config_from_safety(safety_cfg)
+        )
+        if check_blindfold(probe, resolved_bf).blocked:
+            return _reject("sensitive_app_blindfold", blocked_by_blindfold=True)
+
+    # 3. Fail-closed confidence + margin gate using ONLY parser-derived top1_prob and margin.
+    directed = result.is_directed_command
+    if directed is None or directed < thresholds.directed_min:
+        return _reject("low_directed_prob")
+
+    if intent is None or intent.choice == OOS_CHOICE_KEY:
+        return _reject("other_or_unclear")
+    if intent.top1_prob < thresholds.choice_min:
+        return _reject("low_choice_prob")
+    if intent.margin < thresholds.margin_min:
+        return _reject("low_margin")
+
+    # 4. Accepted with deterministic Green / Yellow / Red classification.
+    return SafetyDecision(
+        accepted=True,
+        risk=risk,
+        requires_confirmation=requires_confirm,
+        veto_countdown_ms=veto_ms,
+        reason="accepted",
+        blocked_by_blindfold=False,
+        escalation_tier=_resolve_escalation_tier(intent.choice, needs_tier2),
+        forced_red_override=forced_red,
+    )
+
+
+def _plan_has_destructive_signal(plan: ActionPlan) -> bool:
+    if is_destructive_utterance(plan.utterance)[0] or is_destructive_utterance(plan.summary)[0]:
+        return True
+    for step in plan.steps:
+        if is_destructive_utterance(step.summary)[0] or is_destructive_utterance(step.target)[0]:
+            return True
+        if step.kind in MCP_INTERACTIVE_KINDS and MCP_DESTRUCTIVE_TARGET_RE.search(step.target):
+            return True
+    return False
+
+
+def check_plan_safety(
+    plan: ActionPlan,
+    probe: ContextProbe,
+    safety_cfg: SafetyConfig,
+    *,
+    human_approved: bool = False,
+    blindfold_cfg: SensitiveBlindfoldConfig | None = None,
+) -> SafetyDecision:
+    """Hard code-owned pre-execution safety gate enforced on every ``ActionPlan``."""
+    plan_marked_red = plan.risk == RiskTier.RED or any(
+        step.risk == RiskTier.RED for step in plan.steps
+    )
+    deterministic_red = _plan_has_destructive_signal(plan)
+    forced_red = deterministic_red and not plan_marked_red
+
+    if deterministic_red or plan_marked_red:
+        final_risk = RiskTier.RED
+    elif (
+        plan.risk == RiskTier.YELLOW
+        or any(step.risk == RiskTier.YELLOW for step in plan.steps)
+        or any(step.kind == ActionKind.DICTATE_TEXT for step in plan.steps)
+    ):
+        final_risk = RiskTier.YELLOW
+    else:
+        final_risk = RiskTier.GREEN
+
+    needs_blindfold_clear = plan.tier in BLINDFOLD_SENSITIVE_TIERS or any(
+        step.requires_blindfold_clear or step.kind in BLINDFOLD_SENSITIVE_KINDS
+        for step in plan.steps
+    )
+    if needs_blindfold_clear:
+        resolved_bf = (
+            blindfold_cfg if blindfold_cfg is not None else blindfold_config_from_safety(safety_cfg)
+        )
+        if check_blindfold(probe, resolved_bf).blocked:
+            return SafetyDecision(
+                accepted=False,
+                risk=final_risk,
+                requires_confirmation=final_risk != RiskTier.GREEN,
+                veto_countdown_ms=(
+                    safety_cfg.yellow_veto_ms if final_risk == RiskTier.YELLOW else None
+                ),
+                reason="sensitive_app_blindfold",
+                blocked_by_blindfold=True,
+                escalation_tier=plan.tier,
+                forced_red_override=forced_red,
+            )
+
+    if final_risk == RiskTier.RED:
+        return SafetyDecision(
+            accepted=human_approved,
+            risk=RiskTier.RED,
+            requires_confirmation=True,
+            veto_countdown_ms=None,
+            reason="red_explicitly_approved" if human_approved else "red_requires_explicit_approval",
+            escalation_tier=plan.tier,
+            forced_red_override=forced_red,
+        )
+
+    if final_risk == RiskTier.YELLOW:
+        return SafetyDecision(
+            accepted=True,
+            risk=RiskTier.YELLOW,
+            requires_confirmation=not human_approved,
+            veto_countdown_ms=None if human_approved else safety_cfg.yellow_veto_ms,
+            reason="yellow_approved" if human_approved else "yellow_veto_window",
+            escalation_tier=plan.tier,
+        )
+
+    return SafetyDecision(
+        accepted=True,
+        risk=RiskTier.GREEN,
+        requires_confirmation=False,
+        veto_countdown_ms=None,
+        reason="green_allowed",
+        escalation_tier=plan.tier,
+    )
+
+
+__all__ = [
+    "BLINDFOLD_SENSITIVE_KINDS",
+    "BLINDFOLD_SENSITIVE_TIERS",
+    "DESTRUCTIVE_PATTERNS",
+    "SCREEN_INSPECTION_INTENTS",
+    "BlindfoldMatch",
+    "SafetyDecision",
+    "blindfold_config_from_safety",
+    "check_blindfold",
+    "check_plan_safety",
+    "evaluate_systemone",
+    "is_destructive_utterance",
+]

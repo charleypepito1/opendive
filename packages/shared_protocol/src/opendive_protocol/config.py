@@ -28,7 +28,7 @@ def default_model_thresholds() -> dict[str, ModelThresholds]:
     return {
         "clef-flash": ModelThresholds(directed_min=0.75, choice_min=0.80, margin_min=0.25),
         "jev-1.14": ModelThresholds(directed_min=0.75, choice_min=0.80, margin_min=0.25),
-        "kev-4b-q4_k_m": ModelThresholds(directed_min=0.50, choice_min=0.45, margin_min=0.15),
+        "kev-4b-q4_k_m": ModelThresholds(directed_min=0.56, choice_min=0.45, margin_min=0.15),
     }
 
 
@@ -108,10 +108,13 @@ class RouterConfig(StrictProtocolModel):
 
     def thresholds_for(self, model: str) -> ModelThresholds:
         """Resolve calibrated thresholds for a model name with conservative fallback."""
-        normalized = model.strip().lower()
+        raw = model.strip().lower()
+        tail = raw.rsplit("/", 1)[-1]
+        canonical = tail.replace("-gguf:", "-").replace(":", "-")
+        candidates = (raw, tail, canonical)
         for key, thresholds in self.model_thresholds.items():
             key_lower = key.lower()
-            if normalized == key_lower or normalized.startswith(key_lower):
+            if any(cand == key_lower or cand.startswith(key_lower) for cand in candidates):
                 return thresholds
         return ModelThresholds(directed_min=0.75, choice_min=0.80, margin_min=0.25)
 

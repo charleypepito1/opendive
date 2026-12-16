@@ -76,7 +76,7 @@ choice_min = 0.80
 margin_min = 0.25
 
 [router.model_thresholds.kev-4b-q4_k_m]
-directed_min = 0.50
+directed_min = 0.56
 choice_min = 0.45
 margin_min = 0.15
 

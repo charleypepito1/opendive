@@ -154,7 +154,8 @@ def default_systemone_questions() -> dict[str, NoulQuestion | ChoiceQuestion | S
                 "Is the user giving a direct command, dictation request, or question to the "
                 "desktop assistant (including commands starting with 'dictate', 'open', "
                 "'search', 'delete', 'send', 'copy', or questions) rather than casual "
-                "third-party conversation or filler?"
+                "third-party conversation, quoted/reported speech ('he said...', "
+                "'she told me...'), or filler?"
             ),
         ),
         "intent": ChoiceQuestion(

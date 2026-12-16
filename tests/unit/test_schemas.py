@@ -393,7 +393,8 @@ def test_load_example_config_and_macros_and_safety_invariants(tmp_path: Path) ->
     assert "browser_run_code_unsafe" in cfg.mcp.denied_tools
 
     kev_th = cfg.router.thresholds_for("Kev-4B-Q4_K_M")
-    assert (kev_th.directed_min, kev_th.choice_min, kev_th.margin_min) == (0.50, 0.45, 0.15)
+    assert (kev_th.directed_min, kev_th.choice_min, kev_th.margin_min) == (0.56, 0.45, 0.15)
+    assert cfg.router.thresholds_for("ggml-org/Kev-4B-GGUF:Q4_K_M") == kev_th
     clef_th = cfg.router.thresholds_for("clef-flash")
     assert (clef_th.directed_min, clef_th.choice_min, clef_th.margin_min) == (0.75, 0.80, 0.25)
 
