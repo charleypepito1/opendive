@@ -1,0 +1,555 @@
+"""Headless OpenDive daemon orchestrator (FSM, Tier-0/System-1 routing, safety gate, dictation)."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
+from uuid import uuid4
+
+from opendive_daemon.cli import execute_plan
+from opendive_daemon.telemetry import LatencyLogger, LatencyRecord, current_rss_mb
+from opendive_os import AdapterResult, AppEntry, OSAdapter
+from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe, MacrosFile, PlannedStep
+from opendive_protocol.config import OpenDiveConfig
+from opendive_protocol.events import (
+    ActionResultEvent,
+    ConfirmRequestEvent,
+    DaemonState,
+    ExecutionTier,
+    RiskTier,
+    StateChangedEvent,
+    TriggerSource,
+)
+from opendive_router import (
+    DaemonStateMachine,
+    SafetyDecision,
+    SystemOneClient,
+    SystemOneError,
+    check_plan_safety,
+    evaluate_systemone,
+    is_destructive_utterance,
+    match_fastpath,
+)
+
+_DICTATION_STOP_PHRASES: frozenset[str] = frozenset(
+    {"stop dictating", "stop dictation", "exit dictation", "end dictation"}
+)
+_MCP_KINDS: frozenset[ActionKind] = frozenset(
+    {ActionKind.MCP_DESKTOP, ActionKind.MCP_BROWSER, ActionKind.VISION_GROUND}
+)
+
+
+class KeytermTarget(Protocol):
+    """Duck-typed target (``SpeechBranch`` or ``MoonshineTranscriberWrapper``) accepting keyterms."""
+
+    def set_keyterms(self, terms: Sequence[str]) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class PendingConfirmation:
+    """Action paused in ``AWAITING_CONFIRM`` pending explicit approval or veto expiry."""
+
+    action_id: str
+    plan: ActionPlan
+    decision: SafetyDecision
+    probe: ContextProbe
+    trigger_source: TriggerSource
+    stt_ms: float
+    router_ms: float
+
+
+@dataclass(frozen=True, slots=True)
+class DispatchOutcome:
+    """Structured result returned by ``HeadlessDaemon`` utterance and confirmation handlers."""
+
+    status: Literal[
+        "executed", "awaiting_confirm", "rejected", "escalated", "aborted", "dictated", "noop"
+    ]
+    state: DaemonState
+    action_id: str | None = None
+    tier: str = ""
+    message: str = ""
+    result: AdapterResult | None = None
+    decision: SafetyDecision | None = None
+    plan: ActionPlan | None = None
+    total_ms: float = 0.0
+
+
+def _build_escalated_plan(
+    utterance: str,
+    *,
+    tier: ExecutionTier,
+    risk: RiskTier,
+    trigger_source: TriggerSource,
+    summary: str,
+    requires_confirmation: bool,
+    veto_countdown_ms: int | None = None,
+) -> ActionPlan:
+    action_id = f"act-{uuid4().hex[:12]}"
+    step = PlannedStep(
+        step_id=f"{action_id}-s1",
+        kind=ActionKind.MCP_DESKTOP,
+        target=utterance,
+        summary=summary,
+        risk=risk,
+        requires_blindfold_clear=True,
+    )
+    return ActionPlan(
+        action_id=action_id,
+        utterance=utterance,
+        tier=tier,
+        risk=risk,
+        summary=summary,
+        steps=[step],
+        trigger_source=trigger_source,
+        requires_confirmation=requires_confirmation,
+        veto_countdown_ms=veto_countdown_ms,
+    )
+
+
+class HeadlessDaemon:
+    """Headless orchestrator wiring FSM, fast-path, System-1, safety gate, OS adapter, and telemetry."""
+
+    def __init__(
+        self,
+        config: OpenDiveConfig | None = None,
+        *,
+        macros: MacrosFile | None = None,
+        adapter: OSAdapter | None = None,
+        systemone_client: SystemOneClient | None = None,
+        speech_branch: KeytermTarget | None = None,
+        latency_logger: LatencyLogger | None = None,
+        dry_run: bool = False,
+        apps: Sequence[AppEntry] = (),
+        on_event: Callable[[Any], None] | None = None,
+    ) -> None:
+        self.config = config or OpenDiveConfig()
+        self.macros = macros or MacrosFile()
+        self.adapter = adapter
+        self.systemone_client = systemone_client
+        self.speech_branch = speech_branch
+        self.latency_logger = latency_logger or LatencyLogger(None)
+        self.dry_run = dry_run
+        self.apps: list[AppEntry] = list(apps)
+        self.on_event = on_event
+        self.fsm = DaemonStateMachine()
+        self.pending_confirmation: PendingConfirmation | None = None
+        self.recent_actions: list[str] = []
+
+    def _emit(self, event: Any) -> None:
+        if self.on_event is not None:
+            self.on_event(event)
+
+    def _build_probe(self, utterance: str, trigger_source: TriggerSource) -> ContextProbe:
+        if self.adapter is not None:
+            win = self.adapter.get_active_window()
+            return ContextProbe(
+                utterance=utterance,
+                trigger_source=trigger_source,
+                os=win.os_name,
+                session_type=win.session_type,
+                active_app=win.app_name,
+                active_window_title=win.window_title,
+                active_url=win.url,
+                recent_actions=self.recent_actions[-5:],
+                installed_apps_sample=[app.name for app in self.apps[:20]],
+            )
+        return ContextProbe(
+            utterance=utterance,
+            trigger_source=trigger_source,
+            recent_actions=self.recent_actions[-5:],
+            installed_apps_sample=[app.name for app in self.apps[:20]],
+        )
+
+    def refresh_keyterms(
+        self,
+        apps: Sequence[AppEntry] | None = None,
+        macros: MacrosFile | None = None,
+    ) -> list[str]:
+        """Push installed app names/aliases and macro triggers into the speech branch."""
+        if apps is not None:
+            self.apps = list(apps)
+        elif not self.apps and self.adapter is not None:
+            self.apps = self.adapter.list_installed_apps()
+        if macros is not None:
+            self.macros = macros
+        terms: list[str] = []
+        for app in self.apps:
+            terms.extend((app.name, *app.aliases))
+        for macro in self.macros.macros:
+            terms.extend((macro.name, *macro.triggers))
+        if self.speech_branch is not None:
+            self.speech_branch.set_keyterms(terms)
+        return terms
+
+    def start_dictating(self, trigger: TriggerSource = TriggerSource.HOTKEY) -> StateChangedEvent:
+        """Transition ``IDLE -> DICTATING`` for continuous dictation."""
+        event = self.fsm.start_dictating(trigger, reason=f"dictate:{trigger}")
+        self._emit(event)
+        return event
+
+    def stop_dictating(self) -> StateChangedEvent | None:
+        if self.fsm.state != DaemonState.DICTATING:
+            return None
+        event = self.fsm.complete("dictation_stopped")
+        self._emit(event)
+        return event
+
+    def on_double_clap(self) -> StateChangedEvent | None:
+        """Arm in ``IDLE``; instant abort in ``EXECUTING`` or any active non-ARMED state."""
+        if self.fsm.state == DaemonState.IDLE:
+            event = self.fsm.arm(TriggerSource.CLAP, reason="double_clap")
+            self._emit(event)
+            self.latency_logger.log(stage="armed_clap", tier="clap")
+            return event
+        if self.fsm.state == DaemonState.ARMED:
+            return None
+        return self.on_abort("double_clap")
+
+    def on_abort(self, reason: str = "abort") -> StateChangedEvent | None:
+        """Abort any active non-IDLE state immediately back to ``IDLE``."""
+        if self.fsm.state == DaemonState.IDLE:
+            return None
+        self.pending_confirmation = None
+        event = self.fsm.abort(reason)
+        if hasattr(self.speech_branch, "reset"):
+            self.speech_branch.reset()  # type: ignore[union-attr]
+        self._emit(event)
+        self.latency_logger.log(stage="aborted", utterance=reason, tier="abort")
+        return event
+
+    def handle_dictation(self, text: str, *, stt_ms: float = 0.0) -> DispatchOutcome:
+        """Inject dictated text cleanly through ``OSAdapter.inject_text``."""
+        cleaned = text.strip()
+        if not cleaned:
+            return DispatchOutcome(status="noop", state=self.fsm.state, tier="dictation")
+        started = time.perf_counter()
+        if self.dry_run:
+            res = AdapterResult(ok=True, code="dry_run", message=f"[dry-run] dictate: {cleaned}")
+        elif self.adapter is None:
+            res = AdapterResult(ok=False, code="missing_adapter", message="No OSAdapter configured")
+        else:
+            res = self.adapter.inject_text(cleaned)
+        exec_ms = (time.perf_counter() - started) * 1000.0
+        total_ms = stt_ms + exec_ms
+        self.latency_logger.log(
+            stage="dictation",
+            utterance=cleaned,
+            tier=ExecutionTier.DICTATION.value,
+            total_ms=total_ms,
+            stt_ms=stt_ms,
+            exec_ms=exec_ms,
+        )
+        return DispatchOutcome(
+            status="dictated" if res.ok else "rejected",
+            state=self.fsm.state,
+            tier=ExecutionTier.DICTATION.value,
+            message=res.message,
+            result=res,
+            total_ms=total_ms,
+        )
+
+    def _pause_for_confirmation(
+        self,
+        plan: ActionPlan,
+        decision: SafetyDecision,
+        probe: ContextProbe,
+        *,
+        trigger_source: TriggerSource,
+        stt_ms: float,
+        router_ms: float,
+        started: float,
+    ) -> DispatchOutcome:
+        risk = RiskTier.RED if decision.risk == RiskTier.RED else RiskTier.YELLOW
+        self._emit(self.fsm.request_confirmation(plan.action_id, risk, reason=decision.reason))
+        self.pending_confirmation = PendingConfirmation(
+            plan.action_id, plan, decision, probe, trigger_source, stt_ms, router_ms
+        )
+        self._emit(
+            ConfirmRequestEvent(
+                action_id=plan.action_id,
+                risk="red" if risk == RiskTier.RED else "yellow",
+                title=f"Confirm {risk.value} action",
+                summary=plan.summary,
+                details=decision.reason,
+                countdown_ms=decision.veto_countdown_ms,
+            )
+        )
+        total_ms = stt_ms + (time.perf_counter() - started) * 1000.0
+        self.latency_logger.log(
+            stage="awaiting_confirm",
+            utterance=plan.utterance,
+            tier=plan.tier.value,
+            total_ms=total_ms,
+            stt_ms=stt_ms,
+            router_ms=router_ms,
+        )
+        return DispatchOutcome(
+            status="awaiting_confirm",
+            state=self.fsm.state,
+            action_id=plan.action_id,
+            tier=plan.tier.value,
+            message=decision.reason,
+            decision=decision,
+            plan=plan,
+            total_ms=total_ms,
+        )
+
+    def _execute_verified_plan(
+        self,
+        plan: ActionPlan,
+        *,
+        risk: RiskTier,
+        human_approved: bool,
+        stt_ms: float,
+        router_ms: float,
+        started: float,
+        stage: str,
+    ) -> DispatchOutcome:
+        self._emit(
+            self.fsm.begin_executing(plan.action_id, risk=risk, human_approved=human_approved)
+        )
+        t_exec = time.perf_counter()
+        if all(step.kind in _MCP_KINDS for step in plan.steps):
+            res = AdapterResult(
+                ok=True,
+                code="dry_run" if self.dry_run else "approved_handoff",
+                message=f"Approved execution: {plan.summary}",
+            )
+        else:
+            res = execute_plan(plan, self.adapter, dry_run=self.dry_run)
+        exec_ms = (time.perf_counter() - t_exec) * 1000.0
+        total_ms = stt_ms + (time.perf_counter() - started) * 1000.0
+
+        if self.fsm.state != DaemonState.EXECUTING:
+            return DispatchOutcome(
+                status="aborted", state=self.fsm.state, action_id=plan.action_id,
+                tier=plan.tier.value, message="aborted_during_execution",
+                result=res, plan=plan, total_ms=total_ms,
+            )
+
+        self.recent_actions.append(plan.summary)
+        self._emit(self.fsm.complete("executed"))
+        self._emit(
+            ActionResultEvent(
+                action_id=plan.action_id,
+                status="ok" if res.ok else "error",
+                message=res.message,
+                tier=plan.tier,
+                latency_ms=total_ms,
+            )
+        )
+        self.latency_logger.log(
+            stage=stage, utterance=plan.utterance, tier=plan.tier.value,
+            total_ms=total_ms, stt_ms=stt_ms, router_ms=router_ms, exec_ms=exec_ms,
+        )
+        return DispatchOutcome(
+            status="executed" if res.ok else "rejected", state=self.fsm.state,
+            action_id=plan.action_id, tier=plan.tier.value,
+            message=res.message, result=res, plan=plan, total_ms=total_ms,
+        )
+
+    def _finish_routing(
+        self,
+        *,
+        status: Literal["rejected", "escalated", "aborted"],
+        reason: str,
+        utterance: str,
+        tier: str,
+        stt_ms: float,
+        router_ms: float,
+        started: float,
+        stage: str,
+        decision: SafetyDecision | None = None,
+        plan: ActionPlan | None = None,
+    ) -> DispatchOutcome:
+        self._emit(self.fsm.complete(reason))
+        total_ms = stt_ms + (time.perf_counter() - started) * 1000.0
+        self.latency_logger.log(
+            stage=stage, utterance=utterance, tier=tier,
+            total_ms=total_ms, stt_ms=stt_ms, router_ms=router_ms,
+        )
+        return DispatchOutcome(
+            status=status, state=self.fsm.state,
+            action_id=plan.action_id if plan is not None else None,
+            tier=tier, message=reason, decision=decision, plan=plan, total_ms=total_ms,
+        )
+
+    def on_utterance(
+        self,
+        text: str,
+        trigger_source: TriggerSource = TriggerSource.VOICE,
+        *,
+        stt_ms: float = 0.0,
+    ) -> DispatchOutcome:
+        """Route and execute (or pause for confirmation) a finalized utterance."""
+        cleaned = text.strip()
+        if not cleaned:
+            if self.fsm.state == DaemonState.ARMED:
+                self._emit(self.fsm.complete("empty_utterance"))
+            return DispatchOutcome(status="noop", state=self.fsm.state)
+
+        if self.fsm.state == DaemonState.DICTATING:
+            if cleaned.lower() in _DICTATION_STOP_PHRASES:
+                self.stop_dictating()
+                return DispatchOutcome(status="aborted", state=self.fsm.state, tier="dictation")
+            return self.handle_dictation(cleaned, stt_ms=stt_ms)
+
+        if self.fsm.state == DaemonState.AWAITING_CONFIRM:
+            return DispatchOutcome(
+                status="awaiting_confirm", state=self.fsm.state,
+                action_id=self.fsm.active_action_id,
+                message="Explicit confirmation required before accepting new utterances",
+            )
+
+        started = time.perf_counter()
+        if self.fsm.state == DaemonState.IDLE:
+            self._emit(self.fsm.arm(trigger_source, reason=f"utterance:{trigger_source}"))
+        if self.fsm.state == DaemonState.ARMED:
+            self._emit(self.fsm.begin_routing("utterance_received"))
+        elif self.fsm.state == DaemonState.EXECUTING:
+            self._emit(self.fsm.steer_mid_task("spoken_steer"))
+
+        probe = self._build_probe(cleaned, trigger_source)
+        t_route = time.perf_counter()
+        plan = match_fastpath(
+            cleaned, macros=self.macros, apps=self.apps,
+            trigger_source=trigger_source, min_score=float(self.config.router.tier0_rapidfuzz_min),
+        )
+        if plan is not None:
+            return self._dispatch_fastpath(plan, probe, cleaned, trigger_source, stt_ms, t_route, started)
+        return self._dispatch_systemone(probe, cleaned, trigger_source, stt_ms, t_route, started)
+
+    def _dispatch_fastpath(
+        self, plan: ActionPlan, probe: ContextProbe, cleaned: str,
+        trigger_source: TriggerSource, stt_ms: float, t_route: float, started: float,
+    ) -> DispatchOutcome:
+        router_ms = (time.perf_counter() - t_route) * 1000.0
+        if plan.steps and all(step.kind == ActionKind.CANCEL for step in plan.steps):
+            return self._finish_routing(
+                status="aborted", reason="cancelled", utterance=cleaned, tier=plan.tier.value,
+                stt_ms=stt_ms, router_ms=router_ms, started=started, stage="cancelled", plan=plan,
+            )
+        decision = check_plan_safety(plan, probe, self.config.safety)
+        if decision.blocked_by_blindfold:
+            return self._finish_routing(
+                status="rejected", reason=decision.reason, utterance=cleaned, tier=plan.tier.value,
+                stt_ms=stt_ms, router_ms=router_ms, started=started, stage="rejected",
+                decision=decision, plan=plan,
+            )
+        if decision.risk in {RiskTier.RED, RiskTier.YELLOW}:
+            return self._pause_for_confirmation(
+                plan, decision, probe, trigger_source=trigger_source,
+                stt_ms=stt_ms, router_ms=router_ms, started=started,
+            )
+        return self._execute_verified_plan(
+            plan, risk=RiskTier.GREEN, human_approved=False, stt_ms=stt_ms,
+            router_ms=router_ms, started=started, stage="executed",
+        )
+
+    def _dispatch_systemone(
+        self, probe: ContextProbe, cleaned: str, trigger_source: TriggerSource,
+        stt_ms: float, t_route: float, started: float,
+    ) -> DispatchOutcome:
+        if self.systemone_client is not None:
+            try:
+                outcome = self.systemone_client.route_sync(probe)
+            except SystemOneError as exc:
+                router_ms = (time.perf_counter() - t_route) * 1000.0
+                return self._finish_routing(
+                    status="rejected", reason=str(exc), utterance=cleaned, tier="system1",
+                    stt_ms=stt_ms, router_ms=router_ms, started=started, stage="error",
+                )
+            router_ms = (time.perf_counter() - t_route) * 1000.0
+            decision = evaluate_systemone(outcome.result, probe, outcome.thresholds, self.config.safety)
+            if decision.risk == RiskTier.RED and (decision.accepted or decision.forced_red_override):
+                red_plan = _build_escalated_plan(
+                    cleaned, tier=decision.escalation_tier or ExecutionTier.TIER2, risk=RiskTier.RED,
+                    trigger_source=trigger_source, summary=f"Destructive action: {cleaned}",
+                    requires_confirmation=True,
+                )
+                return self._pause_for_confirmation(
+                    red_plan, decision, probe, trigger_source=trigger_source,
+                    stt_ms=stt_ms, router_ms=router_ms, started=started,
+                )
+            if not decision.accepted:
+                return self._finish_routing(
+                    status="rejected", reason=decision.reason, utterance=cleaned, tier="system1",
+                    stt_ms=stt_ms, router_ms=router_ms, started=started, stage="rejected", decision=decision,
+                )
+            tier = decision.escalation_tier or ExecutionTier.TIER2
+            if decision.risk == RiskTier.YELLOW:
+                yellow_plan = _build_escalated_plan(
+                    cleaned, tier=tier, risk=RiskTier.YELLOW, trigger_source=trigger_source,
+                    summary=cleaned, requires_confirmation=True, veto_countdown_ms=decision.veto_countdown_ms,
+                )
+                return self._pause_for_confirmation(
+                    yellow_plan, decision, probe, trigger_source=trigger_source,
+                    stt_ms=stt_ms, router_ms=router_ms, started=started,
+                )
+            return self._finish_routing(
+                status="escalated", reason=decision.reason, utterance=cleaned, tier=tier.value,
+                stt_ms=stt_ms, router_ms=router_ms, started=started, stage="escalated", decision=decision,
+            )
+
+        router_ms = (time.perf_counter() - t_route) * 1000.0
+        destructive, rule_name = is_destructive_utterance(cleaned)
+        if destructive:
+            red_plan = _build_escalated_plan(
+                cleaned, tier=ExecutionTier.TIER2, risk=RiskTier.RED, trigger_source=trigger_source,
+                summary=f"Destructive command ({rule_name}): {cleaned}", requires_confirmation=True,
+            )
+            decision = check_plan_safety(red_plan, probe, self.config.safety)
+            return self._pause_for_confirmation(
+                red_plan, decision, probe, trigger_source=trigger_source,
+                stt_ms=stt_ms, router_ms=router_ms, started=started,
+            )
+        return self._finish_routing(
+            status="escalated", reason="ESCALATE_SYSTEM1", utterance=cleaned, tier="system1",
+            stt_ms=stt_ms, router_ms=router_ms, started=started, stage="escalated",
+        )
+
+    def confirm_red(self, action_id: str, *, approved: bool) -> DispatchOutcome:
+        """Explicit human decision gate for a pending ``RED`` action in ``AWAITING_CONFIRM``."""
+        started = time.perf_counter()
+        pending = self.pending_confirmation
+        if self.fsm.state != DaemonState.AWAITING_CONFIRM or pending is None or pending.action_id != action_id:
+            return DispatchOutcome(
+                status="rejected", state=self.fsm.state, action_id=action_id,
+                message="No matching pending confirmation for action_id",
+            )
+        self.pending_confirmation = None
+        if not approved:
+            self._emit(self.fsm.abort(f"red_rejected:{action_id}"))
+            self.latency_logger.log(
+                stage="red_rejected", utterance=pending.plan.utterance, tier=pending.plan.tier.value,
+                total_ms=(time.perf_counter() - started) * 1000.0,
+            )
+            return DispatchOutcome(
+                status="rejected", state=self.fsm.state, action_id=action_id,
+                tier=pending.plan.tier.value, message="red_rejected_by_user", plan=pending.plan,
+            )
+        decision = check_plan_safety(pending.plan, pending.probe, self.config.safety, human_approved=True)
+        if not decision.accepted:
+            self._emit(self.fsm.abort(decision.reason))
+            return DispatchOutcome(
+                status="rejected", state=self.fsm.state, action_id=action_id,
+                tier=pending.plan.tier.value, message=decision.reason, decision=decision, plan=pending.plan,
+            )
+        return self._execute_verified_plan(
+            pending.plan, risk=RiskTier.RED, human_approved=True, stt_ms=pending.stt_ms,
+            router_ms=pending.router_ms, started=started, stage="executed_red_approved",
+        )
+
+
+__all__ = [
+    "DispatchOutcome",
+    "HeadlessDaemon",
+    "KeytermTarget",
+    "LatencyLogger",
+    "LatencyRecord",
+    "PendingConfirmation",
+    "current_rss_mb",
+]

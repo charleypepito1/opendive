@@ -1,1 +1,90 @@
-"""OpenDive package stub."""
+"""Local CPU full-duplex audio engine for OpenDive."""
+
+from __future__ import annotations
+
+from opendive_audio.aec_bridge import AecMode, SplitAecBridge, SplitAudioFrame, coerce_1d_int16
+from opendive_audio.clap_detector import (
+    AudioRingBuffer,
+    ClapDetector,
+    ClapEvent,
+    ClapState,
+    Stage1ImpulseFilter,
+    Stage1Result,
+    YamnetOnnxScorer,
+)
+from opendive_audio.duplex_stream import (
+    AudioDeviceInfo,
+    DuplexAudioStream,
+    is_bluetooth_hfp,
+    is_builtin_device,
+    is_wired_usb_device,
+    select_pinned_devices,
+)
+from opendive_audio.feedback import (
+    EarconKind,
+    LazyKokoroTts,
+    earcon_cache_bytes,
+    synthesize_earcon,
+)
+from opendive_audio.moonshine_stt import (
+    MoonshineArchName,
+    MoonshineTranscriberWrapper,
+    OptionalWakeWordDetector,
+    default_moonshine_model_dir,
+    sanitize_keyterms,
+    validate_moonshine_model_dir,
+)
+from opendive_audio.smart_turn import (
+    SmartTurnV3,
+    TurnPrediction,
+    default_smart_turn_path,
+    extract_whisper_log_mel,
+    truncate_and_right_align,
+)
+from opendive_audio.speech_branch import (
+    FrameRechunker,
+    SileroVadOnnx,
+    SpeechBranch,
+    UtteranceResult,
+    default_silero_vad_path,
+)
+
+__all__ = [
+    "AecMode",
+    "AudioDeviceInfo",
+    "AudioRingBuffer",
+    "ClapDetector",
+    "ClapEvent",
+    "ClapState",
+    "DuplexAudioStream",
+    "EarconKind",
+    "FrameRechunker",
+    "LazyKokoroTts",
+    "MoonshineArchName",
+    "MoonshineTranscriberWrapper",
+    "OptionalWakeWordDetector",
+    "SileroVadOnnx",
+    "SmartTurnV3",
+    "SpeechBranch",
+    "SplitAecBridge",
+    "SplitAudioFrame",
+    "Stage1ImpulseFilter",
+    "Stage1Result",
+    "TurnPrediction",
+    "UtteranceResult",
+    "YamnetOnnxScorer",
+    "coerce_1d_int16",
+    "default_moonshine_model_dir",
+    "default_silero_vad_path",
+    "default_smart_turn_path",
+    "earcon_cache_bytes",
+    "extract_whisper_log_mel",
+    "is_bluetooth_hfp",
+    "is_builtin_device",
+    "is_wired_usb_device",
+    "sanitize_keyterms",
+    "select_pinned_devices",
+    "synthesize_earcon",
+    "truncate_and_right_align",
+    "validate_moonshine_model_dir",
+]

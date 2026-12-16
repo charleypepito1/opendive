@@ -356,6 +356,44 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to config.toml.",
     )
+
+    run_parser = subparsers.add_parser(
+        "run",
+        help="Run the OpenDive daemon loop (headless audio or scripted commands).",
+    )
+    run_parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Run without the Tauri overlay shell.",
+    )
+    run_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Do not execute host OS mutations.",
+    )
+    run_parser.add_argument(
+        "--no-audio",
+        action="store_true",
+        help="Skip opening the microphone duplex stream.",
+    )
+    run_parser.add_argument(
+        "--latency-log",
+        type=Path,
+        default=None,
+        help="Optional JSONL path for per-stage latency and RSS telemetry.",
+    )
+    run_parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Optional path to config.toml.",
+    )
+    run_parser.add_argument(
+        "--macros",
+        type=Path,
+        default=None,
+        help="Optional path to macros.toml.",
+    )
     return parser
 
 
@@ -375,6 +413,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         stream = sys.stderr if code == EXIT_ERROR else sys.stdout
         print(output, file=stream)
         return code
+
+    if args.command == "run":
+        from opendive_daemon.runner import run_headless_loop
+
+        return run_headless_loop(
+            config_path=args.config,
+            macros_path=args.macros,
+            latency_log=args.latency_log,
+            dry_run=bool(args.dry_run),
+            no_audio=bool(args.no_audio),
+        )
 
     parser.print_help()
     return EXIT_ERROR

@@ -8,7 +8,14 @@ version = "0.1.0"
 description = "Full-duplex local CPU audio engine (AEC3, YAMNet clap FSM, Silero VAD, Smart Turn v3.2, Moonshine, Kokoro-82M) for OpenDive."
 requires-python = ">=3.12"
 license = { text = "Apache-2.0" }
-dependencies = ["opendive-protocol"]
+dependencies = [
+    "opendive-protocol",
+    "numpy>=2.0,<3",
+    "sounddevice>=0.5.6,<1",
+    "pywebrtc-audio>=0.2.0,<1",
+    "onnxruntime>=1.20,<2",
+    "moonshine-voice>=0.1.6,<1",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/opendive_audio"]
