@@ -243,10 +243,25 @@
       b.classList.toggle("active", b.dataset.moonshine === selectedMoonshine);
     });
 
-    if (data.backends.cloudflare_configured) selectedRouter = "cloudflare";
+    if (data.backends.ollama_running) selectedRouter = "ollama";
+    else if (data.backends.lm_studio_running) selectedRouter = "lm_studio";
+    else if (data.backends.openai_configured) selectedRouter = "openai";
+    else if (data.backends.anthropic_configured) selectedRouter = "anthropic";
+    else if (data.backends.gemini_configured) selectedRouter = "gemini";
+    else if (data.backends.cloudflare_configured) selectedRouter = "cloudflare";
     else if (data.backends.openrouter_configured) selectedRouter = "openrouter";
     else if (data.backends.local_llama_running || selectedProfile.startsWith("local_")) selectedRouter = "local_llama";
     else selectedRouter = "cloudflare";
+
+    const rr = data.router_readiness;
+    if (rr && $("router-status-badge")) {
+      $("router-status-badge").textContent = rr.ready ? "Running" : "Action Needed";
+      $("router-status-badge").className = "badge " + (rr.ready ? "ok" : "warn");
+      $("router-readiness-title").textContent = rr.title + ": ";
+      $("router-readiness-detail").textContent = [rr.detail, rr.action_hint].filter(Boolean).join(" ");
+      $("router-readiness-banner").className = "note-banner " + (rr.ready ? "" : "warn");
+      $("router-readiness-banner").hidden = false;
+    }
 
     const cap = Number(h.configured_frontier_cap_usd || 0);
     $("frontier-cap").value = [0, 2, 5, 10].includes(cap) ? String(cap) : "0";

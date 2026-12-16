@@ -35,6 +35,7 @@ from opendive_audio import (
 from opendive_audio.moonshine_stt import cache_models_root
 from opendive_daemon.agent_loop import LiveAgentLoop
 from opendive_daemon.headless import HeadlessDaemon
+from opendive_daemon.local_llm_manager import LocalLlamaManager, diagnose_router_readiness
 from opendive_daemon.setup_wizard import (
     build_live_systemone_client,
     resolve_default_config_path,
@@ -370,7 +371,11 @@ async def run_ws_server_loop(
     resolved_macros_path = resolve_default_macros_path(macros_path, config=config)
     macros = load_macros(resolved_macros_path) if resolved_macros_path is not None else MacrosFile()
     resolved_adapter = adapter if adapter is not None else (None if dry_run else get_os_adapter())
+    llama_mgr = LocalLlamaManager(config)
+    if not dry_run:
+        llama_mgr.ensure_running(wait_s=6.0)
     resolved_client = build_live_systemone_client(config)
+    readiness = diagnose_router_readiness(config, auto_started=llama_mgr.auto_started)
 
     loop = asyncio.get_running_loop()
     shutdown_evt = asyncio.Event()
@@ -503,12 +508,23 @@ async def run_ws_server_loop(
                 reason="startup",
             )
         )
+        if not readiness.ready and not dry_run:
+            _on_daemon_event(
+                ActionResultEvent(
+                    action_id="startup-readiness",
+                    status="rejected",
+                    message=f"{readiness.title} — {readiness.action_hint}".strip(" —"),
+                    tier=ExecutionTier.TIER1,
+                    latency_ms=0.0,
+                )
+            )
         await shutdown_evt.wait()
         return 0
     finally:
         if audio_runner is not None:
             audio_runner.stop()
         live_guard.stop()
+        llama_mgr.stop()
         await agent_loop.close()
         daemon.on_abort("shutdown")
         await server.stop()

@@ -23,6 +23,7 @@ from opendive_daemon.hardware_probe import (
     run_mic_test,
     run_quiet_cmd,
 )
+from opendive_daemon.local_llm_manager import diagnose_router_readiness, find_llama_server_binary
 from opendive_daemon.model_catalog import (
     PROFILES,
     OnnxInspector,
@@ -160,11 +161,21 @@ def scan_pc(
     )
     ollama_rt = next((r for r in local_runtimes if r["runtime"] == "ollama"), None)
     lm_rt = next((r for r in local_runtimes if r["runtime"] == "lm_studio"), None)
+    readiness = diagnose_router_readiness(cfg, models_dir=models_dir)
 
     os_label = f"{platform.system()} {platform.release()} ({platform.machine()})"
     return {
         "needs_setup": (not audio_ready) or (not cfg_exists),
         "audio_models_ready": audio_ready,
+        "router_readiness": {
+            "ready": readiness.ready,
+            "code": readiness.code,
+            "title": readiness.title,
+            "detail": readiness.detail,
+            "action_hint": readiness.action_hint,
+            "gguf_path": readiness.gguf_path,
+            "llama_server_bin": readiness.llama_server_bin,
+        },
         "host": {
             "platform": sys.platform,
             "os_label": os_label,
@@ -219,7 +230,7 @@ def scan_pc(
             "ollama_models": list(ollama_rt["models"]) if ollama_rt else [],
             "lm_studio_running": bool(lm_rt and lm_rt["reachable"]),
             "lm_studio_models": list(lm_rt["models"]) if lm_rt else [],
-            "local_llama_bin": shutil.which("llama-server") is not None,
+            "local_llama_bin": find_llama_server_binary() is not None,
             "local_llama_running": is_tcp_open(cfg.router.local_llama_url),
             "ocu_installed": shutil.which("ocu") is not None,
             "npm_available": shutil.which("npm") is not None,

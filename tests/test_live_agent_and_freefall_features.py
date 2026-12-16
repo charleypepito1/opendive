@@ -432,3 +432,29 @@ def test_cwd_config_untrusted_and_app_notes_store(tmp_path: Path) -> None:
     assert notes.get_for_app("Slack") == ["Use Cmd+K for quick channel switch"]
     assert notes.remove("Slack", index=0) is True
     assert notes.get_for_app("Slack") == []
+
+
+def test_local_llama_readiness_detects_cached_gguf_missing_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from opendive_daemon import local_llm_manager as llm_mgr
+
+    models = tmp_path / "models"
+    gguf = models / "systemone" / "Kev-4B-Q4_K_M.gguf"
+    gguf.parent.mkdir(parents=True, exist_ok=True)
+    gguf.write_bytes(b"GGUF")
+    for k in (
+        "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GEMINI_PAID_API_KEY",
+        "OPENROUTER_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
+        "TYPESAFE_API_KEY", "GROQ_API_KEY",
+    ):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(llm_mgr, "find_llama_server_binary", lambda: None)
+    monkeypatch.setattr(llm_mgr, "is_tcp_open", lambda *_a, **_kw: False)
+    monkeypatch.setattr(llm_mgr, "probe_local_runtimes", lambda **_kw: [])
+
+    status = llm_mgr.diagnose_router_readiness(OpenDiveConfig(), models_dir=models)
+    assert status.ready is False
+    assert status.code == "gguf_ready_need_llama_server"
+    assert "llama-server" in status.title.lower()
+    assert status.gguf_path == str(gguf)

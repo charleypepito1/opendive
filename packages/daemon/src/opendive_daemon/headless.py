@@ -392,9 +392,13 @@ class HeadlessDaemon:
         except ValueError:
             evt_tier = ExecutionTier.TIER1
         if reason == "ESCALATE_SYSTEM1":
+            from opendive_daemon.local_llm_manager import diagnose_router_readiness
+
+            readiness = diagnose_router_readiness(self.config)
             hud_msg = (
-                f'Heard "{utterance}" - add an AI router in Tray -> Setup, '
-                'or try "open notepad" / "volume up"'
+                f'Heard "{utterance}" - {readiness.title}. {readiness.action_hint}'.strip()
+                if not readiness.ready
+                else f'Heard "{utterance}" - add an AI router in Tray -> Setup, or try "open notepad" / "volume up"'
             )
             evt_status: Literal["ok", "cancelled", "rejected", "error"] = "rejected"
         elif status == "escalated":
