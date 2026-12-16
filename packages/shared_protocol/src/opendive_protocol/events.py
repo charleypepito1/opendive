@@ -61,6 +61,15 @@ class ExecutionTier(StrEnum):
     DICTATION = "dictation"
 
 
+class ExecutionMode(StrEnum):
+    """Four-mode trust ladder for desktop execution."""
+
+    DRY_RUN = "dry_run"
+    BACKGROUND = "background"
+    DRIVE = "drive"
+    GUIDE = "guide"
+
+
 class ScreenPoint(StrictProtocolModel):
     """Logical screen coordinate in OS points."""
 
@@ -193,6 +202,16 @@ class ActionResultEvent(StrictProtocolModel):
     latency_ms: float = Field(ge=0.0)
 
 
+class ModeChangedEvent(StrictProtocolModel):
+    """Broadcasts active trust-ladder execution mode and optional Single-App Private scope."""
+
+    type: Literal["mode_changed"] = "mode_changed"
+    mode: ExecutionMode
+    scoped_app: str | None = None
+    allow_drive_mode: bool = False
+    reason: str = ""
+
+
 ServerEvent = Annotated[
     StateChangedEvent
     | AudioLevelEvent
@@ -203,7 +222,8 @@ ServerEvent = Annotated[
     | ConfirmRequestEvent
     | QaAnswerEvent
     | BlindfoldStatusEvent
-    | ActionResultEvent,
+    | ActionResultEvent
+    | ModeChangedEvent,
     Field(discriminator="type"),
 ]
 
@@ -243,8 +263,20 @@ class HudFocusChangedEvent(StrictProtocolModel):
     focused: bool
 
 
+class SetModeEvent(StrictProtocolModel):
+    """Requests switching the active execution mode or Single-App Private scope while idle."""
+
+    type: Literal["set_mode"] = "set_mode"
+    mode: ExecutionMode
+    scoped_app: str | None = None
+
+
 ClientEvent = Annotated[
-    TypedCommandEvent | ConfirmDecisionEvent | AbortRequestEvent | HudFocusChangedEvent,
+    TypedCommandEvent
+    | ConfirmDecisionEvent
+    | AbortRequestEvent
+    | HudFocusChangedEvent
+    | SetModeEvent,
     Field(discriminator="type"),
 ]
 
@@ -259,10 +291,12 @@ WsEvent = Annotated[
     | QaAnswerEvent
     | BlindfoldStatusEvent
     | ActionResultEvent
+    | ModeChangedEvent
     | TypedCommandEvent
     | ConfirmDecisionEvent
     | AbortRequestEvent
-    | HudFocusChangedEvent,
+    | HudFocusChangedEvent
+    | SetModeEvent,
     Field(discriminator="type"),
 ]
 

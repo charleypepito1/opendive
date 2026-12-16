@@ -33,6 +33,7 @@ from opendive_audio import (
     synthesize_earcon,
 )
 from opendive_audio.moonshine_stt import cache_models_root
+from opendive_daemon.agent_loop import LiveAgentLoop
 from opendive_daemon.headless import HeadlessDaemon
 from opendive_daemon.setup_wizard import (
     build_live_systemone_client,
@@ -41,6 +42,8 @@ from opendive_daemon.setup_wizard import (
 )
 from opendive_daemon.telemetry import LatencyLogger
 from opendive_daemon.ws_server import LoopbackWsServer
+from opendive_mcp.mouse_guard import PhysicalOverrideGuard
+from opendive_mcp.mouse_hook import LiveInputGuard
 from opendive_os import OSAdapter, get_os_adapter
 from opendive_protocol.actions import MacrosFile
 from opendive_protocol.config import OpenDiveConfig, load_config, load_macros
@@ -51,14 +54,17 @@ from opendive_protocol.events import (
     ClientEvent,
     ConfirmDecisionEvent,
     DaemonState,
+    ExecutionMode,
     ExecutionTier,
     HudFocusChangedEvent,
+    ModeChangedEvent,
     ServerEvent,
+    SetModeEvent,
     TranscriptUpdateEvent,
     TriggerSource,
     TypedCommandEvent,
 )
-from opendive_router import SystemOneClient
+from opendive_router import StructuredChatRouter, SystemOneClient
 
 
 class AudioPipelineRunner:
@@ -241,8 +247,10 @@ def run_headless_loop(
     latency_log: Path | None = None,
     dry_run: bool = False,
     no_audio: bool = True,
+    execution_mode: ExecutionMode | None = None,
+    scoped_app: str | None = None,
     adapter: OSAdapter | None = None,
-    systemone_client: SystemOneClient | None = None,
+    systemone_client: SystemOneClient | StructuredChatRouter | None = None,
     commands: Iterable[str] | None = None,
     install_signal_handlers: bool = True,
     stop_event: threading.Event | None = None,
@@ -250,6 +258,8 @@ def run_headless_loop(
     """Entrypoint callable from ``opendive run --headless`` with clean SIGINT/SIGTERM handling."""
     resolved_cfg_path = resolve_default_config_path(config_path)
     config = load_config(resolved_cfg_path) if resolved_cfg_path is not None else OpenDiveConfig()
+    if scoped_app:
+        config = config.model_copy(update={"safety": config.safety.model_copy(update={"scoped_app": scoped_app})})
     resolved_macros_path = resolve_default_macros_path(macros_path, config=config)
     macros = load_macros(resolved_macros_path) if resolved_macros_path is not None else MacrosFile()
     resolved_adapter = adapter if adapter is not None else (None if dry_run else get_os_adapter())
@@ -264,16 +274,37 @@ def run_headless_loop(
     if not no_audio and commands is None:
         clap_detector, speech_branch = build_local_audio_components(config)
 
+    lat_logger = LatencyLogger(latency_log)
+    agent_loop = LiveAgentLoop(config=config, telemetry=lat_logger)
+    daemon_ref: list[HeadlessDaemon] = []
+
+    def _on_guard_abort(reason: str) -> None:
+        if daemon_ref:
+            daemon_ref[0].on_abort(reason)
+
+    override_guard = PhysicalOverrideGuard(
+        on_abort=_on_guard_abort,
+        mouse_override_px=float(config.safety.mouse_override_px),
+    )
+    live_guard = LiveInputGuard(
+        override_guard, assistive_pointer_tolerance=config.safety.assistive_pointer_tolerance
+    )
     daemon = HeadlessDaemon(
         config=config,
         macros=macros,
         adapter=resolved_adapter,
         systemone_client=resolved_client,
         speech_branch=speech_branch,
-        latency_logger=LatencyLogger(latency_log),
+        latency_logger=lat_logger,
         dry_run=dry_run,
+        agent_loop=agent_loop,
+        execution_mode=execution_mode,
+        input_guard=override_guard,
     )
+    daemon_ref.append(daemon)
     daemon.refresh_keyterms()
+    if commands is None and not dry_run:
+        live_guard.start(require_attached=(daemon.execution_mode == ExecutionMode.DRIVE))
 
     if not no_audio and commands is None:
         stream = DuplexAudioStream(config.audio)
@@ -309,6 +340,9 @@ def run_headless_loop(
     finally:
         if audio_runner is not None:
             audio_runner.stop()
+        live_guard.stop()
+        with contextlib.suppress(Exception):
+            asyncio.run(agent_loop.close())
         daemon.on_abort("shutdown")
         for sig, prev in previous_handlers.items():
             signal.signal(sig, prev)
@@ -321,6 +355,8 @@ async def run_ws_server_loop(
     latency_log: Path | None = None,
     dry_run: bool = False,
     no_audio: bool = True,
+    execution_mode: ExecutionMode | None = None,
+    scoped_app: str | None = None,
     port: int | None = None,
     stdin_watchdog: bool = True,
     emit_handshake: bool = True,
@@ -329,6 +365,8 @@ async def run_ws_server_loop(
     """Run the authenticated loopback WebSocket daemon for the Tauri v2 overlay sidecar."""
     resolved_cfg_path = resolve_default_config_path(config_path)
     config = load_config(resolved_cfg_path) if resolved_cfg_path is not None else OpenDiveConfig()
+    if scoped_app:
+        config = config.model_copy(update={"safety": config.safety.model_copy(update={"scoped_app": scoped_app})})
     resolved_macros_path = resolve_default_macros_path(macros_path, config=config)
     macros = load_macros(resolved_macros_path) if resolved_macros_path is not None else MacrosFile()
     resolved_adapter = adapter if adapter is not None else (None if dry_run else get_os_adapter())
@@ -343,16 +381,36 @@ async def run_ws_server_loop(
             srv = server_holder[0]
             loop.call_soon_threadsafe(lambda: asyncio.create_task(srv.broadcast(event)))
 
+    lat_logger = LatencyLogger(latency_log)
+    agent_loop = LiveAgentLoop(config=config, telemetry=lat_logger, on_event=_on_daemon_event)
+    daemon_ref: list[HeadlessDaemon] = []
+
+    def _on_guard_abort(reason: str) -> None:
+        if daemon_ref:
+            daemon_ref[0].on_abort(reason)
+
+    override_guard = PhysicalOverrideGuard(
+        on_abort=_on_guard_abort,
+        mouse_override_px=float(config.safety.mouse_override_px),
+    )
+    live_guard = LiveInputGuard(
+        override_guard, assistive_pointer_tolerance=config.safety.assistive_pointer_tolerance
+    )
     daemon = HeadlessDaemon(
         config=config,
         macros=macros,
         adapter=resolved_adapter,
         systemone_client=resolved_client,
-        latency_logger=LatencyLogger(latency_log),
+        latency_logger=lat_logger,
         dry_run=dry_run,
         on_event=_on_daemon_event,
+        agent_loop=agent_loop,
+        execution_mode=execution_mode,
+        input_guard=override_guard,
     )
+    daemon_ref.append(daemon)
     daemon.refresh_keyterms()
+    live_guard.start(require_attached=False)
 
     audio_runner_ref: list[AudioPipelineRunner | None] = [None]
 
@@ -378,6 +436,21 @@ async def run_ws_server_loop(
             )
         elif isinstance(event, AbortRequestEvent):
             daemon.on_abort(event.reason)
+        elif isinstance(event, SetModeEvent):
+            try:
+                if event.mode == ExecutionMode.DRIVE:
+                    live_guard.start(require_attached=True)
+                daemon.set_mode(event.mode, scoped_app=event.scoped_app, reason="hud_mode_switch")
+            except (RuntimeError, PermissionError) as exc:
+                _on_daemon_event(
+                    ActionResultEvent(
+                        action_id="err-mode",
+                        status="rejected",
+                        message=str(exc),
+                        tier=ExecutionTier.TIER1,
+                        latency_ms=0.0,
+                    )
+                )
         elif (
             isinstance(event, HudFocusChangedEvent)
             and event.focused
@@ -422,11 +495,21 @@ async def run_ws_server_loop(
     try:
         if audio_runner is not None:
             audio_runner.start()
+        _on_daemon_event(
+            ModeChangedEvent(
+                mode=daemon.execution_mode,
+                scoped_app=daemon.config.safety.scoped_app,
+                allow_drive_mode=daemon.config.safety.allow_drive_mode,
+                reason="startup",
+            )
+        )
         await shutdown_evt.wait()
         return 0
     finally:
         if audio_runner is not None:
             audio_runner.stop()
+        live_guard.stop()
+        await agent_loop.close()
         daemon.on_abort("shutdown")
         await server.stop()
 

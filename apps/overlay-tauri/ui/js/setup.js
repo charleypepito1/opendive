@@ -5,10 +5,15 @@
   const listen = window.__TAURI__?.event?.listen;
 
   const ROUTER_OPTIONS = [
-    { id: "cloudflare", title: "Cloudflare Workers AI (clef-flash)", badge: "Best Value · Free", cls: "ok", desc: "Fast (~200 ms) routing on Cloudflare's free tier (10k req/day). Best pick for $0.", left: "Speed: Fast", right: "$0 / mo (free key)" },
-    { id: "openrouter", title: "OpenRouter (typesafe/jev-1.14)", badge: "Smartest · Pay-as-you-go", cls: "", desc: "Highest routing accuracy with zero-training privacy. Key also powers Frontier Vision.", left: "Accuracy: Best", right: "~$2-5 / mo" },
-    { id: "local_llama", title: "100% Local on Your PC (Kev-4B)", badge: "100% Private · Offline", cls: "", desc: "Runs locally via llama-server with zero cloud accounts. Needs ~3.3 GiB disk + 16 GB RAM.", left: "Privacy: Air-gapped", right: "$0 / mo" },
-    { id: "tier0_only", title: "Offline Commands Only (No Keys)", badge: "Instant Start", cls: "", desc: "Double-clap, STT, opening apps, volume/media, and macros work now. Add AI later anytime.", left: "Setup: Zero keys", right: "$0 / mo" },
+    { id: "ollama", title: "Local Ollama (Auto-Detected)", badge: "100% Private · Free", cls: "ok", desc: "Uses models already pulled in Ollama (127.0.0.1:11434) with thinking disabled for fast steps.", left: "Privacy: 100% Local", right: "$0 / mo" },
+    { id: "lm_studio", title: "Local LM Studio (Auto-Detected)", badge: "100% Private · Free", cls: "", desc: "Connects to LM Studio (127.0.0.1:1234/v1/models) with zero cloud keys.", left: "Privacy: 100% Local", right: "$0 / mo" },
+    { id: "openai", title: "OpenAI (BYOM Key)", badge: "Plug & Play", cls: "", desc: "Uses your OPENAI_API_KEY for both routing & multi-step planning + vision.", left: "Provider: OpenAI", right: "Pay-as-you-go" },
+    { id: "anthropic", title: "Anthropic Claude (BYOM Key)", badge: "Plug & Play", cls: "", desc: "Uses your ANTHROPIC_API_KEY via thin HTTP for routing, planning & vision.", left: "Provider: Claude", right: "Pay-as-you-go" },
+    { id: "gemini", title: "Google Gemini (BYOM Key)", badge: "Fast · Multimodal", cls: "", desc: "Uses your GEMINI_API_KEY for fast routing, planning & vision grounding.", left: "Provider: Gemini", right: "Pay-as-you-go" },
+    { id: "cloudflare", title: "Cloudflare Workers AI (clef-flash)", badge: "Best Value · Free", cls: "ok", desc: "Fast (~200 ms) routing on Cloudflare's free tier (10k req/day).", left: "Speed: Fast", right: "$0 / mo (free key)" },
+    { id: "openrouter", title: "OpenRouter (typesafe/jev-1.14)", badge: "Pay-as-you-go", cls: "", desc: "High routing accuracy with zero-training privacy.", left: "Accuracy: Best", right: "~$2-5 / mo" },
+    { id: "local_llama", title: "100% Local llama-server (Kev-4B)", badge: "Air-gapped", cls: "", desc: "Runs locally via llama-server with zero cloud accounts (~3.3 GiB).", left: "Privacy: Air-gapped", right: "$0 / mo" },
+    { id: "tier0_only", title: "Offline Commands Only (No Keys)", badge: "Instant Start", cls: "", desc: "Double-clap, STT, opening apps, volume/media, and macros work now.", left: "Setup: Zero keys", right: "$0 / mo" },
   ];
 
   let scan = null;
@@ -46,6 +51,9 @@
   function updateRouterUi() {
     $("secrets-cloudflare").hidden = selectedRouter !== "cloudflare";
     $("secrets-openrouter").hidden = selectedRouter !== "openrouter";
+    const byomMap = { openai: "OpenAI API Key (OPENAI_API_KEY)", anthropic: "Anthropic API Key (ANTHROPIC_API_KEY)", gemini: "Gemini API Key (GEMINI_API_KEY)" };
+    $("secrets-byom").hidden = !byomMap[selectedRouter];
+    if (byomMap[selectedRouter]) $("byom-key-label").textContent = byomMap[selectedRouter];
     document.querySelectorAll(".router-card").forEach((el) => {
       el.classList.toggle("selected", el.dataset.router === selectedRouter);
     });
@@ -374,6 +382,10 @@
     if (cfAcc) secrets.CLOUDFLARE_ACCOUNT_ID = cfAcc;
     if (cfTok) secrets.CLOUDFLARE_API_TOKEN = cfTok;
     if (orKey) secrets.OPENROUTER_API_KEY = orKey;
+    const byomKey = ($("byom-key")?.value || "").trim();
+    if (byomKey && selectedRouter === "openai") secrets.OPENAI_API_KEY = byomKey;
+    if (byomKey && selectedRouter === "anthropic") secrets.ANTHROPIC_API_KEY = byomKey;
+    if (byomKey && selectedRouter === "gemini") secrets.GEMINI_API_KEY = byomKey;
     if (frKey) {
       if (frKey.startsWith("sk-or-")) secrets.OPENROUTER_API_KEY = frKey;
       else secrets.GEMINI_PAID_API_KEY = frKey;

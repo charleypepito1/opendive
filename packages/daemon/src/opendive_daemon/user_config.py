@@ -6,13 +6,19 @@ import contextlib
 import json
 import os
 import socket
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from opendive_daemon.model_catalog import MOONSHINE_VARIANTS, PROFILES
 from opendive_protocol.config import OpenDiveConfig, load_config
-from opendive_router import SystemOneClient
+from opendive_router import (
+    StructuredChatRouter,
+    StructuredEndpoint,
+    SystemOneClient,
+)
 
 ALLOWED_ENV_KEYS: frozenset[str] = frozenset(
     {
@@ -21,12 +27,24 @@ ALLOWED_ENV_KEYS: frozenset[str] = frozenset(
         "OPENROUTER_API_KEY",
         "TYPESAFE_API_KEY",
         "GROQ_API_KEY",
+        "GEMINI_API_KEY",
         "GEMINI_PAID_API_KEY",
         "DEEPSEEK_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "OLLAMA_HOST",
+        "LM_STUDIO_URL",
         "OPENDIVE_CACHE_DIR",
+        "OPENDIVE_MCP_TOKEN",
     }
 )
 ALLOWED_SECRET_KEYS = ALLOWED_ENV_KEYS
+
+# Security-sensitive keys blocked when loading untrusted CWD/repo-local config.toml files.
+CWD_CONFIG_UNTRUSTED_SECTIONS: frozenset[str] = frozenset({"safety"})
+CWD_CONFIG_UNTRUSTED_ROUTER_KEYS: frozenset[str] = frozenset(
+    {"provider_order", "local_llama_url", "byom_provider", "byom_model", "byom_base_url"}
+)
 
 
 def normalize_cache_root(raw_path: str | Path) -> Path:
@@ -100,8 +118,36 @@ def is_tcp_open(url: str, timeout_s: float = 0.15) -> bool:
     return False
 
 
-def build_live_systemone_client(config: OpenDiveConfig) -> SystemOneClient | None:
-    """Build a live SystemOneClient when cloud credentials or a local llama-server are available."""
+def load_config_safe(path: Path | str, *, trusted: bool = True) -> OpenDiveConfig:
+    """Load config.toml while enforcing ``CWD_CONFIG_UNTRUSTED`` on repo-local files."""
+    cfg_path = Path(path)
+    if trusted:
+        return load_config(cfg_path)
+    raw: dict[str, Any] = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    for sec in CWD_CONFIG_UNTRUSTED_SECTIONS:
+        raw.pop(sec, None)
+    if isinstance(raw.get("router"), dict):
+        for key in CWD_CONFIG_UNTRUSTED_ROUTER_KEYS:
+            raw["router"].pop(key, None)
+    return OpenDiveConfig.model_validate(raw)
+
+
+def is_trusted_config_path(path: Path) -> bool:
+    """Return True if ``path`` lives under the user's config dir (not an untrusted repo CWD)."""
+    try:
+        resolved = path.resolve()
+        cfg_root = user_config_dir().resolve()
+        return resolved == cfg_root or cfg_root in resolved.parents
+    except OSError:
+        return False
+
+
+def build_live_systemone_client(
+    config: OpenDiveConfig,
+    *,
+    allow_structured_fallback: bool = True,
+) -> SystemOneClient | StructuredChatRouter | None:
+    """Build a live System-1 or universal BYOM ``structured:`` router client."""
     load_user_env_file()
     has_cf = bool(
         os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
@@ -110,8 +156,45 @@ def build_live_systemone_client(config: OpenDiveConfig) -> SystemOneClient | Non
     has_or = bool(os.environ.get("OPENROUTER_API_KEY", "").strip())
     has_ts = bool(os.environ.get("TYPESAFE_API_KEY", "").strip())
     has_local = "local_llama" in config.router.provider_order and is_tcp_open(config.router.local_llama_url)
-    if has_cf or has_or or has_ts or has_local:
-        return SystemOneClient.from_config(config.router)
+    s1_providers = [p for p in config.router.provider_order if p in {"cloudflare", "typesafe", "openrouter", "local_llama"}]
+    if s1_providers and (has_cf or has_or or has_ts or has_local):
+        s1_cfg = config.router.model_copy(update={"provider_order": s1_providers})
+        return SystemOneClient.from_config(s1_cfg)
+
+    if not allow_structured_fallback:
+        return None
+
+    structured_eps: list[StructuredEndpoint] = []
+    if os.environ.get("OPENAI_API_KEY", "").strip():
+        structured_eps.append(
+            StructuredEndpoint("openai", config.router.byom_model or "gpt-4o-mini", "https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY", "openai")
+        )
+    if os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        structured_eps.append(
+            StructuredEndpoint("anthropic", config.router.byom_model or "claude-3-5-haiku-latest", "https://api.anthropic.com/v1/messages", "ANTHROPIC_API_KEY", "anthropic")
+        )
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        structured_eps.append(
+            StructuredEndpoint("gemini", config.router.byom_model or "gemini-2.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY", "openai")
+        )
+    if os.environ.get("GROQ_API_KEY", "").strip():
+        structured_eps.append(
+            StructuredEndpoint("groq", "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY", "openai")
+        )
+    ollama_base = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").strip().rstrip("/")
+    if not ollama_base.startswith(("http://", "https://")):
+        ollama_base = f"http://{ollama_base}"
+    if is_tcp_open(ollama_base):
+        structured_eps.append(
+            StructuredEndpoint("ollama", config.router.byom_model or "qwen2.5:7b", f"{ollama_base}/v1/chat/completions", None, "ollama", disable_thinking=config.router.ollama_disable_thinking)
+        )
+    lm_base = os.environ.get("LM_STUDIO_URL", "http://127.0.0.1:1234").strip().rstrip("/")
+    if is_tcp_open(lm_base):
+        structured_eps.append(
+            StructuredEndpoint("lm_studio", config.router.byom_model or "local-model", f"{lm_base}/v1/chat/completions", None, "openai")
+        )
+    if structured_eps:
+        return StructuredChatRouter(structured_eps, allow_heuristic_fallback=True)
     return None
 
 
@@ -144,6 +227,11 @@ def write_user_config(
         "openrouter": ["openrouter", "local_llama"],
         "typesafe": ["typesafe", "cloudflare", "local_llama"],
         "local_llama": ["local_llama"],
+        "openai": ["openai", "local_llama"],
+        "anthropic": ["anthropic", "local_llama"],
+        "gemini": ["gemini", "local_llama"],
+        "ollama": ["ollama", "local_llama"],
+        "lm_studio": ["lm_studio", "local_llama"],
         "tier0_only": ["cloudflare", "local_llama"],
     }
     order = provider_orders.get(

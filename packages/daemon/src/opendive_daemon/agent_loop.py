@@ -1,0 +1,341 @@
+"""Live multi-step Tier-2 / Tier-3 / Q&A / Guide agent orchestration loop."""
+
+from __future__ import annotations
+
+import contextlib
+import shutil
+import time
+from collections.abc import Callable
+from typing import Any
+
+from opendive_daemon.agent_backends import (
+    AgentRunResult,
+    ObservationSnapshot,
+    dispatch_mcp_step,
+    dispatch_vision_step,
+    run_qa_turn,
+)
+from opendive_daemon.app_notes import AppNotesStore
+from opendive_daemon.telemetry import LatencyLogger
+from opendive_mcp.ax_pruner import prune_ax_snapshot
+from opendive_mcp.line_parser import build_byom_planner_endpoints
+from opendive_mcp.ocu_client import OcuClient
+from opendive_mcp.planner_llm import PlannerLlmClient, PlannerLlmError
+from opendive_mcp.playwright_client import PlaywrightClient
+from opendive_mcp.qa_steer import MidTaskSteerer, ScreenQaEngine
+from opendive_mcp.vision_helpers import ChangeGate
+from opendive_mcp.vision_tier3 import FrontierBurstBudget
+from opendive_protocol.actions import ContextProbe
+from opendive_protocol.config import OpenDiveConfig
+from opendive_protocol.events import (
+    ExecutionMode,
+    ExecutionTier,
+    OverlayClearEvent,
+    OverlayHighlightEvent,
+    ScreenRect,
+)
+from opendive_router.safety_gate import (
+    blindfold_config_from_safety,
+    check_blindfold,
+    check_name_floor_override,
+    check_scoped_app,
+    is_clipboard_paste_action,
+    is_denied_shell_text,
+)
+from opendive_router.structured_router import scrub_secrets
+
+_BROWSER_APP_HINTS: tuple[str, ...] = (
+    "chrome", "chromium", "brave", "edge", "safari", "firefox", "arc", "opera",
+)
+
+
+class LiveAgentLoop:
+    """End-to-end live orchestrator bridging ``HeadlessDaemon`` and ``opendive_mcp``."""
+
+    def __init__(
+        self,
+        config: OpenDiveConfig | None = None,
+        *,
+        planner: PlannerLlmClient | None = None,
+        ocu_client: OcuClient | None = None,
+        playwright_client: PlaywrightClient | None = None,
+        qa_engine: ScreenQaEngine | None = None,
+        steerer: MidTaskSteerer | None = None,
+        vision_budget: FrontierBurstBudget | None = None,
+        change_gate: ChangeGate | None = None,
+        app_notes: AppNotesStore | None = None,
+        telemetry: LatencyLogger | None = None,
+        on_event: Callable[[Any], None] | None = None,
+        max_steps: int = 12,
+    ) -> None:
+        self.config = config or OpenDiveConfig()
+        self._planner = planner
+        self._ocu = ocu_client
+        self._playwright = playwright_client
+        self._qa_engine = qa_engine
+        self.steerer = steerer or MidTaskSteerer()
+        self.vision_budget = vision_budget or FrontierBurstBudget(self.config.vision)
+        self.change_gate = change_gate or ChangeGate()
+        self.app_notes = app_notes or AppNotesStore()
+        self.telemetry = telemetry or LatencyLogger(None)
+        self.on_event = on_event
+        self.max_steps = max(1, int(max_steps))
+        self.last_observed_bounds: list[ScreenRect] = []
+        self._ocu_started = False
+        self._pw_started = False
+
+    def _emit(self, event: Any) -> None:
+        if self.on_event is not None:
+            self.on_event(event)
+
+    def _ensure_planner(self) -> PlannerLlmClient:
+        if self._planner is None:
+            eps = build_byom_planner_endpoints(self.config, probe_local=True)
+            self._planner = PlannerLlmClient(self.config, endpoints=eps)
+        return self._planner
+
+    def _is_browser_probe(self, probe: ContextProbe) -> bool:
+        app_l = (probe.active_app or "").lower()
+        return bool(probe.active_url) or any(tok in app_l for tok in _BROWSER_APP_HINTS)
+
+    async def _ensure_ocu(self) -> OcuClient | None:
+        if self._ocu is not None:
+            if not self._ocu_started and not self._ocu.supervisor.is_running:
+                with contextlib.suppress(Exception):
+                    await self._ocu.start()
+                    self._ocu_started = True
+            return self._ocu
+        if shutil.which("ocu") is None:
+            return None
+        client = OcuClient(self.config.mcp)
+        try:
+            await client.start()
+            self._ocu = client
+            self._ocu_started = True
+            return client
+        except Exception:
+            return None
+
+    async def _ensure_playwright(self) -> PlaywrightClient | None:
+        if self._playwright is not None:
+            if not self._pw_started and not self._playwright.supervisor.is_running:
+                with contextlib.suppress(Exception):
+                    await self._playwright.start()
+                    self._pw_started = True
+            return self._playwright
+        if shutil.which("npx") is None:
+            return None
+        client = PlaywrightClient(self.config.mcp)
+        try:
+            await client.start()
+            self._playwright = client
+            self._pw_started = True
+            return client
+        except Exception:
+            return None
+
+    async def close(self) -> None:
+        if self._ocu is not None and self._ocu_started:
+            with contextlib.suppress(Exception):
+                await self._ocu.close()
+            self._ocu_started = False
+        if self._playwright is not None and self._pw_started:
+            with contextlib.suppress(Exception):
+                await self._playwright.close()
+            self._pw_started = False
+
+    def _check_privacy_gates(self, probe: ContextProbe) -> str | None:
+        scoped_ok, scoped_reason = check_scoped_app(probe, self.config.safety)
+        if not scoped_ok:
+            return scoped_reason
+        bf = check_blindfold(probe, blindfold_config_from_safety(self.config.safety))
+        if bf.blocked:
+            return f"sensitive_app_blindfold: {bf.reason}"
+        return None
+
+    async def observe(
+        self, probe: ContextProbe, *, prefer_browser: bool = False
+    ) -> ObservationSnapshot:
+        """Capture and prune active browser DOM or desktop AX tree into ``#1..#N`` elements."""
+        t0 = time.perf_counter()
+        if prefer_browser or self._is_browser_probe(probe):
+            pw = await self._ensure_playwright()
+            if pw is not None:
+                with contextlib.suppress(Exception):
+                    snap = await pw.snapshot()
+                    bounds = [e.bounds for e in snap.elements.values() if e.bounds is not None]
+                    self.last_observed_bounds = bounds
+                    return ObservationSnapshot(
+                        source="dom", snapshot=snap, bounds=bounds,
+                        observation_ms=(time.perf_counter() - t0) * 1000.0,
+                    )
+        ocu = await self._ensure_ocu()
+        if ocu is not None and probe.active_app:
+            with contextlib.suppress(Exception):
+                state = await ocu.get_app_state(probe.active_app)
+                bounds = list(state.bounds) + [
+                    e.bounds for e in state.snapshot.elements.values() if e.bounds is not None
+                ]
+                self.last_observed_bounds = bounds
+                return ObservationSnapshot(
+                    source="ax", snapshot=state.snapshot, bounds=bounds,
+                    observation_ms=(time.perf_counter() - t0) * 1000.0,
+                )
+        fallback_text = (
+            f"App: {probe.active_app or 'unknown'}\n"
+            f"Window: {probe.active_window_title or 'unknown'}\n"
+            f"URL: {probe.active_url or 'none'}"
+        )
+        snap = prune_ax_snapshot(fallback_text, max_tokens=self.config.mcp.max_ax_tokens)
+        return ObservationSnapshot(
+            source="empty", snapshot=snap, bounds=[], observation_ms=(time.perf_counter() - t0) * 1000.0
+        )
+
+    def is_near_observed_bounds(self, x: float, y: float, *, tolerance_px: float = 48.0) -> bool:
+        """Validate raw (x, y) coordinates lie near an element returned by a recent observe."""
+        for rect in self.last_observed_bounds:
+            if (
+                rect.x - tolerance_px <= x <= rect.x + rect.width + tolerance_px
+                and rect.y - tolerance_px <= y <= rect.y + rect.height + tolerance_px
+            ):
+                return True
+        return False
+
+    async def run_qa(
+        self, utterance: str, probe: ContextProbe, *, guide_highlight: bool = False
+    ) -> AgentRunResult:
+        """Execute Screen-Aware Q&A (or Guide mode) and emit ``QaAnswerEvent``."""
+        blocked = self._check_privacy_gates(probe)
+        if blocked is not None:
+            return AgentRunResult(status="blocked", message=blocked, tier=ExecutionTier.QA)
+        obs = await self.observe(probe)
+        return await run_qa_turn(
+            utterance, probe, obs, config=self.config, planner_fn=self._ensure_planner,
+            qa_engine=self._qa_engine, emit=self._emit, guide_highlight=guide_highlight,
+        )
+
+    async def run_task(
+        self,
+        utterance: str,
+        probe: ContextProbe,
+        *,
+        mode: ExecutionMode = ExecutionMode.BACKGROUND,
+        abort_check: Callable[[], bool] | None = None,
+        human_approved: bool = False,
+    ) -> AgentRunResult:
+        """Execute a full multi-step Tier-2 / Tier-3 / Guide agent loop with Six Clocks telemetry."""
+        blocked = self._check_privacy_gates(probe)
+        if blocked is not None:
+            return AgentRunResult(status="blocked", message=blocked, tier=ExecutionTier.TIER2)
+        if mode == ExecutionMode.GUIDE:
+            return await self.run_qa(utterance, probe, guide_highlight=True)
+
+        planner = self._ensure_planner()
+        history: list[str] = []
+        notes = self.app_notes.get_for_app(probe.active_app)
+        goal = utterance if not notes else f"{utterance}\nApp notes: {'; '.join(notes)}"
+        self.steerer.start_task(goal)
+        last_tier = ExecutionTier.TIER2
+
+        try:
+            for step_idx in range(1, self.max_steps + 1):
+                if abort_check is not None and abort_check():
+                    return AgentRunResult(status="aborted", message="Aborted by user", tier=last_tier, steps_taken=step_idx - 1, history=history)
+
+                t_step = time.perf_counter()
+                obs = await self.observe(probe)
+                t_inf0 = time.perf_counter()
+                try:
+                    current_goal = self.steerer.build_updated_goal() or goal
+                    outcome = await planner.plan_step(current_goal, obs.snapshot.text, history=history)
+                except PlannerLlmError as exc:
+                    return AgentRunResult(
+                        status="error", message=scrub_secrets(f"Planner LLM unavailable: {exc}"),
+                        tier=last_tier, steps_taken=step_idx - 1, history=history,
+                    )
+                inference_ms = (time.perf_counter() - t_inf0) * 1000.0
+                step = outcome.step
+
+                if step.action == "done":
+                    msg = step.text or step.reasoning or "Completed"
+                    self.telemetry.log(
+                        stage="agent_done", utterance=utterance, tier=last_tier.value,
+                        total_ms=(time.perf_counter() - t_step) * 1000.0,
+                        observation_ms=obs.observation_ms, inference_ms=inference_ms,
+                    )
+                    return AgentRunResult(status="ok", message=msg, tier=last_tier, steps_taken=step_idx, history=history)
+
+                if step.action == "ask_user":
+                    return AgentRunResult(status="ok", message=step.text or step.reasoning or "Needs user input", tier=last_tier, steps_taken=step_idx, history=history)
+
+                elem = obs.snapshot.resolve_target(step.target_ref)
+                if elem is not None and not elem.enabled:
+                    history.append(f"Skipped disabled target #{elem.index} ({elem.label})")
+                    continue
+
+                bounds = step.target_bounds or (elem.bounds if elem is not None else None)
+                label = (elem.label if elem and elem.label else step.target_ref or step.action)[:48]
+                if bounds is not None:
+                    self._emit(
+                        OverlayHighlightEvent(
+                            target_id=f"step-{step_idx}", bounds=bounds,
+                            label=f"[dry-run] {label}" if mode == ExecutionMode.DRY_RUN else label,
+                            step_index=step_idx, total_steps=self.max_steps,
+                            style="box" if step.action == "type" else "ring",
+                            ttl_ms=self.config.overlay.highlight_ttl_ms,
+                        )
+                    )
+
+                if step.text and is_denied_shell_text(step.text):
+                    return AgentRunResult(status="blocked", message=f"Blocked by DENY_TEXT safety rule: {step.text[:60]}", tier=last_tier, steps_taken=step_idx, history=history)
+
+                needs_red = (
+                    step.is_destructive_ui
+                    or check_name_floor_override(elem.label if elem is not None else step.target_ref)
+                    or (self.config.safety.confirm_clipboard_paste and is_clipboard_paste_action(step.action, step.text))
+                )
+                if needs_red and not human_approved:
+                    return AgentRunResult(
+                        status="needs_confirmation", message=f"Confirm irreversible action: {step.action} {label}",
+                        tier=last_tier, steps_taken=step_idx - 1, history=history,
+                        pending_step=step, target_bounds=bounds,
+                    )
+
+                if mode == ExecutionMode.DRY_RUN:
+                    preview = f"[dry-run] Would {step.action} {label}"
+                    history.append(preview)
+                    return AgentRunResult(status="dry_run", message=preview, tier=last_tier, steps_taken=step_idx, history=history, target_bounds=bounds)
+
+                t_disp0 = time.perf_counter()
+                if step.action == "vision_fallback":
+                    ok, desc, step_tier = await dispatch_vision_step(
+                        step, probe, mode, config=self.config, change_gate=self.change_gate,
+                        ocu=await self._ensure_ocu(), emit=self._emit,
+                    )
+                else:
+                    ok, desc, step_tier = await dispatch_mcp_step(
+                        step, probe, obs, mode,
+                        ocu=await self._ensure_ocu(),
+                        playwright=await self._ensure_playwright() if (obs.source == "dom" or step.action == "navigate") else None,
+                    )
+                dispatch_ms = (time.perf_counter() - t_disp0) * 1000.0
+                last_tier = step_tier
+                self.telemetry.log(
+                    stage="agent_step", utterance=utterance, tier=step_tier.value,
+                    total_ms=(time.perf_counter() - t_step) * 1000.0,
+                    observation_ms=obs.observation_ms, inference_ms=inference_ms,
+                    dispatch_ms=dispatch_ms, exec_ms=dispatch_ms,
+                )
+                history.append(desc)
+                self.steerer.record_completed_step(desc)
+                human_approved = False
+                if not ok:
+                    return AgentRunResult(status="error", message=desc, tier=last_tier, steps_taken=step_idx, history=history)
+
+            return AgentRunResult(status="ok", message=history[-1] if history else "Reached max agent steps", tier=last_tier, steps_taken=self.max_steps, history=history)
+        finally:
+            self.steerer.start_task("")
+            self._emit(OverlayClearEvent(target_id=None))
+
+
+__all__ = ["AgentRunResult", "LiveAgentLoop", "ObservationSnapshot"]

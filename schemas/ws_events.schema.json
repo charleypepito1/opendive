@@ -283,6 +283,17 @@
       "title": "DaemonState",
       "type": "string"
     },
+    "ExecutionMode": {
+      "description": "Four-mode trust ladder for desktop execution.",
+      "enum": [
+        "dry_run",
+        "background",
+        "drive",
+        "guide"
+      ],
+      "title": "ExecutionMode",
+      "type": "string"
+    },
     "ExecutionTier": {
       "description": "Execution tier that fulfilled or attempted an action.",
       "enum": [
@@ -318,6 +329,49 @@
         "focused"
       ],
       "title": "HudFocusChangedEvent",
+      "type": "object"
+    },
+    "ModeChangedEvent": {
+      "additionalProperties": false,
+      "description": "Broadcasts active trust-ladder execution mode and optional Single-App Private scope.",
+      "properties": {
+        "allow_drive_mode": {
+          "default": false,
+          "title": "Allow Drive Mode",
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/ExecutionMode"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "scoped_app": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scoped App"
+        },
+        "type": {
+          "const": "mode_changed",
+          "default": "mode_changed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "mode"
+      ],
+      "title": "ModeChangedEvent",
       "type": "object"
     },
     "OverlayClearEvent": {
@@ -537,6 +591,39 @@
       "title": "ScreenRect",
       "type": "object"
     },
+    "SetModeEvent": {
+      "additionalProperties": false,
+      "description": "Requests switching the active execution mode or Single-App Private scope while idle.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/ExecutionMode"
+        },
+        "scoped_app": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scoped App"
+        },
+        "type": {
+          "const": "set_mode",
+          "default": "set_mode",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "mode"
+      ],
+      "title": "SetModeEvent",
+      "type": "object"
+    },
     "StateChangedEvent": {
       "additionalProperties": false,
       "description": "Emitted whenever the daemon transitions between FSM states.",
@@ -729,9 +816,11 @@
           "confirm_decision": "#/$defs/ConfirmDecisionEvent",
           "confirm_request": "#/$defs/ConfirmRequestEvent",
           "hud_focus_changed": "#/$defs/HudFocusChangedEvent",
+          "mode_changed": "#/$defs/ModeChangedEvent",
           "overlay_clear": "#/$defs/OverlayClearEvent",
           "overlay_highlight": "#/$defs/OverlayHighlightEvent",
           "qa_answer": "#/$defs/QaAnswerEvent",
+          "set_mode": "#/$defs/SetModeEvent",
           "state_changed": "#/$defs/StateChangedEvent",
           "tier0_flash": "#/$defs/Tier0FlashEvent",
           "transcript_update": "#/$defs/TranscriptUpdateEvent",
@@ -771,6 +860,9 @@
           "$ref": "#/$defs/ActionResultEvent"
         },
         {
+          "$ref": "#/$defs/ModeChangedEvent"
+        },
+        {
           "$ref": "#/$defs/TypedCommandEvent"
         },
         {
@@ -781,6 +873,9 @@
         },
         {
           "$ref": "#/$defs/HudFocusChangedEvent"
+        },
+        {
+          "$ref": "#/$defs/SetModeEvent"
         }
       ],
       "title": "Event"

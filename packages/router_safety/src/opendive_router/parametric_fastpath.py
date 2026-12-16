@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import time
+from dataclasses import dataclass
 from urllib.parse import quote_plus
 from uuid import uuid4
 
@@ -39,6 +41,80 @@ SET_VOLUME_RE = re.compile(
     r"^set(?:\s+the)?\s+volume\s+to\s+(\d{1,3})\s*%?$",
     flags=re.IGNORECASE,
 )
+
+FOLLOWUP_REPEAT_PHRASES: frozenset[str] = frozenset(
+    {"again", "do that again", "repeat", "one more time"}
+)
+FOLLOWUP_HALF_PHRASES: frozenset[str] = frozenset(
+    {"a little more", "little more", "slightly more", "more"}
+)
+DEFAULT_CONTEXT_TTL_S = 15.0
+
+
+@dataclass(frozen=True, slots=True)
+class RememberedAction:
+    """Short-TTL (15 s) action memory for contextual follow-ups ('again', 'a little more')."""
+
+    plan: ActionPlan
+    timestamp_s: float
+
+
+class RecentActionMemory:
+    """15-second contextual follow-up cache inspired by Freefall's instant.py."""
+
+    def __init__(self, ttl_s: float = DEFAULT_CONTEXT_TTL_S) -> None:
+        self.ttl_s = max(1.0, float(ttl_s))
+        self._last: RememberedAction | None = None
+
+    def record(self, plan: ActionPlan, *, now_s: float | None = None) -> None:
+        if plan.steps and plan.risk == RiskTier.GREEN:
+            self._last = RememberedAction(
+                plan=plan, timestamp_s=time.monotonic() if now_s is None else now_s
+            )
+
+    def clear(self) -> None:
+        self._last = None
+
+    def match_followup(
+        self,
+        utterance: str,
+        *,
+        trigger_source: TriggerSource = TriggerSource.VOICE,
+        now_s: float | None = None,
+    ) -> ActionPlan | None:
+        if self._last is None:
+            return None
+        current = time.monotonic() if now_s is None else now_s
+        if (current - self._last.timestamp_s) > self.ttl_s:
+            self._last = None
+            return None
+        cleaned = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).strip().lower()
+        is_repeat = cleaned in FOLLOWUP_REPEAT_PHRASES
+        is_half = cleaned in FOLLOWUP_HALF_PHRASES
+        if not (is_repeat or is_half):
+            return None
+        prev = self._last.plan
+        new_steps: list[PlannedStep] = []
+        for step in prev.steps:
+            params = dict(step.params)
+            if is_half:
+                for key in ("dy", "dx", "amount"):
+                    val = params.get(key)
+                    if isinstance(val, (int, float)) and abs(val) >= 2:
+                        params[key] = round(val / 2)
+            new_steps.append(step.model_copy(update={"params": params}))
+        summary = f"Repeat (half): {prev.summary}" if is_half else f"Repeat: {prev.summary}"
+        return ActionPlan(
+            action_id=_new_action_id(),
+            utterance=utterance,
+            tier=ExecutionTier.TIER1_5,
+            risk=prev.risk,
+            summary=summary,
+            steps=new_steps,
+            trigger_source=trigger_source,
+            confidence=1.0,
+            margin=1.0,
+        )
 
 
 def _new_action_id() -> str:

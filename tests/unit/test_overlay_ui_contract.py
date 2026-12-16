@@ -49,6 +49,7 @@ EXPECTED_SERVER_EVENTS: frozenset[str] = frozenset(
         "qa_answer",
         "blindfold_status",
         "action_result",
+        "mode_changed",
     }
 )
 
@@ -58,6 +59,7 @@ EXPECTED_CLIENT_EVENTS: frozenset[str] = frozenset(
         "confirm_decision",
         "abort_request",
         "hud_focus_changed",
+        "set_mode",
     }
 )
 
@@ -144,6 +146,7 @@ def test_js_client_envelopes_validate_against_frozen_schema() -> None:
         "  ws.buildWsEnvelope(6, ws.createAbortRequestEvent('double_esc'), 1734000000006),"
         "  ws.buildWsEnvelope(7, ws.createHudFocusChangedEvent(true), 1734000000007),"
         "  ws.buildWsEnvelope(8, ws.createHudFocusChangedEvent(false), 1734000000008),"
+        "  ws.buildWsEnvelope(9, ws.createSetModeEvent('dry_run', 'Safari'), 1734000000009),"
         "];"
         "console.log(JSON.stringify(frames));"
     )
@@ -155,7 +158,7 @@ def test_js_client_envelopes_validate_against_frozen_schema() -> None:
     )
     assert result.returncode == 0, f"Node envelope emission failed: {result.stderr}"
     frames = json.loads(result.stdout)
-    assert isinstance(frames, list) and len(frames) == 8
+    assert isinstance(frames, list) and len(frames) == 9
 
     emitted_types: set[str] = set()
     for frame in frames:

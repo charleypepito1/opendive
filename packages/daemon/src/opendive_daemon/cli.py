@@ -43,6 +43,13 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--port", type=int, default=None, help="Loopback WS port (0 = ephemeral).")
     run_p.add_argument("--no-stdin-watchdog", action="store_true", help="Disable stdin-EOF watchdog.")
     run_p.add_argument("--dry-run", action="store_true", help="Do not mutate host OS.")
+    run_p.add_argument(
+        "--mode",
+        choices=("dry_run", "background", "drive", "guide"),
+        default=None,
+        help="Execution trust mode (dry_run|background|drive|guide).",
+    )
+    run_p.add_argument("--scope-app", default=None, help="Single-App Private Mode allow-list.")
     run_p.add_argument("--no-audio", action="store_true", help="Skip opening mic duplex stream.")
     run_p.add_argument("--latency-log", type=Path, default=None, help="JSONL latency log path.")
     run_p.add_argument("--config", type=Path, default=None, help="Path to config.toml.")
@@ -52,7 +59,33 @@ def build_parser() -> argparse.ArgumentParser:
         "doctor", help="Audit host RAM, profile, macOS TCC, audio, models cache, and MCP readiness."
     )
     doc_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
+    doc_p.add_argument("--ping", action="store_true", help="Probe local Ollama/LM Studio and 1x1 PNG vision support.")
     doc_p.add_argument("--config", type=Path, default=None, help="Path to config.toml.")
+
+    mcp_p = subparsers.add_parser(
+        "mcp", help="Run OpenDive as a safety-gated MCP server for Claude Code, Codex, Cursor, and Antigravity."
+    )
+    mcp_p.add_argument("--http", action="store_true", help="Serve loopback 127.0.0.1 Bearer-authenticated HTTP instead of stdio.")
+    mcp_p.add_argument("--port", type=int, default=0, help="Loopback HTTP port (0 = ephemeral).")
+    mcp_p.add_argument("--gui-attached", action="store_true", help="Mark GUI overlay attached (detached stays dry-run).")
+    mcp_p.add_argument("--config", type=Path, default=None, help="Path to config.toml.")
+
+    notes_p = subparsers.add_parser("notes", help="Manage per-app Tier-2 planner hints (~/.config/opendive/app-notes.json).")
+    notes_sub = notes_p.add_subparsers(dest="notes_cmd", required=True)
+    notes_add = notes_sub.add_parser("add", help="Add a planner hint for an app.")
+    notes_add.add_argument("app", help="Application name (e.g. Slack, Excel, Chrome).")
+    notes_add.add_argument("note", help="Short hint injected into Tier-2 planning.")
+    notes_sub.add_parser("list", help="List all per-app notes.")
+    notes_rm = notes_sub.add_parser("remove", help="Remove notes for an app.")
+    notes_rm.add_argument("app", help="Application name.")
+    notes_rm.add_argument("--index", type=int, default=None, help="Optional 0-based note index.")
+
+    replay_p = subparsers.add_parser("replay", help="Inspect a Six-Clocks JSONL trace file.")
+    replay_p.add_argument("trace", type=Path, help="Path to JSONL trace log.")
+
+    bench_p = subparsers.add_parser("bench", help="Compute Six-Clocks p50/p95 latency benchmarks from a JSONL trace.")
+    bench_p.add_argument("trace", type=Path, help="Path to JSONL trace log.")
+    bench_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON benchmark summary.")
 
     clap_p = subparsers.add_parser(
         "calibrate-clap", help="Record room/keyboard/claps and tune [clap] thresholds."
@@ -119,7 +152,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "run":
         from opendive_daemon.runner import run_headless_loop, run_ws_server_loop
+        from opendive_protocol.events import ExecutionMode
 
+        exec_mode = ExecutionMode(args.mode) if args.mode else None
         if args.ws:
             return asyncio.run(
                 run_ws_server_loop(
@@ -128,6 +163,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     latency_log=args.latency_log,
                     dry_run=bool(args.dry_run),
                     no_audio=bool(args.no_audio),
+                    execution_mode=exec_mode,
+                    scoped_app=args.scope_app,
                     port=args.port,
                     stdin_watchdog=not bool(args.no_stdin_watchdog),
                 )
@@ -138,15 +175,99 @@ def main(argv: Sequence[str] | None = None) -> int:
             latency_log=args.latency_log,
             dry_run=bool(args.dry_run),
             no_audio=bool(args.no_audio),
+            execution_mode=exec_mode,
+            scoped_app=args.scope_app,
         )
 
     if args.command == "doctor":
+        import json as _json
+
         from opendive_daemon.doctor import run_doctor
+        from opendive_daemon.doctor_ping import run_doctor_ping_sync
 
         cfg = load_config(args.config) if args.config is not None else OpenDiveConfig()
         report = run_doctor(cfg)
-        print(report.to_json() if args.as_json else report.format_text())
+        if args.ping:
+            ping_data = run_doctor_ping_sync()
+            if args.as_json:
+                merged = _json.loads(report.to_json())
+                merged["ping"] = ping_data
+                print(_json.dumps(merged, indent=2))
+            else:
+                print(report.format_text())
+                print("\nLive Runtime & Vision Ping:")
+                print(_json.dumps(ping_data, indent=2))
+        else:
+            print(report.to_json() if args.as_json else report.format_text())
         return EXIT_OK if report.ok else EXIT_ERROR
+
+    if args.command == "mcp":
+        import json as _json
+
+        from opendive_daemon.agent_loop import LiveAgentLoop
+        from opendive_daemon.headless import HeadlessDaemon
+        from opendive_daemon.mcp_server import OpenDiveMcpServer, run_mcp_http, serve_mcp_stdio
+        from opendive_daemon.user_config import (
+            build_live_systemone_client,
+            is_trusted_config_path,
+            load_config_safe,
+            resolve_default_config_path,
+        )
+
+        cfg_path = resolve_default_config_path(args.config)
+        cfg = load_config_safe(cfg_path, trusted=is_trusted_config_path(cfg_path)) if cfg_path is not None else OpenDiveConfig()
+        agent = LiveAgentLoop(config=cfg)
+        daemon = HeadlessDaemon(
+            config=cfg,
+            systemone_client=build_live_systemone_client(cfg),
+            dry_run=not bool(args.gui_attached),
+            agent_loop=agent,
+        )
+        srv = OpenDiveMcpServer(daemon=daemon, gui_attached=bool(args.gui_attached))
+        if args.http:
+            httpd, url, token = run_mcp_http(srv, port=int(args.port))
+            print(_json.dumps({"mcp_url": url, "bearer_token": token, "gui_attached": srv.gui_attached}), flush=True)
+            try:
+                httpd.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                httpd.server_close()
+            return EXIT_OK
+        return asyncio.run(serve_mcp_stdio(srv))
+
+    if args.command == "notes":
+        import json as _json
+
+        from opendive_daemon.app_notes import AppNotesStore
+
+        store = AppNotesStore()
+        if args.notes_cmd == "add":
+            items = store.add(str(args.app), str(args.note))
+            print(_json.dumps({str(args.app).lower(): items}, indent=2))
+            return EXIT_OK
+        if args.notes_cmd == "list":
+            print(_json.dumps(store.list_all(), indent=2))
+            return EXIT_OK
+        ok = store.remove(str(args.app), index=args.index)
+        return EXIT_OK if ok else EXIT_ERROR
+
+    if args.command == "replay":
+        from opendive_daemon.telemetry import load_jsonl_records
+
+        recs = load_jsonl_records(args.trace)
+        for rec in recs:
+            print(f"[{rec.get('stage')}] tier={rec.get('tier')} total={rec.get('total_ms')}ms utt={rec.get('utterance')!r}")
+        return EXIT_OK
+
+    if args.command == "bench":
+        import json as _json
+
+        from opendive_daemon.telemetry import load_jsonl_records, summarize_six_clocks
+
+        summary = summarize_six_clocks(load_jsonl_records(args.trace))
+        print(_json.dumps(summary, indent=2))
+        return EXIT_OK
 
     if args.command == "calibrate-clap":
         from opendive_daemon.calibrate_clap import run_calibrate_clap

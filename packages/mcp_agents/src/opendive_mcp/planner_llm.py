@@ -224,12 +224,17 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
 
 
 def _extract_choice_content(data: Mapping[str, Any]) -> str:
+    content_blocks = data.get("content")
+    if isinstance(content_blocks, list):
+        parts = [str(b.get("text", "")) for b in content_blocks if isinstance(b, Mapping) and b.get("type") == "text"]
+        if parts:
+            return "\n".join(parts)
     choices = data.get("choices")
     if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
         message = choices[0].get("message")
         if isinstance(message, Mapping) and isinstance(message.get("content"), str):
             return message["content"]
-    raise ValueError("OpenAI-compatible response missing choices[0].message.content")
+    raise ValueError("OpenAI/Anthropic response missing message content")
 
 
 class PlannerLlmClient:
@@ -308,16 +313,20 @@ class PlannerLlmClient:
             if not self.groq_tpm_guard.can_fit(estimated_tokens):
                 return (None, {}, "skipped_groq_tpm_budget")
 
-        payload: dict[str, Any] = {
-            "model": endpoint.model,
-            "messages": [dict(m) for m in messages],
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
+        wire = endpoint.extra_headers.get("x-opendive-wire", "")
+        headers = {"Content-Type": "application/json", **{k: v for k, v in endpoint.extra_headers.items() if k != "x-opendive-wire"}}
+        if wire == "anthropic":
+            sys_txt = "\n".join(str(m.get("content", "")) for m in messages if m.get("role") == "system")
+            user_msgs = [{"role": str(m.get("role", "user")), "content": str(m.get("content", ""))} for m in messages if m.get("role") != "system"]
+            payload: dict[str, Any] = {"model": endpoint.model, "system": sys_txt, "messages": user_msgs, "temperature": temperature, "max_tokens": max_tokens}
+            if api_key:
+                headers["x-api-key"], headers["anthropic-version"] = api_key, "2023-06-01"
+            return (payload, headers, None)
+        payload = {"model": endpoint.model, "messages": [dict(m) for m in messages], "temperature": temperature, "max_tokens": max_tokens}
+        if wire == "ollama" and self.config.router.ollama_disable_thinking:
+            payload["think"] = False
         if endpoint.kind == "local" and self.config.profile == "local_8gb":
             payload["keep_alive"] = 0
-
-        headers = {"Content-Type": "application/json", **endpoint.extra_headers}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         return (payload, headers, None)

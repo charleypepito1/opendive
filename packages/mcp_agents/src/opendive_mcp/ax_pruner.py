@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+
+from opendive_protocol.events import ScreenRect
 
 UNTRUSTED_OPEN_TAG = "<untrusted_ui_state>"
 UNTRUSTED_CLOSE_TAG = "</untrusted_ui_state>"
@@ -92,6 +94,18 @@ _LINE_ROLE_RE = re.compile(r"^\s*(?:-\s*)?([A-Za-z][A-Za-z0-9_-]*)\b")
 _HEADER_KEY_RE = re.compile(r"^\s*(?:page\s+url|page\s+title|url|title|app|window)\s*:", re.I)
 
 
+@dataclass(frozen=True, slots=True)
+class IndexedElement:
+    """Sequential ``#N`` addressable element extracted from a pruned AX/DOM snapshot."""
+
+    index: int
+    ref: str
+    role: str
+    label: str
+    bounds: ScreenRect | None = None
+    enabled: bool = True
+
+
 @dataclass(slots=True)
 class PrunedSnapshot:
     """Result of pruning an AX or browser DOM snapshot to a token and node budget."""
@@ -103,6 +117,19 @@ class PrunedSnapshot:
     kept_nodes: int
     dropped_nodes: int
     truncated: bool
+    elements: dict[int, IndexedElement] = field(default_factory=dict)
+
+    def resolve_target(self, target_ref: str | None) -> IndexedElement | None:
+        """Resolve ``#N`` or raw ``ref`` into its ``IndexedElement``."""
+        if not target_ref:
+            return None
+        cleaned = target_ref.strip()
+        if cleaned.startswith("#") and cleaned[1:].isdigit():
+            return self.elements.get(int(cleaned[1:]))
+        for elem in self.elements.values():
+            if elem.ref == cleaned:
+                return elem
+        return None
 
 
 def estimate_tokens(text: str) -> int:
@@ -291,6 +318,47 @@ def _select_under_budget(
     return ordered, dropped, truncated
 
 
+_BOUNDS_NUM_RE = re.compile(
+    r"bounds=\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)"
+)
+_QUOTED_LABEL_RE = re.compile(r'"([^"]*)"')
+_REF_ID_RE = re.compile(r"(?:\[ref=([^\]]+)\]|ref=([A-Za-z0-9_.:-]+)|(@e\d+))", re.IGNORECASE)
+
+
+def _index_selected_lines(lines: list[str]) -> tuple[list[str], dict[int, IndexedElement]]:
+    """Assign sequential ``#1..#N`` tags to interactive lines for terse planner referencing."""
+    indexed_lines: list[str] = []
+    elements: dict[int, IndexedElement] = {}
+    next_id = 1
+    for line in lines:
+        stripped = line.strip()
+        role_m = _LINE_ROLE_RE.match(stripped)
+        role = role_m.group(1) if role_m else ""
+        ref_m = _REF_ID_RE.search(stripped)
+        ref = next((g for g in ref_m.groups() if g), "") if ref_m else ""
+        is_interactive = role.lower() in _INTERACTIVE_ROLES or bool(ref)
+        if not is_interactive:
+            indexed_lines.append(line)
+            continue
+        lbl_m = _QUOTED_LABEL_RE.search(stripped)
+        label = lbl_m.group(1) if lbl_m else ""
+        b_m = _BOUNDS_NUM_RE.search(stripped)
+        bounds = (
+            ScreenRect(x=float(b_m.group(1)), y=float(b_m.group(2)), width=float(b_m.group(3)), height=float(b_m.group(4)))
+            if b_m
+            else None
+        )
+        enabled = "[disabled]" not in stripped.lower() and "enabled=false" not in stripped.lower()
+        idx = next_id
+        next_id += 1
+        elements[idx] = IndexedElement(
+            index=idx, ref=ref or f"#{idx}", role=role or "node", label=label, bounds=bounds, enabled=enabled
+        )
+        lead_len = len(line) - len(line.lstrip(" "))
+        indexed_lines.append(f"{line[:lead_len]}[#{idx}] {line[lead_len:]}")
+    return indexed_lines, elements
+
+
 def prune_ax_snapshot(
     raw: str | dict[str, Any],
     max_tokens: int = 1500,
@@ -326,6 +394,7 @@ def prune_ax_snapshot(
         entries = _classify_text_lines(raw_text)
         total_seen = sum(1 for line in raw_text.splitlines() if line.strip())
 
+    elements: dict[int, IndexedElement] = {}
     # Fast path: already small enough in both tokens and node count.
     if not entries and raw_text.strip():
         compact = raw_text.strip()[: max_tokens * 4]
@@ -337,9 +406,10 @@ def prune_ax_snapshot(
         selected, dropped_from_entries, truncated_entries = _select_under_budget(
             entries, max_tokens=max_tokens, max_nodes=max_nodes
         )
+        indexed_selected, elements = _index_selected_lines(selected)
         dropped = max(dropped_from_entries, total_seen - len(selected))
         truncated = truncated_entries or dropped > 0
-        pruned_text = "\n".join(selected)
+        pruned_text = "\n".join(indexed_selected)
         if truncated and dropped > 0:
             footer = f"... [pruned {dropped} nodes]"
             candidate = f"{pruned_text}\n{footer}" if pruned_text else footer
@@ -367,4 +437,5 @@ def prune_ax_snapshot(
         kept_nodes=kept,
         dropped_nodes=dropped,
         truncated=truncated,
+        elements=elements,
     )

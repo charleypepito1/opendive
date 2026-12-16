@@ -17,7 +17,10 @@
           <p class="muted" id="subtitle">Scanning your PC hardware, drives, microphones, and local models…</p>
         </div>
       </div>
-      <button id="btn-rescan" class="btn-secondary" type="button">Rescan PC</button>
+      <div class="hud-row">
+        <a id="btn-demo" class="btn-secondary" href="./mock_player.html" target="_blank" rel="noopener">Try Guided Demo (No Keys)</a>
+        <button id="btn-rescan" class="btn-secondary" type="button">Rescan PC</button>
+      </div>
     </header>
 
     <main class="setup-main">
@@ -108,6 +111,19 @@
             <span class="field-label">OpenRouter API Key</span>
             <input id="or-key" type="password" placeholder="sk-or-… (also works for Frontier Vision fallback below)" autocomplete="off">
           </label>
+        </div>
+
+        <div class="secrets-box" id="secrets-byom" hidden>
+          <label class="field">
+            <span class="field-label" id="byom-key-label">API Key</span>
+            <input id="byom-key" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
+          </label>
+        </div>
+
+        <div class="note-banner" id="privacy-matrix">
+          <strong>What Leaves Your Computer:</strong>
+          Audio (mic, clap, VAD, STT, TTS) &amp; Tier-0 commands stay <strong>100% local on-device CPU</strong>.
+          Only text/DOM intents (or RAM-only Vision crops when escalated) go to your chosen AI provider.
         </div>
       </section>
 

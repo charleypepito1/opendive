@@ -63,7 +63,11 @@ DESTRUCTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "privileged_shell",
         re.compile(
-            r"(?i)(?:\b(?:sudo|chmod|chown|killall|pkill|shutdown|reboot|mkfs)\b|\bdd\s+if=)"
+            r"(?i)(?:\b(?:sudo|chmod|chown|killall|pkill|shutdown|reboot|mkfs)\b"
+            r"|\bdd\s+if=|\bcurl\b[^|\n]*\|\s*(?:ba)?sh\b|\bwget\b[^|\n]*\|\s*(?:ba)?sh\b"
+            r"|\bdiskutil\s+erase|\bcsrutil\s+disable"
+            r"|\bremove-item\b[^\n]*-recurse[^\n]*-force"
+            r"|\breg\s+delete\b|\bformat\s+[a-z]:|\bdel\s+/[sqf]+)"
         ),
     ),
     (
@@ -77,7 +81,13 @@ DESTRUCTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 MCP_DESTRUCTIVE_TARGET_RE: re.Pattern[str] = re.compile(
-    r"(?i)\b(?:submit|send|delete|erase|wipe|pay|publish|purchase|checkout|confirm\s+order|wire)\b"
+    r"(?i)\b(?:submit|send|delete|erase|wipe|pay|publish|purchase|checkout|confirm\s+order|wire|remove\s+permanently)\b"
+)
+CLIPBOARD_PASTE_RE: re.Pattern[str] = re.compile(r"(?i)^(?:cmd|command|ctrl|control|meta|super)\+v$")
+DENY_SHELL_TEXT_RE: re.Pattern[str] = re.compile(
+    r"(?i)(?:\brm\s+-[a-z]*[rf][a-z]*\b|\bsudo\b|\bmkfs\b|\bdd\s+if="
+    r"|\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba)?sh\b|\bdiskutil\s+erase|\bcsrutil\s+disable"
+    r"|\bremove-item\b[^\n]*-recurse|\breg\s+delete\b|\bformat\s+[a-z]:)"
 )
 
 
@@ -166,6 +176,34 @@ def is_destructive_utterance(text: str) -> tuple[bool, str | None]:
     return (False, None)
 
 
+def is_denied_shell_text(text: str) -> bool:
+    """Hard DENY_TEXT check blocking destructive shell commands from being typed or executed."""
+    return bool(text and DENY_SHELL_TEXT_RE.search(text))
+
+
+def is_clipboard_paste_action(action: str, text: str | None = None) -> bool:
+    """Return True when a planner/MCP step triggers Cmd+V / Ctrl+V clipboard paste."""
+    if action.strip().lower() == "press" and text:
+        return bool(CLIPBOARD_PASTE_RE.match(text.strip()))
+    return False
+
+
+def check_name_floor_override(target_label: str | None) -> bool:
+    """Name Floor Override: irreversible UI button labels force RED confirmation."""
+    return bool(target_label and MCP_DESTRUCTIVE_TARGET_RE.search(target_label))
+
+
+def check_scoped_app(probe: ContextProbe, safety_cfg: SafetyConfig) -> tuple[bool, str]:
+    """Enforce Single-App Private Mode allow-list (``SafetyConfig.scoped_app``)."""
+    scoped = (safety_cfg.scoped_app or "").strip()
+    if not scoped:
+        return (True, "")
+    active = (probe.active_app or "").strip()
+    if active and (active.lower() == scoped.lower() or scoped.lower() in active.lower()):
+        return (True, "")
+    return (False, f"scoped_app_mismatch: locked to '{scoped}', active app is '{active or 'unknown'}'")
+
+
 def _resolve_escalation_tier(intent_choice: str, needs_tier2: float | None) -> ExecutionTier:
     if intent_choice == "dictate_text":
         return ExecutionTier.DICTATION
@@ -233,6 +271,9 @@ def evaluate_systemone(
         or (needs_tier2 is not None and needs_tier2 >= 0.5)
     )
     if requires_screen:
+        scoped_ok, scoped_reason = check_scoped_app(probe, safety_cfg)
+        if not scoped_ok:
+            return _reject(scoped_reason, blocked_by_blindfold=True)
         resolved_bf = (
             blindfold_cfg if blindfold_cfg is not None else blindfold_config_from_safety(safety_cfg)
         )
@@ -306,6 +347,20 @@ def check_plan_safety(
         for step in plan.steps
     )
     if needs_blindfold_clear:
+        scoped_ok, scoped_reason = check_scoped_app(probe, safety_cfg)
+        if not scoped_ok:
+            return SafetyDecision(
+                accepted=False,
+                risk=final_risk,
+                requires_confirmation=final_risk != RiskTier.GREEN,
+                veto_countdown_ms=(
+                    safety_cfg.yellow_veto_ms if final_risk == RiskTier.YELLOW else None
+                ),
+                reason=scoped_reason,
+                blocked_by_blindfold=True,
+                escalation_tier=plan.tier,
+                forced_red_override=forced_red,
+            )
         resolved_bf = (
             blindfold_cfg if blindfold_cfg is not None else blindfold_config_from_safety(safety_cfg)
         )
@@ -357,13 +412,19 @@ def check_plan_safety(
 __all__ = [
     "BLINDFOLD_SENSITIVE_KINDS",
     "BLINDFOLD_SENSITIVE_TIERS",
+    "CLIPBOARD_PASTE_RE",
+    "DENY_SHELL_TEXT_RE",
     "DESTRUCTIVE_PATTERNS",
     "SCREEN_INSPECTION_INTENTS",
     "BlindfoldMatch",
     "SafetyDecision",
     "blindfold_config_from_safety",
     "check_blindfold",
+    "check_name_floor_override",
     "check_plan_safety",
+    "check_scoped_app",
     "evaluate_systemone",
+    "is_clipboard_paste_action",
+    "is_denied_shell_text",
     "is_destructive_utterance",
 ]

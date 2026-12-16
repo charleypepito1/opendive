@@ -43,6 +43,7 @@ from opendive_daemon.user_config import (
     user_config_dir,
     write_user_config,
 )
+from opendive_mcp.byom import probe_local_runtimes
 from opendive_protocol.config import OpenDiveConfig, load_config
 
 _PROFILE_META: dict[str, dict[str, str]] = {
@@ -144,6 +145,22 @@ def scan_pc(
     audio_ready = next(p["models_ready"] for p in profiles if p["id"] == "free_hybrid")
     doctor_report = run_doctor(cfg, probe_overrides={"models_dir": models_dir, "total_ram_gb": ram_total_gb})
 
+    local_runtimes = (
+        list(ov["local_runtimes"])
+        if "local_runtimes" in ov
+        else [
+            {
+                "runtime": rt.runtime,
+                "base_url": rt.base_url,
+                "reachable": rt.reachable,
+                "models": list(rt.models),
+            }
+            for rt in probe_local_runtimes()
+        ]
+    )
+    ollama_rt = next((r for r in local_runtimes if r["runtime"] == "ollama"), None)
+    lm_rt = next((r for r in local_runtimes if r["runtime"] == "lm_studio"), None)
+
     os_label = f"{platform.system()} {platform.release()} ({platform.machine()})"
     return {
         "needs_setup": (not audio_ready) or (not cfg_exists),
@@ -165,6 +182,7 @@ def scan_pc(
             "configured_profile": cfg.profile,
             "configured_mic": cfg.audio.input_device,
             "configured_frontier_cap_usd": cfg.vision.frontier_burst_monthly_cap_usd,
+            "configured_execution_mode": cfg.safety.execution_mode.value,
         },
         "recommendation": {
             "profile": rec_profile,
@@ -175,16 +193,32 @@ def scan_pc(
         "microphones": mics,
         "recommended_mic": rec_mic,
         "drives": drives,
+        "local_runtimes": local_runtimes,
+        "what_leaves_your_pc": [
+            {"layer": "Audio / Mic / Clap / VAD / STT / TTS", "location": "100% Local On-Device CPU", "leaves_pc": False},
+            {"layer": "Tier-0 / 1.5 Fast-Path (Apps, Volume, Macros)", "location": "100% Local Offline", "leaves_pc": False},
+            {"layer": "Tier-1 Router & Tier-2 Planner", "location": "Local (Ollama/LM Studio/llama) or Chosen BYOM Cloud Key", "leaves_pc": True},
+            {"layer": "Tier-3 Vision Fallback", "location": "RAM-only on demand; Blindfold + Private App Scope enforced", "leaves_pc": True},
+        ],
         "backends": {
             "cloudflare_configured": bool(
                 os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
                 and os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
             ),
+            "openai_configured": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
+            "anthropic_configured": bool(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
+            "gemini_configured": bool(
+                os.environ.get("GEMINI_API_KEY", "").strip()
+                or os.environ.get("GEMINI_PAID_API_KEY", "").strip()
+            ),
             "openrouter_configured": bool(os.environ.get("OPENROUTER_API_KEY", "").strip()),
             "typesafe_configured": bool(os.environ.get("TYPESAFE_API_KEY", "").strip()),
             "groq_configured": bool(os.environ.get("GROQ_API_KEY", "").strip()),
-            "gemini_configured": bool(os.environ.get("GEMINI_PAID_API_KEY", "").strip()),
             "deepseek_configured": bool(os.environ.get("DEEPSEEK_API_KEY", "").strip()),
+            "ollama_running": bool(ollama_rt and ollama_rt["reachable"]),
+            "ollama_models": list(ollama_rt["models"]) if ollama_rt else [],
+            "lm_studio_running": bool(lm_rt and lm_rt["reachable"]),
+            "lm_studio_models": list(lm_rt["models"]) if lm_rt else [],
             "local_llama_bin": shutil.which("llama-server") is not None,
             "local_llama_running": is_tcp_open(cfg.router.local_llama_url),
             "ocu_installed": shutil.which("ocu") is not None,

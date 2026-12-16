@@ -29,6 +29,7 @@ function createHud(stage, client, timers = window) {
     </div>
     <div id="context-strip" class="hud-strip" hidden><span id="context-text"></span></div>
     <form id="command-bar" class="hud-sheet hud-row" autocomplete="off" hidden>
+      <button type="button" id="btn-mode" title="Click to switch trust mode (Dry-run / Background / Guide)">BG</button>
       <kbd>${modKey}</kbd>
       <input id="command-input" aria-label="Command" placeholder="Type a command or speak" spellcheck="false">
       <button type="submit">Run <kbd>↵</kbd></button>
@@ -76,6 +77,8 @@ function createHud(stage, client, timers = window) {
   const levels = new Float32Array(48), target = new Float32Array(48);
   let state, pending, step, resultTimer, countdownTimer, stepTimer;
   let command, answer, paused, feedback, finished, lastEsc, text, partial;
+  let execMode = "background", scopedApp = null, allowDrive = false;
+  const modeLabels = { dry_run: "DRY-RUN", background: "BG", drive: "DRIVE", guide: "GUIDE" };
   let focused = document.hasFocus();
   let canvas, frame, lastDraw;
 
@@ -169,6 +172,9 @@ function createHud(stage, client, timers = window) {
     const showStep = state === "EXECUTING" && step;
     $("step-count").hidden = !showStep;
     $("step-count").textContent = showStep ? `${step.step_index ?? 1}/${step.total_steps ?? 1}` : "";
+    const modeTag = (modeLabels[execMode] || "BG") + (scopedApp ? ` · ${scopedApp}` : "");
+    $("btn-mode").textContent = modeTag;
+    stage.dataset.mode = execMode;
     transcript.classList.toggle("partial", partial && listening);
     transcript.textContent = (showStep && step.label) || text;
     transcript.title = transcript.textContent;
@@ -315,6 +321,11 @@ function createHud(stage, client, timers = window) {
         $("qa-citations").replaceChildren(...(event.citations || []).map(citation));
         stage.querySelector(".qa-body").scrollTop = 0;
         break;
+      case "mode_changed":
+        execMode = event.mode || "background";
+        scopedApp = event.scoped_app || null;
+        allowDrive = Boolean(event.allow_drive_mode);
+        break;
       case "tier0_flash":
       case "action_result":
         if (pending && event.action_id === pending.action_id) clearConfirm();
@@ -343,6 +354,11 @@ function createHud(stage, client, timers = window) {
   function resignKey() { focused = false; lastEsc = -Infinity; if (command) setCommand(false); }
 
   $("btn-command").onclick = () => setCommand(true);
+  $("btn-mode").onclick = () => {
+    const order = allowDrive ? ["dry_run", "background", "guide", "drive"] : ["dry_run", "background", "guide"];
+    const next = order[(order.indexOf(execMode) + 1) % order.length];
+    if (typeof client.sendSetMode === "function") client.sendSetMode(next, scopedApp);
+  };
   $("command-close").onclick = () => setCommand(false);
   $("btn-abort").onclick = () => client.sendAbortRequest("user_click");
   $("btn-approve").onclick = () => decide("approve");
@@ -398,5 +414,6 @@ function createHud(stage, client, timers = window) {
   reset();
   return { client, dispatchEvent, reset, focus, resignKey, setCommand, getState: () => ({
     daemonState: state, activeConfirm: pending, commandOpen: command, isHudFocused: focused,
+    executionMode: execMode, scopedApp,
   }) };
 }

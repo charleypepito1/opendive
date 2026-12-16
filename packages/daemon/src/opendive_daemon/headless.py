@@ -4,27 +4,41 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Literal
 from uuid import uuid4
 
+from opendive_daemon.agent_loop import LiveAgentLoop
 from opendive_daemon.cli import execute_plan
+from opendive_daemon.dispatch_helpers import (
+    DispatchOutcome,
+    KeytermTarget,
+    PendingConfirmation,
+    build_escalated_plan,
+    run_live_agent_turn,
+)
 from opendive_daemon.telemetry import LatencyLogger, LatencyRecord, current_rss_mb
+from opendive_mcp.mouse_guard import PhysicalOverrideGuard
+from opendive_mcp.mouse_hook import release_all_modifiers
 from opendive_os import AdapterResult, AppEntry, OSAdapter
-from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe, MacrosFile, PlannedStep
+from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe, MacrosFile
 from opendive_protocol.config import OpenDiveConfig
 from opendive_protocol.events import (
     ActionResultEvent,
     ConfirmRequestEvent,
     DaemonState,
+    ExecutionMode,
     ExecutionTier,
+    ModeChangedEvent,
     RiskTier,
+    ScreenRect,
     StateChangedEvent,
     TriggerSource,
 )
 from opendive_router import (
     DaemonStateMachine,
+    RecentActionMemory,
     SafetyDecision,
+    StructuredChatRouter,
     SystemOneClient,
     SystemOneError,
     check_plan_safety,
@@ -41,74 +55,6 @@ _MCP_KINDS: frozenset[ActionKind] = frozenset(
 )
 
 
-class KeytermTarget(Protocol):
-    """Duck-typed target (``SpeechBranch`` or ``MoonshineTranscriberWrapper``) accepting keyterms."""
-
-    def set_keyterms(self, terms: Sequence[str]) -> None: ...
-
-
-@dataclass(frozen=True, slots=True)
-class PendingConfirmation:
-    """Action paused in ``AWAITING_CONFIRM`` pending explicit approval or veto expiry."""
-
-    action_id: str
-    plan: ActionPlan
-    decision: SafetyDecision
-    probe: ContextProbe
-    trigger_source: TriggerSource
-    stt_ms: float
-    router_ms: float
-
-
-@dataclass(frozen=True, slots=True)
-class DispatchOutcome:
-    """Structured result returned by ``HeadlessDaemon`` utterance and confirmation handlers."""
-
-    status: Literal[
-        "executed", "awaiting_confirm", "rejected", "escalated", "aborted", "dictated", "noop"
-    ]
-    state: DaemonState
-    action_id: str | None = None
-    tier: str = ""
-    message: str = ""
-    result: AdapterResult | None = None
-    decision: SafetyDecision | None = None
-    plan: ActionPlan | None = None
-    total_ms: float = 0.0
-
-
-def _build_escalated_plan(
-    utterance: str,
-    *,
-    tier: ExecutionTier,
-    risk: RiskTier,
-    trigger_source: TriggerSource,
-    summary: str,
-    requires_confirmation: bool,
-    veto_countdown_ms: int | None = None,
-) -> ActionPlan:
-    action_id = f"act-{uuid4().hex[:12]}"
-    step = PlannedStep(
-        step_id=f"{action_id}-s1",
-        kind=ActionKind.MCP_DESKTOP,
-        target=utterance,
-        summary=summary,
-        risk=risk,
-        requires_blindfold_clear=True,
-    )
-    return ActionPlan(
-        action_id=action_id,
-        utterance=utterance,
-        tier=tier,
-        risk=risk,
-        summary=summary,
-        steps=[step],
-        trigger_source=trigger_source,
-        requires_confirmation=requires_confirmation,
-        veto_countdown_ms=veto_countdown_ms,
-    )
-
-
 class HeadlessDaemon:
     """Headless orchestrator wiring FSM, fast-path, System-1, safety gate, OS adapter, and telemetry."""
 
@@ -118,12 +64,15 @@ class HeadlessDaemon:
         *,
         macros: MacrosFile | None = None,
         adapter: OSAdapter | None = None,
-        systemone_client: SystemOneClient | None = None,
+        systemone_client: SystemOneClient | StructuredChatRouter | None = None,
         speech_branch: KeytermTarget | None = None,
         latency_logger: LatencyLogger | None = None,
         dry_run: bool = False,
         apps: Sequence[AppEntry] = (),
         on_event: Callable[[Any], None] | None = None,
+        agent_loop: LiveAgentLoop | None = None,
+        execution_mode: ExecutionMode | None = None,
+        input_guard: PhysicalOverrideGuard | None = None,
     ) -> None:
         self.config = config or OpenDiveConfig()
         self.macros = macros or MacrosFile()
@@ -131,12 +80,49 @@ class HeadlessDaemon:
         self.systemone_client = systemone_client
         self.speech_branch = speech_branch
         self.latency_logger = latency_logger or LatencyLogger(None)
-        self.dry_run = dry_run
+        self.execution_mode = (
+            execution_mode
+            if execution_mode is not None
+            else (ExecutionMode.DRY_RUN if dry_run else self.config.safety.execution_mode)
+        )
+        self.dry_run = dry_run or self.execution_mode == ExecutionMode.DRY_RUN
         self.apps: list[AppEntry] = list(apps)
         self.on_event = on_event
+        self.agent_loop = agent_loop
+        self.input_guard = input_guard
         self.fsm = DaemonStateMachine()
         self.pending_confirmation: PendingConfirmation | None = None
         self.recent_actions: list[str] = []
+        self.action_memory = RecentActionMemory()
+
+    def set_mode(
+        self,
+        mode: ExecutionMode,
+        *,
+        scoped_app: str | None = None,
+        reason: str = "user_request",
+    ) -> ModeChangedEvent:
+        """Switch Four-Mode Trust Ladder mode & optional Single-App scope while idle."""
+        if self.fsm.state != DaemonState.IDLE:
+            raise RuntimeError(f"Cannot switch execution mode while {self.fsm.state.value}")
+        if mode == ExecutionMode.DRIVE and not self.config.safety.allow_drive_mode:
+            raise PermissionError("Drive mode requires opt-in (allow_drive_mode=true in Settings)")
+        self.execution_mode = mode
+        self.dry_run = mode == ExecutionMode.DRY_RUN
+        new_safety = self.config.safety.model_copy(
+            update={"execution_mode": mode, "scoped_app": scoped_app if scoped_app is not None else self.config.safety.scoped_app}
+        )
+        self.config = self.config.model_copy(update={"safety": new_safety})
+        if self.agent_loop is not None:
+            self.agent_loop.config = self.config
+        evt = ModeChangedEvent(
+            mode=self.execution_mode,
+            scoped_app=self.config.safety.scoped_app,
+            allow_drive_mode=self.config.safety.allow_drive_mode,
+            reason=reason,
+        )
+        self._emit(evt)
+        return evt
 
     def _emit(self, event: Any) -> None:
         if self.on_event is not None:
@@ -213,6 +199,9 @@ class HeadlessDaemon:
         if self.fsm.state == DaemonState.IDLE:
             return None
         self.pending_confirmation = None
+        if self.input_guard is not None:
+            self.input_guard.deactivate()
+        release_all_modifiers()
         event = self.fsm.abort(reason)
         if hasattr(self.speech_branch, "reset"):
             self.speech_branch.reset()  # type: ignore[union-attr]
@@ -261,6 +250,7 @@ class HeadlessDaemon:
         stt_ms: float,
         router_ms: float,
         started: float,
+        target_bounds: ScreenRect | None = None,
     ) -> DispatchOutcome:
         risk = RiskTier.RED if decision.risk == RiskTier.RED else RiskTier.YELLOW
         self._emit(self.fsm.request_confirmation(plan.action_id, risk, reason=decision.reason))
@@ -275,6 +265,7 @@ class HeadlessDaemon:
                 summary=plan.summary,
                 details=decision.reason,
                 countdown_ms=decision.veto_countdown_ms,
+                target_bounds=target_bounds,
             )
         )
         total_ms = stt_ms + (time.perf_counter() - started) * 1000.0
@@ -297,6 +288,25 @@ class HeadlessDaemon:
             total_ms=total_ms,
         )
 
+    def _run_live_agent(
+        self,
+        utterance: str,
+        probe: ContextProbe,
+        *,
+        tier: ExecutionTier,
+        trigger_source: TriggerSource,
+        stt_ms: float,
+        router_ms: float,
+        started: float,
+        human_approved: bool = False,
+        action_id: str | None = None,
+    ) -> DispatchOutcome:
+        return run_live_agent_turn(
+            self, utterance, probe, tier=tier, trigger_source=trigger_source,
+            stt_ms=stt_ms, router_ms=router_ms, started=started,
+            human_approved=human_approved, action_id=action_id,
+        )
+
     def _execute_verified_plan(
         self,
         plan: ActionPlan,
@@ -307,7 +317,15 @@ class HeadlessDaemon:
         router_ms: float,
         started: float,
         stage: str,
+        probe: ContextProbe | None = None,
     ) -> DispatchOutcome:
+        if all(step.kind in _MCP_KINDS for step in plan.steps) and self.agent_loop is not None:
+            resolved_probe = probe or self._build_probe(plan.utterance, plan.trigger_source)
+            return self._run_live_agent(
+                plan.utterance, resolved_probe, tier=plan.tier, trigger_source=plan.trigger_source,
+                stt_ms=stt_ms, router_ms=router_ms, started=started,
+                human_approved=human_approved, action_id=plan.action_id,
+            )
         self._emit(
             self.fsm.begin_executing(plan.action_id, risk=risk, human_approved=human_approved)
         )
@@ -331,6 +349,8 @@ class HeadlessDaemon:
             )
 
         self.recent_actions.append(plan.summary)
+        if res.ok:
+            self.action_memory.record(plan)
         self._emit(self.fsm.complete("executed"))
         self._emit(
             ActionResultEvent(
@@ -438,11 +458,14 @@ class HeadlessDaemon:
         if self.fsm.state == DaemonState.ARMED:
             self._emit(self.fsm.begin_routing("utterance_received"))
         elif self.fsm.state == DaemonState.EXECUTING:
+            if self.agent_loop is not None:
+                self.agent_loop.steerer.steering_history.append(cleaned)
+                self.agent_loop.steerer.cancelled_event.set()
             self._emit(self.fsm.steer_mid_task("spoken_steer"))
 
         probe = self._build_probe(cleaned, trigger_source)
         t_route = time.perf_counter()
-        plan = match_fastpath(
+        plan = self.action_memory.match_followup(cleaned, trigger_source=trigger_source) or match_fastpath(
             cleaned, macros=self.macros, apps=self.apps,
             trigger_source=trigger_source, min_score=float(self.config.router.tier0_rapidfuzz_min),
         )
@@ -493,7 +516,7 @@ class HeadlessDaemon:
             router_ms = (time.perf_counter() - t_route) * 1000.0
             decision = evaluate_systemone(outcome.result, probe, outcome.thresholds, self.config.safety)
             if decision.risk == RiskTier.RED and (decision.accepted or decision.forced_red_override):
-                red_plan = _build_escalated_plan(
+                red_plan = build_escalated_plan(
                     cleaned, tier=decision.escalation_tier or ExecutionTier.TIER2, risk=RiskTier.RED,
                     trigger_source=trigger_source, summary=f"Destructive action: {cleaned}",
                     requires_confirmation=True,
@@ -509,12 +532,19 @@ class HeadlessDaemon:
                 )
             tier = decision.escalation_tier or ExecutionTier.TIER2
             if decision.risk == RiskTier.YELLOW:
-                yellow_plan = _build_escalated_plan(
+                yellow_plan = build_escalated_plan(
                     cleaned, tier=tier, risk=RiskTier.YELLOW, trigger_source=trigger_source,
                     summary=cleaned, requires_confirmation=True, veto_countdown_ms=decision.veto_countdown_ms,
                 )
                 return self._pause_for_confirmation(
                     yellow_plan, decision, probe, trigger_source=trigger_source,
+                    stt_ms=stt_ms, router_ms=router_ms, started=started,
+                )
+            if self.agent_loop is not None and tier in {
+                ExecutionTier.QA, ExecutionTier.TIER2, ExecutionTier.TIER3A, ExecutionTier.TIER3B,
+            }:
+                return self._run_live_agent(
+                    cleaned, probe, tier=tier, trigger_source=trigger_source,
                     stt_ms=stt_ms, router_ms=router_ms, started=started,
                 )
             return self._finish_routing(
@@ -525,7 +555,7 @@ class HeadlessDaemon:
         router_ms = (time.perf_counter() - t_route) * 1000.0
         destructive, rule_name = is_destructive_utterance(cleaned)
         if destructive:
-            red_plan = _build_escalated_plan(
+            red_plan = build_escalated_plan(
                 cleaned, tier=ExecutionTier.TIER2, risk=RiskTier.RED, trigger_source=trigger_source,
                 summary=f"Destructive command ({rule_name}): {cleaned}", requires_confirmation=True,
             )
@@ -568,7 +598,7 @@ class HeadlessDaemon:
             )
         return self._execute_verified_plan(
             pending.plan, risk=RiskTier.RED, human_approved=True, stt_ms=pending.stt_ms,
-            router_ms=pending.router_ms, started=started, stage="executed_red_approved",
+            router_ms=pending.router_ms, started=started, stage="executed_red_approved", probe=pending.probe,
         )
 
 

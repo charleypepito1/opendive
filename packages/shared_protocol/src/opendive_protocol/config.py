@@ -9,10 +9,22 @@ from typing import Any, Literal
 from pydantic import Field
 
 from opendive_protocol.actions import MacrosFile
-from opendive_protocol.events import StrictProtocolModel
+from opendive_protocol.events import ExecutionMode, StrictProtocolModel
 
 ProfileName = Literal["free_hybrid", "paid_hybrid", "local_8gb", "local_16gb"]
-RouterProviderName = Literal["cloudflare", "typesafe", "openrouter", "local_llama"]
+RouterProviderName = Literal[
+    "cloudflare",
+    "typesafe",
+    "openrouter",
+    "local_llama",
+    "openai",
+    "anthropic",
+    "gemini",
+    "ollama",
+    "lm_studio",
+    "vllm",
+    "structured",
+]
 
 
 class ModelThresholds(StrictProtocolModel):
@@ -67,6 +79,7 @@ class AudioConfig(StrictProtocolModel):
     kokoro_unload_idle_s: int = Field(default=60, ge=0)
     wakeword_model_path: str | None = None
     armed_silence_timeout_s: float = Field(default=8.0, gt=0.0)
+    stt_language: str | None = None
 
 
 class ClapConfig(StrictProtocolModel):
@@ -102,6 +115,10 @@ class RouterConfig(StrictProtocolModel):
     cloud_timeout_s: float = Field(default=2.0, gt=0.0)
     local_timeout_s: float = Field(default=3.5, gt=0.0)
     tier0_rapidfuzz_min: int = Field(default=88, ge=0, le=100)
+    byom_provider: str | None = None
+    byom_model: str | None = None
+    byom_base_url: str | None = None
+    ollama_disable_thinking: bool = True
     model_thresholds: dict[str, ModelThresholds] = Field(
         default_factory=default_model_thresholds
     )
@@ -126,6 +143,11 @@ class SafetyConfig(StrictProtocolModel):
     yellow_veto_ms: int = Field(default=2000, ge=500, le=10000)
     mouse_override_px: int = Field(default=40, ge=10)
     save_debug_artifacts: bool = False
+    execution_mode: ExecutionMode = ExecutionMode.BACKGROUND
+    allow_drive_mode: bool = False
+    assistive_pointer_tolerance: bool = False
+    scoped_app: str | None = None
+    confirm_clipboard_paste: bool = True
     sensitive_patterns: list[str] = Field(default_factory=default_sensitive_patterns)
 
 

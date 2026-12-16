@@ -6,19 +6,33 @@ from collections.abc import Sequence
 
 from opendive_protocol.actions import ActionPlan, MacrosFile
 from opendive_protocol.events import TriggerSource
-from opendive_router.parametric_fastpath import BUILTIN_SEARCH_TEMPLATES, match_parametric
+from opendive_router.parametric_fastpath import (
+    BUILTIN_SEARCH_TEMPLATES,
+    RecentActionMemory,
+    match_parametric,
+)
 from opendive_router.safety_gate import (
     BlindfoldMatch,
     SafetyDecision,
     blindfold_config_from_safety,
     check_blindfold,
+    check_name_floor_override,
     check_plan_safety,
+    check_scoped_app,
     evaluate_systemone,
+    is_clipboard_paste_action,
+    is_denied_shell_text,
     is_destructive_utterance,
 )
 from opendive_router.state_machine import (
     DaemonStateMachine,
     InvalidTransitionError,
+)
+from opendive_router.structured_router import (
+    LocalHeuristicDecider,
+    StructuredChatRouter,
+    StructuredEndpoint,
+    scrub_secrets,
 )
 from opendive_router.systemone_client import (
     ProviderEndpoint,
@@ -67,19 +81,28 @@ __all__ = [
     "BlindfoldMatch",
     "DaemonStateMachine",
     "InvalidTransitionError",
+    "LocalHeuristicDecider",
     "ProviderEndpoint",
+    "RecentActionMemory",
     "SafetyDecision",
+    "StructuredChatRouter",
+    "StructuredEndpoint",
     "SystemOneCallOutcome",
     "SystemOneClient",
     "SystemOneError",
     "blindfold_config_from_safety",
     "check_blindfold",
+    "check_name_floor_override",
     "check_plan_safety",
+    "check_scoped_app",
     "evaluate_systemone",
+    "is_clipboard_paste_action",
+    "is_denied_shell_text",
     "is_destructive_utterance",
     "looks_like_app_launch",
     "match_fastpath",
     "match_parametric",
     "match_tier0",
+    "scrub_secrets",
     "should_escalate",
 ]
