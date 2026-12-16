@@ -17,16 +17,15 @@ use std::env;
 
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
-    RunEvent, State,
+    RunEvent,
 };
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use crate::panel_macos::{
-    configure_overlay_panels, hide_hud_panel, set_hud_panel_focus, show_hud_panel, HUD_PILL_LABEL,
-    OVERLAY_CANVAS_LABEL,
+    configure_overlay_panels, show_hud_panel, HUD_PILL_LABEL, OVERLAY_CANVAS_LABEL,
 };
-use crate::sidecar::{DaemonSidecar, SidecarState, WsHandshake};
+use crate::sidecar::{DaemonSidecar, SidecarState};
 
 /// Only OS-global shortcut registered by OpenDive (never hijack `Cmd+D` / `Ctrl+D`).
 pub const GLOBAL_HOTKEY_LABEL: &str = "Ctrl+Space";
@@ -38,29 +37,38 @@ const HUD_PILL_WIDTH: f64 = 560.0;
 const HUD_PILL_HEIGHT: f64 = 360.0;
 const HUD_PILL_TOP_MARGIN: f64 = 24.0;
 
-/// Return the authenticated loopback WebSocket handshake (`ws_url`, `host`,
-/// `port`, `token`, `protocol_version`) emitted by the Python daemon sidecar.
-#[tauri::command]
-pub fn get_ws_handshake(state: State<'_, SidecarState>) -> Result<WsHandshake, String> {
-    state.handshake()
-}
+/// Tauri IPC commands scoped in a submodule so `#[tauri::command]`'s crate-root
+/// macro exports never collide with `pub` re-exports in `lib.rs` (E0255).
+pub mod commands {
+    use tauri::{AppHandle, State};
 
-/// Show the interactive floating `hud-pill` without stealing host app activation.
-#[tauri::command]
-pub fn show_hud_pill(app: AppHandle) -> Result<(), String> {
-    show_hud_panel(&app, false)
-}
+    use crate::panel_macos::{hide_hud_panel, set_hud_panel_focus, show_hud_panel};
+    use crate::sidecar::{SidecarState, WsHandshake};
 
-/// Hide `hud-pill` from screen.
-#[tauri::command]
-pub fn hide_hud_pill(app: AppHandle) -> Result<(), String> {
-    hide_hud_panel(&app)
-}
+    /// Return the authenticated loopback WebSocket handshake (`ws_url`, `host`,
+    /// `port`, `token`, `protocol_version`) emitted by the Python daemon sidecar.
+    #[tauri::command]
+    pub fn get_ws_handshake(state: State<'_, SidecarState>) -> Result<WsHandshake, String> {
+        state.handshake()
+    }
 
-/// Toggle key focus on `hud-pill` (used when entering/exiting inline typing mode).
-#[tauri::command]
-pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> {
-    set_hud_panel_focus(&app, focused)
+    /// Show the interactive floating `hud-pill` without stealing host app activation.
+    #[tauri::command]
+    pub fn show_hud_pill(app: AppHandle) -> Result<(), String> {
+        show_hud_panel(&app, false)
+    }
+
+    /// Hide `hud-pill` from screen.
+    #[tauri::command]
+    pub fn hide_hud_pill(app: AppHandle) -> Result<(), String> {
+        hide_hud_panel(&app)
+    }
+
+    /// Toggle key focus on `hud-pill` (used when entering/exiting inline typing mode).
+    #[tauri::command]
+    pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> {
+        set_hud_panel_focus(&app, focused)
+    }
 }
 
 fn configure_window_geometry(app: &AppHandle) -> Result<(), String> {
@@ -126,6 +134,7 @@ fn init_daemon_sidecar(app: &AppHandle) {
 /// Build and run the two-window Tauri v2 application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut builder = tauri::Builder::default()
         .manage(SidecarState::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -141,10 +150,10 @@ pub fn run() {
 
     let app = builder
         .invoke_handler(tauri::generate_handler![
-            get_ws_handshake,
-            show_hud_pill,
-            hide_hud_pill,
-            set_hud_focus
+            commands::get_ws_handshake,
+            commands::show_hud_pill,
+            commands::hide_hud_pill,
+            commands::set_hud_focus
         ])
         .setup(|app| {
             let handle = app.handle();
