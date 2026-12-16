@@ -50,7 +50,7 @@ async def run_doctor_ping(env: Mapping[str, str] | None = None) -> dict[str, Any
         if (w_bin is not None and w_model is not None)
         else {
             "engine": "moonshine_fallback",
-            "hint": "Run scripts/install_whisper_windows.ps1 for Switchboard-grade whisper.cpp large-v3-turbo",
+            "hint": "Run `uv run opendive doctor --fix` to auto-install Switchboard-grade whisper.cpp large-v3-turbo",
         }
     )
     v_ep = resolve_vision_planner_endpoint(env=source, probe_local=True)

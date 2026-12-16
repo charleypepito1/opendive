@@ -264,3 +264,20 @@ def test_universal_visual_planner_loop_end_to_end(monkeypatch: Any) -> None:
     assert executed[0].startswith("click:")
     assert executed[1] == "slow_scroll:down"
     assert any(isinstance(e, OverlayHighlightEvent) and e.label == "Chess video" for e in events)
+
+
+def test_whisper_installer_skips_source_only_github_tags() -> None:
+    from opendive_daemon.whisper_installer import _find_windows_asset_url
+
+    releases = [
+        {"tag_name": "v1.9.6", "assets": []},
+        {
+            "tag_name": "b5907",
+            "assets": [
+                {"name": "whisper-bin-Win32.zip", "browser_download_url": "https://example/win32.zip"},
+                {"name": "whisper-bin-x64.zip", "browser_download_url": "https://example/x64.zip"},
+            ],
+        },
+    ]
+    found = _find_windows_asset_url(releases)
+    assert found == ("b5907", "https://example/x64.zip")

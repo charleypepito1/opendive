@@ -60,6 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     doc_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
     doc_p.add_argument("--ping", action="store_true", help="Probe local Ollama/LM Studio and 1x1 PNG vision support.")
+    doc_p.add_argument("--fix", action="store_true", help="Auto-install missing Switchboard-grade whisper.cpp (large-v3-turbo) and report remaining setup steps.")
     doc_p.add_argument("--config", type=Path, default=None, help="Path to config.toml.")
 
     mcp_p = subparsers.add_parser(
@@ -185,9 +186,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         from opendive_daemon.doctor import run_doctor
         from opendive_daemon.doctor_ping import run_doctor_ping_sync
 
+        if args.fix:
+            from opendive_daemon.whisper_installer import install_whisper_local
+
+            fix_res = install_whisper_local(log=print)
+            if not fix_res.get("ok"):
+                print(f"Whisper install error: {fix_res.get('error')}", file=sys.stderr)
+                return EXIT_ERROR
+
         cfg = load_config(args.config) if args.config is not None else OpenDiveConfig()
         report = run_doctor(cfg)
-        if args.ping:
+        if args.ping or args.fix:
             ping_data = run_doctor_ping_sync()
             if args.as_json:
                 merged = _json.loads(report.to_json())

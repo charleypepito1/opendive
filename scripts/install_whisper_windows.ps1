@@ -30,11 +30,15 @@ Write-Host "Installing whisper.cpp (large-v3-turbo) into $whisperDir ..."
 # 1. Download whisper-cli.exe + DLLs from latest ggml-org/whisper.cpp GitHub release.
 $whisperExe = Join-Path $whisperDir "whisper-cli.exe"
 if (-not (Test-Path $whisperExe)) {
-    Write-Host "Fetching latest whisper.cpp Windows x64 release..."
-    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest" -Headers @{ "User-Agent" = "OpenDive" }
-    $asset = $rel.assets | Where-Object { $_.name -match "whisper-bin-x64\.zip$" } | Select-Object -First 1
+    Write-Host "Fetching latest whisper.cpp Windows x64 binary release..."
+    $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=10" -Headers @{ "User-Agent" = "OpenDive" }
+    $asset = $null
+    foreach ($rel in $releases) {
+        $match = $rel.assets | Where-Object { $_.name -eq "whisper-bin-x64.zip" } | Select-Object -First 1
+        if ($match) { $asset = $match; break }
+    }
     if (-not $asset) {
-        throw "Could not find whisper-bin-x64.zip in latest whisper.cpp release."
+        throw "Could not find whisper-bin-x64.zip in recent whisper.cpp releases."
     }
     $zip = Join-Path $env:TEMP "opendive-whisper-bin-x64.zip"
     $tmp = Join-Path $env:TEMP ("opendive-whisper-" + [guid]::NewGuid().ToString("N"))
