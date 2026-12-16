@@ -367,6 +367,34 @@ class HeadlessDaemon:
     ) -> DispatchOutcome:
         self._emit(self.fsm.complete(reason))
         total_ms = stt_ms + (time.perf_counter() - started) * 1000.0
+        try:
+            evt_tier = ExecutionTier(tier)
+        except ValueError:
+            evt_tier = ExecutionTier.TIER1
+        if reason == "ESCALATE_SYSTEM1":
+            hud_msg = (
+                f'Heard "{utterance}" - add an AI router in Tray -> Setup, '
+                'or try "open notepad" / "volume up"'
+            )
+            evt_status: Literal["ok", "cancelled", "rejected", "error"] = "rejected"
+        elif status == "escalated":
+            hud_msg = f'Heard "{utterance}" -> routed to {tier}'
+            evt_status = "ok"
+        elif status == "aborted":
+            hud_msg = "Cancelled"
+            evt_status = "cancelled"
+        else:
+            hud_msg = f'Heard "{utterance}" - {reason}'
+            evt_status = "error" if stage == "error" else "rejected"
+        self._emit(
+            ActionResultEvent(
+                action_id=plan.action_id if plan is not None else f"route-{uuid4().hex[:8]}",
+                status=evt_status,
+                message=hud_msg,
+                tier=evt_tier,
+                latency_ms=max(0.0, total_ms),
+            )
+        )
         self.latency_logger.log(
             stage=stage, utterance=utterance, tier=tier,
             total_ms=total_ms, stt_ms=stt_ms, router_ms=router_ms,

@@ -351,10 +351,19 @@ function createHud(stage, client, timers = window) {
   $("command-bar").onsubmit = event => {
     event.preventDefault();
     const value = input.value.trim();
-    if (value && client.sendTypedCommand(value, "hud_pill")) {
+    if (!value) return;
+    if (client.sendTypedCommand(value, "hud_pill")) {
       text = value;
       partial = false;
       setCommand(false);
+    } else {
+      setCommand(false);
+      feedback = true;
+      $("result-message").textContent = "Daemon not connected — open Tray → Setup & Models";
+      $("result-meta").textContent = "offline";
+      render();
+      timers.clearTimeout(resultTimer);
+      resultTimer = timers.setTimeout(() => { feedback = false; render(); }, 3500);
     }
   };
 

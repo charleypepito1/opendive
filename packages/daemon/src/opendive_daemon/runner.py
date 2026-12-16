@@ -46,10 +46,12 @@ from opendive_protocol.actions import MacrosFile
 from opendive_protocol.config import OpenDiveConfig, load_config, load_macros
 from opendive_protocol.events import (
     AbortRequestEvent,
+    ActionResultEvent,
     AudioLevelEvent,
     ClientEvent,
     ConfirmDecisionEvent,
     DaemonState,
+    ExecutionTier,
     HudFocusChangedEvent,
     ServerEvent,
     TranscriptUpdateEvent,
@@ -357,9 +359,23 @@ async def run_ws_server_loop(
     async def _on_client_event(event: ClientEvent) -> None:
         if isinstance(event, TypedCommandEvent):
             src = TriggerSource.TYPED if event.source == "hud_pill" else TriggerSource.CLI
-            daemon.on_utterance(event.text, src)
+            try:
+                await asyncio.to_thread(daemon.on_utterance, event.text, src)
+            except Exception as exc:
+                _on_daemon_event(daemon.fsm.abort("command_error"))
+                _on_daemon_event(
+                    ActionResultEvent(
+                        action_id="err-typed",
+                        status="error",
+                        message=f"Command error: {exc}",
+                        tier=ExecutionTier.TIER1,
+                        latency_ms=0.0,
+                    )
+                )
         elif isinstance(event, ConfirmDecisionEvent):
-            daemon.confirm_red(event.action_id, approved=(event.decision == "approve"))
+            await asyncio.to_thread(
+                daemon.confirm_red, event.action_id, approved=(event.decision == "approve")
+            )
         elif isinstance(event, AbortRequestEvent):
             daemon.on_abort(event.reason)
         elif (
