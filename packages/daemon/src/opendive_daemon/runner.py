@@ -36,6 +36,7 @@ from opendive_audio import (
 )
 from opendive_audio.moonshine_stt import cache_models_root
 from opendive_daemon.agent_loop import LiveAgentLoop
+from opendive_daemon.diag_log import close_daemon_log, init_daemon_log, log_diag
 from opendive_daemon.headless import HeadlessDaemon
 from opendive_daemon.local_llm_manager import LocalLlamaManager, diagnose_router_readiness
 from opendive_daemon.setup_wizard import (
@@ -140,6 +141,7 @@ class AudioPipelineRunner:
                 elif (now - self._last_speech_monotonic) >= float(
                     self.daemon.config.audio.armed_silence_timeout_s
                 ):
+                    log_diag("audio: armed_silence_timeout -> aborting ARMED")
                     self._armed_since_monotonic = None
                     self.daemon.on_abort("armed_silence_timeout")
                     cur_state = self.daemon.fsm.state
@@ -166,6 +168,7 @@ class AudioPipelineRunner:
                 and not now_speech_active
                 and not utterances
             ):
+                log_diag("audio: empty_transcript -> aborting ARMED")
                 self._armed_since_monotonic = None
                 self.daemon.on_abort("empty_transcript")
                 self.play_earcon("unclear")
@@ -180,6 +183,7 @@ class AudioPipelineRunner:
                         )
                     )
             for utt in utterances:
+                log_diag(f"audio: utterance={utt.text!r} stt_ms={utt.stt_ms:.1f}")
                 self._armed_since_monotonic = None
                 if self.daemon.on_event is not None:
                     self.daemon.on_event(
@@ -210,11 +214,13 @@ class AudioPipelineRunner:
                 utt.trigger_source,
                 stt_ms=utt.stt_ms,
             )
+            log_diag(f"dispatch_done: status={outcome.status} tier={outcome.tier} msg={outcome.message!r}")
             if outcome.status in {"executed", "dictated"}:
                 self.play_earcon("confirm")
             elif outcome.status == "rejected":
                 self.play_earcon("unclear")
         except Exception as exc:
+            log_diag(f"dispatch_error: {exc!r}")
             self.daemon.on_abort("dispatch_error")
             if self.daemon.on_event is not None:
                 self.daemon.on_event(
@@ -260,7 +266,8 @@ class AudioPipelineRunner:
                 continue
             try:
                 self._executor.submit(self.process_frame_pair, near_160, far_160).result()
-            except Exception:
+            except Exception as exc:
+                log_diag(f"audio_pump_error: {exc!r}")
                 # Never allow a transient audio/STT error to kill the pump thread permanently.
                 if self.speech_branch is not None:
                     with contextlib.suppress(Exception):
@@ -433,7 +440,10 @@ def run_headless_loop(
         if audio_runner is not None:
             try:
                 audio_runner.start()
+                sel = audio_runner.stream.selected_devices if audio_runner.stream else None
+                log_diag(f"audio_started: devices={sel} stt={type(getattr(audio_runner.speech_branch, 'transcriber', None)).__name__}")
             except Exception as exc:
+                log_diag(f"audio_start_failed: {exc!r}")
                 audio_runner = None
                 print(f"[opendive] Mic failed to open ({exc}); run `opendive doctor`", file=sys.stderr)
         if commands is not None:
@@ -471,6 +481,7 @@ async def run_ws_server_loop(
     adapter: OSAdapter | None = None,
 ) -> int:
     """Run the authenticated loopback WebSocket daemon for the Tauri v2 overlay sidecar."""
+    init_daemon_log()
     resolved_cfg_path = resolve_default_config_path(config_path)
     config = load_config(resolved_cfg_path) if resolved_cfg_path is not None else OpenDiveConfig()
     if scoped_app:
@@ -489,6 +500,9 @@ async def run_ws_server_loop(
     server_holder: list[LoopbackWsServer] = []
 
     def _on_daemon_event(event: Any) -> None:
+        et = getattr(event, "type", "")
+        if et != "audio_level":
+            log_diag(f"event_out: {et} {event.model_dump() if hasattr(event, 'model_dump') else event}")
         if server_holder:
             srv = server_holder[0]
             loop.call_soon_threadsafe(lambda: asyncio.create_task(srv.broadcast(event)))
@@ -529,6 +543,7 @@ async def run_ws_server_loop(
     audio_runner_ref: list[AudioPipelineRunner | None] = [None]
 
     async def _on_client_event(event: ClientEvent) -> None:
+        log_diag(f"event_in: {event.type} {event.model_dump()}")
         if isinstance(event, TypedCommandEvent):
             src = TriggerSource.TYPED if event.source == "hud_pill" else TriggerSource.CLI
             try:
@@ -615,7 +630,10 @@ async def run_ws_server_loop(
         if audio_runner is not None:
             try:
                 audio_runner.start()
+                sel = audio_runner.stream.selected_devices if audio_runner.stream else None
+                log_diag(f"audio_started: devices={sel} stt={type(getattr(audio_runner.speech_branch, 'transcriber', None)).__name__}")
             except Exception as exc:
+                log_diag(f"audio_start_failed: {exc!r}")
                 audio_runner = None
                 audio_runner_ref[0] = None
                 _on_daemon_event(
@@ -648,6 +666,7 @@ async def run_ws_server_loop(
         await shutdown_evt.wait()
         return 0
     finally:
+        log_diag("daemon_shutdown")
         if audio_runner is not None:
             audio_runner.stop()
         live_guard.stop()
@@ -655,6 +674,7 @@ async def run_ws_server_loop(
         await agent_loop.close()
         daemon.on_abort("shutdown")
         await server.stop()
+        close_daemon_log()
 
 
 __all__ = [
