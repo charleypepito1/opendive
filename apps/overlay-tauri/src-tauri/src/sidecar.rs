@@ -8,6 +8,7 @@
 
 use std::env;
 use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
@@ -73,12 +74,50 @@ pub struct DaemonSidecar {
     child: Mutex<Option<Child>>,
 }
 
-/// Resolve the `opendive` daemon CLI executable (`OPENDIVE_DAEMON_BIN` or `"opendive"`).
+fn find_venv_daemon_under(root: &Path) -> Option<PathBuf> {
+    let candidates: [&str; 2] = if cfg!(target_os = "windows") {
+        [".venv\\Scripts\\opendive.exe", "opendive.exe"]
+    } else {
+        [".venv/bin/opendive", "opendive"]
+    };
+    for ancestor in root.ancestors() {
+        for rel in candidates {
+            let cand = ancestor.join(rel);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// Resolve the `opendive` daemon CLI executable (`OPENDIVE_DAEMON_BIN`, local `.venv`, or `"opendive"`).
 pub fn resolve_daemon_bin() -> String {
-    env::var(DAEMON_BIN_ENV)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_DAEMON_BIN.to_string())
+    if let Ok(value) = env::var(DAEMON_BIN_ENV) {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            if let Some(found) = find_venv_daemon_under(parent) {
+                return found.to_string_lossy().into_owned();
+            }
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        if let Some(found) = find_venv_daemon_under(&cwd) {
+            return found.to_string_lossy().into_owned();
+        }
+    }
+    if let Some(home) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) {
+        let repo_root = PathBuf::from(home).join("opendive");
+        if let Some(found) = find_venv_daemon_under(&repo_root) {
+            return found.to_string_lossy().into_owned();
+        }
+    }
+    DEFAULT_DAEMON_BIN.to_string()
 }
 
 impl DaemonSidecar {
