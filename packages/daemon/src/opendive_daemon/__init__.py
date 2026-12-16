@@ -2,6 +2,18 @@
 
 from __future__ import annotations
 
+from opendive_daemon.calibrate_clap import (
+    ClapCalibrationReport,
+    ClapCalibrationSamples,
+    calibrate_clap_from_samples,
+    run_calibrate_clap,
+)
+from opendive_daemon.calibrate_router import (
+    RouterCalibrationReport,
+    RouterCalibrationSample,
+    run_calibrate_router,
+    sweep_router_thresholds,
+)
 from opendive_daemon.cli import (
     EXIT_ERROR,
     EXIT_ESCALATE_SYSTEM1,
@@ -30,6 +42,8 @@ __all__ = [
     "EXIT_ESCALATE_SYSTEM1",
     "EXIT_OK",
     "AudioPipelineRunner",
+    "ClapCalibrationReport",
+    "ClapCalibrationSamples",
     "DispatchOutcome",
     "DoctorCheck",
     "DoctorReport",
@@ -38,14 +52,20 @@ __all__ = [
     "LatencyRecord",
     "LoopbackWsServer",
     "PendingConfirmation",
+    "RouterCalibrationReport",
+    "RouterCalibrationSample",
     "StdinEofWatcher",
+    "calibrate_clap_from_samples",
     "current_rss_mb",
     "execute_plan",
     "main",
     "recommend_profile",
+    "run_calibrate_clap",
+    "run_calibrate_router",
     "run_doctor",
     "run_exec",
     "run_headless_loop",
     "run_ws_server_loop",
     "start_stdin_eof_watcher",
+    "sweep_router_thresholds",
 ]
