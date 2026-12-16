@@ -107,6 +107,20 @@ def test_tauri_conf_two_window_contract() -> None:
     assert hud["width"] == 560
     assert hud["height"] == 360
 
+    bundle_icons: list[str] = conf["bundle"]["icon"]
+    for required_icon in (
+        "icons/32x32.png",
+        "icons/128x128.png",
+        "icons/128x128@2x.png",
+        "icons/icon.icns",
+        "icons/icon.ico",
+    ):
+        assert required_icon in bundle_icons
+        icon_path = SRC_TAURI / required_icon
+        assert icon_path.is_file() and icon_path.stat().st_size > 0, (
+            f"Missing or empty Tauri bundle icon: {icon_path}"
+        )
+
 
 def test_capabilities_cover_both_windows() -> None:
     caps: dict[str, Any] = json.loads(CAPABILITIES_DEFAULT.read_text(encoding="utf-8"))
