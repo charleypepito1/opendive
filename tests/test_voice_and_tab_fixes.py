@@ -204,6 +204,17 @@ def test_goodbye_word_stripped_cleanly_and_new_tab_and_slow_scroll() -> None:
     plan_past = match_fastpath("scrolled down")
     assert plan_past is not None and plan_past.steps[0].params["command"] == "scroll"
 
+    for phrase in (
+        "scroll down more",
+        "scroll down some more",
+        "scroll down a little more",
+        "keep scrolling down",
+        "scroll down, more",
+    ):
+        p = match_fastpath(phrase)
+        assert p is not None and p.steps[0].params["command"] == "scroll", f"Missed {phrase!r}"
+        assert p.steps[0].params["amount"] >= 480
+
 
 def test_universal_visual_planner_loop_end_to_end(monkeypatch: Any) -> None:
     import json as _json

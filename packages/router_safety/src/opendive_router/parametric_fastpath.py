@@ -54,7 +54,8 @@ BROWSER_TAB_FOCUS_RE = re.compile(
 )
 
 SCROLL_RE = re.compile(
-    r"^(?:scroll(?:ed)?|page)\s+(?:(slowly)\s+)?(down|up)(?:\s+(slowly|a\s+lot|a\s+little|a\s+bit|more|slightly))?$",
+    r"^(?:keep\s+)?(?:scroll(?:ing|ed)?|page)\s+(?:(slowly)\s+)?(down|up)"
+    r"(?:[\s,]+(slowly|a\s+lot(?:\s+more)?|a\s+little(?:\s+more)?|a\s+bit(?:\s+more)?|some\s+more|even\s+more|more|further|slightly|please))*\s*$",
     flags=re.IGNORECASE,
 )
 
@@ -73,10 +74,10 @@ VIEWPORT_SHORTCUTS: dict[str, tuple[str, str]] = {
 }
 
 FOLLOWUP_REPEAT_PHRASES: frozenset[str] = frozenset(
-    {"again", "do that again", "repeat", "one more time"}
+    {"again", "do that again", "repeat", "one more time", "keep going", "keep scrolling", "some more"}
 )
 FOLLOWUP_HALF_PHRASES: frozenset[str] = frozenset(
-    {"a little more", "little more", "slightly more", "more"}
+    {"a little more", "little more", "slightly more", "more", "a bit more"}
 )
 DEFAULT_CONTEXT_TTL_S = 15.0
 
@@ -296,24 +297,28 @@ def match_parametric(
                 margin=1.0,
             )
 
-    # 0b. Instant viewport scroll ("can you scroll down", "scroll slowly down", "page down").
+    # 0b. Instant viewport scroll ("can you scroll down", "scroll down more", "scroll slowly down").
     scroll_match = SCROLL_RE.match(normalized)
     if scroll_match is not None:
-        slow_pre = (scroll_match.group(1) or "").lower()
+        lower_norm = normalized.lower()
         direction = scroll_match.group(2).lower()
-        modifier = (scroll_match.group(3) or "").lower()
-        if slow_pre == "slowly" or modifier == "slowly":
+        if "slowly" in lower_norm:
             summary = f"Slow-scroll {direction}"
             step = PlannedStep(
                 step_id="step-1",
                 kind=ActionKind.WINDOW_MANAGE,
                 target=direction,
-                params={"command": "slow_scroll", "direction": direction, "steps": 12},
+                params={"command": "slow_scroll", "direction": direction, "steps": 14},
                 summary=summary,
                 risk=RiskTier.GREEN,
             )
         else:
-            amount = 720 if "lot" in modifier else (180 if ("little" in modifier or "bit" in modifier or "slightly" in modifier) else 360)
+            if "a lot" in lower_norm or "way" in lower_norm:
+                amount = 2160  # 18 notches (~full page)
+            elif "little" in lower_norm or "bit" in lower_norm or "slightly" in lower_norm:
+                amount = 480   # 4 notches
+            else:
+                amount = 960   # 8 notches (~half a viewport on Windows/Chrome)
             summary = f"Scroll {direction}"
             step = PlannedStep(
                 step_id="step-1",

@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 from opendive_os.base import AdapterResult
 
@@ -189,17 +190,24 @@ def focus_browser_tab(query: str, *, timeout_s: float = 5.0) -> AdapterResult:
     return AdapterResult(ok=False, code="tab_not_found", message=f"No open tab or window matching '{cleaned}'")
 
 
-def scroll_viewport(direction: str = "down", amount: int = 360) -> AdapterResult:
-    """Instant native OS mouse-wheel scroll (down/up) for Tier-1.5 fast-path."""
+def scroll_viewport(direction: str = "down", amount: int = 960) -> AdapterResult:
+    """Instant native OS mouse-wheel scroll (multi-tick so Chromium/Electron never clamps to 5 mm)."""
     down = direction.strip().lower() != "up"
-    delta = -abs(int(amount)) if down else abs(int(amount))
+    abs_amt = max(120, abs(int(amount)))
+    # Send discrete WHEEL_DELTA (120) ticks spaced ~12 ms apart because Chromium/Edge/Electron
+    # clamp single huge mouse_event deltas down to ~1 notch (~5 mm).
+    ticks = max(1, min(30, round(abs_amt / 120)))
+    tick_delta = -120 if down else 120
 
     if sys.platform == "win32":
         try:
             user32 = ctypes.windll.user32  # type: ignore[attr-defined]
             mouseeventf_wheel = 0x0800
-            user32.mouse_event(mouseeventf_wheel, 0, 0, delta, 0)
-            return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'}")
+            for idx in range(ticks):
+                user32.mouse_event(mouseeventf_wheel, 0, 0, tick_delta, 0)
+                if idx + 1 < ticks:
+                    time.sleep(0.012)
+            return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'} ({ticks} ticks)")
         except Exception as exc:
             return AdapterResult(ok=False, code="scroll_error", message=f"Scroll failed: {exc}")
 
@@ -214,7 +222,7 @@ def scroll_viewport(direction: str = "down", amount: int = 360) -> AdapterResult
             post.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
             release = cf.CFRelease
             release.argtypes = [ctypes.c_void_p]
-            lines = -max(1, abs(delta) // 60) if down else max(1, abs(delta) // 60)
+            lines = -max(3, ticks * 2) if down else max(3, ticks * 2)
             ev = create(None, 1, 1, lines)
             if ev:
                 post(0, ev)
@@ -225,8 +233,7 @@ def scroll_viewport(direction: str = "down", amount: int = 360) -> AdapterResult
 
     if shutil.which("xdotool"):
         btn = "5" if down else "4"
-        repeats = str(max(1, abs(delta) // 120))
-        subprocess.run(["xdotool", "click", "--repeat", repeats, btn], check=False, timeout=2.0)
+        subprocess.run(["xdotool", "click", "--repeat", str(ticks), btn], check=False, timeout=2.0)
         return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'}")
     return AdapterResult(ok=False, code="scroll_unavailable", message="No scroll backend available")
 

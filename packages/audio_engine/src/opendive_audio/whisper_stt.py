@@ -172,6 +172,8 @@ class WhisperCppTranscriber:
         wav_path = tmp_dir / "clip.wav"
         try:
             _write_wav_16k(wav_path, audio, sample_rate=self.sample_rate)
+            # Keep Whisper prompt clean (never dump dozens of random installed .exe names
+            # into --prompt, which causes Whisper decoder hallucinations).
             cmd = [
                 str(self.binary_path),
                 "-m",
@@ -183,9 +185,6 @@ class WhisperCppTranscriber:
                 "-l",
                 self.language,
             ]
-            if self._keyterms:
-                prompt = ", ".join(self._keyterms)[:320]
-                cmd.extend(["--prompt", prompt])
 
             kwargs: dict[str, object] = {
                 "capture_output": True,

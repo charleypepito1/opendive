@@ -90,6 +90,7 @@ class AudioPipelineRunner:
         self.tts = tts or LazyKokoroTts(daemon.config.audio)
         self.enable_earcons = enable_earcons
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="opendive-audio")
+        self._dispatch_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="opendive-dispatch")
         self._stop_event = threading.Event()
         self._pump_thread: threading.Thread | None = None
         self._frames_processed = 0
@@ -122,7 +123,13 @@ class AudioPipelineRunner:
                 and self._frames_processed % 3 == 0
             ):
                 self._emit_audio_level(split.branch_b)
-            utterances = self.speech_branch.process_frame(split.branch_b, self.daemon.fsm.state)
+            utterances = (
+                self.speech_branch.process_frame(
+                    split.branch_b, self.daemon.fsm.state, raw_frame_160=near_160
+                )
+                if isinstance(self.speech_branch, SpeechBranch)
+                else self.speech_branch.process_frame(split.branch_b, self.daemon.fsm.state)
+            )
             for utt in utterances:
                 if self.daemon.on_event is not None:
                     self.daemon.on_event(
@@ -133,15 +140,11 @@ class AudioPipelineRunner:
                             latency_ms=max(0.0, float(utt.stt_ms)),
                         )
                     )
-                outcome = self.daemon.on_utterance(
-                    utt.text,
-                    utt.trigger_source,
-                    stt_ms=utt.stt_ms,
-                )
-                if outcome.status in {"executed", "dictated"}:
-                    self.play_earcon("confirm")
-                elif outcome.status == "rejected":
-                    self.play_earcon("unclear")
+                if self.stream is not None:
+                    # Run daemon execution off the audio pump so frames never back up & stutter.
+                    self._dispatch_executor.submit(self._dispatch_utterance, utt)
+                else:
+                    self._dispatch_utterance(utt)
 
         if self._frames_processed % 100 == 0:
             self.tts.unload_if_idle()
@@ -149,6 +152,17 @@ class AudioPipelineRunner:
                 from opendive_os.native_actions import remember_foreground_window
 
                 remember_foreground_window()
+
+    def _dispatch_utterance(self, utt: Any) -> None:
+        outcome = self.daemon.on_utterance(
+            utt.text,
+            utt.trigger_source,
+            stt_ms=utt.stt_ms,
+        )
+        if outcome.status in {"executed", "dictated"}:
+            self.play_earcon("confirm")
+        elif outcome.status == "rejected":
+            self.play_earcon("unclear")
 
     def _emit_audio_level(self, frame: np.ndarray) -> None:
         if self.daemon.on_event is None or frame.size == 0:
@@ -202,6 +216,7 @@ class AudioPipelineRunner:
                 self.stream.stop()
         self.tts.unload()
         self._executor.shutdown(wait=True, cancel_futures=True)
+        self._dispatch_executor.shutdown(wait=False, cancel_futures=True)
 
 
 def build_local_audio_components(

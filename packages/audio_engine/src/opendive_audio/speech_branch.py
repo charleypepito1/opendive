@@ -212,6 +212,9 @@ class SpeechBranch:
         self.rechunker = FrameRechunker(
             in_size=self.audio_cfg.blocksize, out_size=VAD_CHUNK_SAMPLES
         )
+        self._raw_rechunker = FrameRechunker(
+            in_size=self.audio_cfg.blocksize, out_size=VAD_CHUNK_SAMPLES
+        )
         self.vad = vad
         self.smart_turn = smart_turn
         self.transcriber = transcriber
@@ -238,6 +241,7 @@ class SpeechBranch:
 
     def reset(self) -> None:
         self.rechunker.reset()
+        self._raw_rechunker.reset()
         self._speech_active = False
         self._speech_chunks.clear()
         self._preroll.clear()
@@ -275,8 +279,19 @@ class SpeechBranch:
             self.on_utterance(result)
         return result
 
-    def process_frame(self, frame_160: np.ndarray, state: DaemonState) -> list[UtteranceResult]:
-        """Process one 10 ms frame according to the current ``DaemonState`` gate."""
+    def process_frame(
+        self,
+        frame_160: np.ndarray,
+        state: DaemonState,
+        *,
+        raw_frame_160: np.ndarray | None = None,
+    ) -> list[UtteranceResult]:
+        """Process one 10 ms frame according to the current ``DaemonState`` gate.
+
+        When ``raw_frame_160`` is provided, VAD runs on ``frame_160`` (noise-suppressed)
+        while clean raw mic PCM is fed to the transcriber so WebRTC AGC2/NS never distorts
+        Whisper/Moonshine speech accuracy.
+        """
         if state == DaemonState.IDLE:
             if self._speech_active or self.rechunker.pending_samples > 0:
                 self.reset()
@@ -292,8 +307,15 @@ class SpeechBranch:
 
         is_dictation = state == DaemonState.DICTATING
         emitted: list[UtteranceResult] = []
-        for chunk_512 in self.rechunker.push(frame_160):
+        raw_chunks = (
+            self._raw_rechunker.push(raw_frame_160)
+            if raw_frame_160 is not None
+            else []
+        )
+        vad_chunks = self.rechunker.push(frame_160)
+        for idx, chunk_512 in enumerate(vad_chunks):
             chunk_f32 = chunk_to_float32(chunk_512)
+            stt_f32 = chunk_to_float32(raw_chunks[idx]) if idx < len(raw_chunks) else chunk_f32
             vad_prob = self.vad.process_chunk(chunk_f32) if self.vad is not None else 1.0
             if vad_prob >= self.vad_threshold:
                 if not self._speech_active and self._preroll:
@@ -305,18 +327,18 @@ class SpeechBranch:
                     self._preroll.clear()
                 self._speech_active = True
                 self._silence_chunks = 0
-                self._speech_chunks.append(chunk_f32)
+                self._speech_chunks.append(stt_f32)
                 if self.transcriber is not None:
-                    self.transcriber.add_audio(chunk_f32, self.audio_cfg.sample_rate)
+                    self.transcriber.add_audio(stt_f32, self.audio_cfg.sample_rate)
                 continue
             if not self._speech_active:
-                self._preroll.append(chunk_f32)
+                self._preroll.append(stt_f32)
                 continue
 
             self._silence_chunks += 1
-            self._speech_chunks.append(chunk_f32)
+            self._speech_chunks.append(stt_f32)
             if self.transcriber is not None:
-                self.transcriber.add_audio(chunk_f32, self.audio_cfg.sample_rate)
+                self.transcriber.add_audio(stt_f32, self.audio_cfg.sample_rate)
             if self._silence_chunks < self.silence_chunks_for_turn_check:
                 continue
 

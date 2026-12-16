@@ -116,8 +116,8 @@ def _execute_step(step: PlannedStep, adapter: OSAdapter) -> AdapterResult:
             from opendive_os.native_actions import scroll_with_focus_restore
 
             direction = str(step.params.get("direction") or step.target or "down")
-            raw_amt = step.params.get("amount", 360)
-            amt = int(raw_amt) if isinstance(raw_amt, (int, float)) else 360
+            raw_amt = step.params.get("amount", 960)
+            amt = int(raw_amt) if isinstance(raw_amt, (int, float)) else 960
             return scroll_with_focus_restore(direction, amt)
         if raw_cmd == "slow_scroll":
             from opendive_os.native_actions import slow_scroll
