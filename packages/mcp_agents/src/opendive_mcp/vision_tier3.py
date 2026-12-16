@@ -123,6 +123,27 @@ def _capture_via_mss(
         raise ScreenCaptureError(msg)
 
 
+def _capture_via_pil_imagegrab(window_bounds: ScreenRect | None) -> Image.Image:
+    """In-memory Windows/Linux screenshot via Pillow's built-in ``ImageGrab`` (zero extra deps)."""
+    try:
+        from PIL import ImageGrab
+    except ImportError as exc:
+        raise ScreenCaptureError("PIL.ImageGrab is unavailable on this platform") from exc
+    try:
+        if window_bounds is not None and window_bounds.width > 0 and window_bounds.height > 0:
+            scale = window_bounds.display_scale or 1.0
+            left = round(window_bounds.x)
+            top = round(window_bounds.y)
+            right = left + max(1, round(window_bounds.width * scale))
+            bottom = top + max(1, round(window_bounds.height * scale))
+            shot = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
+        else:
+            shot = ImageGrab.grab()
+        return shot.convert("RGB")
+    except Exception as exc:
+        raise ScreenCaptureError(f"PIL.ImageGrab screen capture failed: {exc}") from exc
+
+
 def capture_active_window_ram(
     window_bounds: ScreenRect | None = None,
     *,
@@ -162,8 +183,14 @@ def capture_active_window_ram(
             image = _coerce_pil_image(ocu_capture_fn(window_bounds))
             backend = "ocu_capture"
         else:
-            image = _capture_via_mss(mss_module, window_bounds)
-            backend = "mss"
+            try:
+                image = _capture_via_mss(mss_module, window_bounds)
+                backend = "mss"
+            except ScreenCaptureError:
+                if mss_module is not None:
+                    raise
+                image = _capture_via_pil_imagegrab(window_bounds)
+                backend = "pil_imagegrab"
 
     resolved_bounds = window_bounds or ScreenRect(
         x=0.0, y=0.0, width=float(image.width), height=float(image.height), display_scale=1.0

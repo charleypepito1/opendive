@@ -164,11 +164,13 @@ class AudioPipelineRunner:
             now_speech_active = bool(getattr(self.speech_branch, "_speech_active", False))
             if (
                 cur_state == DaemonState.ARMED
+                and self.daemon.fsm.state == DaemonState.ARMED
                 and was_speech_active
                 and not now_speech_active
                 and not utterances
             ):
-                log_diag("audio: empty_transcript -> aborting ARMED")
+                dbg = getattr(getattr(self.speech_branch, "transcriber", None), "last_debug", "")
+                log_diag(f"audio: empty_transcript -> aborting ARMED ({dbg})")
                 self._armed_since_monotonic = None
                 self.daemon.on_abort("empty_transcript")
                 self.play_earcon("unclear")
@@ -545,6 +547,8 @@ async def run_ws_server_loop(
     async def _on_client_event(event: ClientEvent) -> None:
         log_diag(f"event_in: {event.type} {event.model_dump()}")
         if isinstance(event, TypedCommandEvent):
+            if audio_runner_ref[0] is not None and audio_runner_ref[0].speech_branch is not None:
+                audio_runner_ref[0].speech_branch.reset()
             src = TriggerSource.TYPED if event.source == "hud_pill" else TriggerSource.CLI
             try:
                 await asyncio.to_thread(daemon.on_utterance, event.text, src)

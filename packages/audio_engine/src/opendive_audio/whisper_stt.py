@@ -141,6 +141,7 @@ class WhisperCppTranscriber:
         self.timeout_s = max(2.0, float(timeout_s))
         self._keyterms: list[str] = []
         self._chunks: list[np.ndarray] = []
+        self.last_debug: str = ""
 
     @property
     def keyterms(self) -> tuple[str, ...]:
@@ -165,7 +166,15 @@ class WhisperCppTranscriber:
         audio = np.concatenate(self._chunks)
         self._chunks.clear()
         if audio.size < int(self.sample_rate * 0.15):
+            self.last_debug = f"too_short samples={audio.size}"
             return ("", 0.0)
+
+        peak = float(np.max(np.abs(audio)))
+        rms = float(np.sqrt(np.mean(audio * audio)))
+        dur_s = audio.size / float(self.sample_rate)
+        if 0.002 < peak < 0.25:
+            # Gently normalize quiet USB headset mics so Whisper hears speech cleanly.
+            audio = np.clip(audio * (0.5 / peak), -1.0, 1.0)
 
         started = time.perf_counter()
         tmp_dir = Path(tempfile.mkdtemp(prefix="opendive-whisper-"))
@@ -199,14 +208,21 @@ class WhisperCppTranscriber:
 
             proc = subprocess.run(cmd, **kwargs)  # type: ignore[call-overload]
             elapsed_ms = (time.perf_counter() - started) * 1000.0
+            raw_out = " ".join(line.strip() for line in proc.stdout.splitlines() if line.strip()).strip()
+            raw_err = " ".join(line.strip() for line in proc.stderr.splitlines() if line.strip()).strip()
+            self.last_debug = (
+                f"rc={proc.returncode} dur={dur_s:.2f}s peak={peak:.4f} rms={rms:.4f} "
+                f"ms={elapsed_ms:.0f} out={raw_out[:120]!r} err={raw_err[:160]!r}"
+            )
             if proc.returncode != 0:
                 return ("", elapsed_ms)
-            text = " ".join(line.strip() for line in proc.stdout.splitlines() if line.strip()).strip()
-            if not text or NOISE_ONLY_RE.match(text):
+            if not raw_out or NOISE_ONLY_RE.match(raw_out):
                 return ("", elapsed_ms)
-            return (text, elapsed_ms)
-        except (OSError, subprocess.SubprocessError):
-            return ("", (time.perf_counter() - started) * 1000.0)
+            return (raw_out, elapsed_ms)
+        except (OSError, subprocess.SubprocessError) as exc:
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            self.last_debug = f"exc={exc!r} dur={dur_s:.2f}s peak={peak:.4f}"
+            return ("", elapsed_ms)
         finally:
             with contextlib.suppress(OSError):
                 wav_path.unlink(missing_ok=True)
