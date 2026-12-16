@@ -1,0 +1,191 @@
+"""Cross-platform open browser-tab & window finder/switcher (Windows UIA, macOS AppleScript, Linux)."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+
+from opendive_os.base import AdapterResult
+
+_WINDOWS_UIA_TAB_SCRIPT = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class WinFocus {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+}
+"@
+
+$needle = ($env:OPENDIVE_TAB_QUERY).Trim().ToLowerInvariant()
+if (-not $needle) { exit 2 }
+
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$winCond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Window
+)
+$tabCond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::TabItem
+)
+
+$browserProcs = @('chrome','msedge','brave','firefox','opera','vivaldi','arc','thorium','chromium')
+$windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $winCond)
+
+# Pass 1: Search TabItem controls inside all open browser windows.
+foreach ($w in $windows) {
+    $pidVal = $w.Current.ProcessId
+    $procName = ''
+    try { $procName = (Get-Process -Id $pidVal).ProcessName.ToLowerInvariant() } catch {}
+    if ($browserProcs -notcontains $procName) { continue }
+
+    $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+    foreach ($t in $tabs) {
+        $name = [string]$t.Current.Name
+        if ($name -and $name.ToLowerInvariant().Contains($needle)) {
+            $hwnd = [IntPtr]$w.Current.NativeWindowHandle
+            if ($hwnd -ne [IntPtr]::Zero) {
+                if ([WinFocus]::IsIconic($hwnd)) { [void][WinFocus]::ShowWindow($hwnd, 9) }
+                [void][WinFocus]::SetForegroundWindow($hwnd)
+            }
+            $selPat = $null
+            if ($t.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selPat)) {
+                $selPat.Select()
+            } else {
+                $invPat = $null
+                if ($t.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invPat)) {
+                    $invPat.Invoke()
+                }
+            }
+            Write-Output "TAB:$name"
+            exit 0
+        }
+    }
+}
+
+# Pass 2: Match any visible top-level window title containing the query.
+foreach ($w in $windows) {
+    $wName = [string]$w.Current.Name
+    if ($wName -and $wName.ToLowerInvariant().Contains($needle)) {
+        $hwnd = [IntPtr]$w.Current.NativeWindowHandle
+        if ($hwnd -ne [IntPtr]::Zero) {
+            if ([WinFocus]::IsIconic($hwnd)) { [void][WinFocus]::ShowWindow($hwnd, 9) }
+            [void][WinFocus]::SetForegroundWindow($hwnd)
+            Write-Output "WIN:$wName"
+            exit 0
+        }
+    }
+}
+exit 1
+"""
+
+_MACOS_TAB_APPLESCRIPT = r"""
+on run argv
+  set needle to item 1 of argv
+  set lowerNeedle to do shell script "printf %s " & quoted form of needle & " | tr '[:upper:]' '[:lower:]'"
+  set chromiumApps to {"Google Chrome", "Brave Browser", "Microsoft Edge", "Arc"}
+  repeat with appName in chromiumApps
+    if application appName is running then
+      tell application appName
+        repeat with w in windows
+          set idx to 1
+          repeat with t in tabs of w
+            set ttl to (title of t as text) & " " & (URL of t as text)
+            set low to do shell script "printf %s " & quoted form of ttl & " | tr '[:upper:]' '[:lower:]'"
+            if low contains lowerNeedle then
+              set active tab index of w to idx
+              set index of w to 1
+              activate
+              return "TAB:" & (title of t as text)
+            end if
+            set idx to idx + 1
+          end repeat
+        end repeat
+      end tell
+    end if
+  end repeat
+  if application "Safari" is running then
+    tell application "Safari"
+      repeat with w in windows
+        repeat with t in tabs of w
+          set ttl to (name of t as text) & " " & (URL of t as text)
+          set low to do shell script "printf %s " & quoted form of ttl & " | tr '[:upper:]' '[:lower:]'"
+          if low contains lowerNeedle then
+            set current tab of w to t
+            set index of w to 1
+            activate
+            return "TAB:" & (name of t as text)
+          end if
+        end repeat
+      end repeat
+    end tell
+  end if
+  return ""
+end run
+"""
+
+
+def focus_browser_tab(query: str, *, timeout_s: float = 5.0) -> AdapterResult:
+    """Find and focus an already-open browser tab (or window) matching ``query`` across the screen."""
+    cleaned = query.strip()
+    if not cleaned:
+        return AdapterResult(ok=False, code="invalid_query", message="Empty tab query")
+
+    if sys.platform == "win32":
+        env = dict(os.environ)
+        env["OPENDIVE_TAB_QUERY"] = cleaned
+        kwargs: dict[str, object] = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "env": env,
+            "timeout": timeout_s,
+            "check": False,
+        }
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-Command", _WINDOWS_UIA_TAB_SCRIPT],
+                **kwargs,  # type: ignore[call-overload]
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return AdapterResult(ok=False, code="tab_focus_error", message=f"Tab lookup failed: {exc}")
+        out = proc.stdout.strip()
+        if proc.returncode == 0 and out:
+            label = out.split(":", 1)[1].strip() if ":" in out else out
+            return AdapterResult(ok=True, code="ok", message=f"Switched to {label}")
+        return AdapterResult(ok=False, code="tab_not_found", message=f"No open tab or window matching '{cleaned}'")
+
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                ["osascript", "-e", _MACOS_TAB_APPLESCRIPT, cleaned],
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            out = proc.stdout.strip()
+            if proc.returncode == 0 and out.startswith("TAB:"):
+                return AdapterResult(ok=True, code="ok", message=f"Switched to {out[4:].strip()}")
+        except (OSError, subprocess.SubprocessError) as exc:
+            return AdapterResult(ok=False, code="tab_focus_error", message=f"Tab lookup failed: {exc}")
+        return AdapterResult(ok=False, code="tab_not_found", message=f"No open tab matching '{cleaned}'")
+
+    if shutil.which("wmctrl"):
+        proc = subprocess.run(["wmctrl", "-a", cleaned], capture_output=True, text=True, timeout=timeout_s, check=False)
+        if proc.returncode == 0:
+            return AdapterResult(ok=True, code="ok", message=f"Switched to window matching '{cleaned}'")
+    return AdapterResult(ok=False, code="tab_not_found", message=f"No open tab or window matching '{cleaned}'")
+
+
+__all__ = ["focus_browser_tab"]

@@ -74,6 +74,7 @@ class AudioConfig(StrictProtocolModel):
     ort_intra_op_threads: int = Field(default=1, ge=1)
     ort_inter_op_threads: int = Field(default=1, ge=1)
     moonshine_arch: Literal["small_streaming", "tiny_streaming"] = "small_streaming"
+    stt_engine: Literal["auto", "whisper_cpp", "moonshine"] = "auto"
     keyterm_boost: float = Field(default=2.0, ge=0.0, le=4.5)
     kokoro_quant: Literal["int8"] = "int8"
     kokoro_unload_idle_s: int = Field(default=60, ge=0)

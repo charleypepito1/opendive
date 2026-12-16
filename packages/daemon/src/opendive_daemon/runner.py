@@ -224,11 +224,23 @@ def build_local_audio_components(
         if turn_path.is_file()
         else None
     )
-    transcriber = (
-        MoonshineTranscriberWrapper(moonshine_dir, audio_cfg=config.audio)
-        if moonshine_dir.is_dir() and list(moonshine_dir.glob("*.ort"))
-        else None
-    )
+    from opendive_audio.whisper_stt import WhisperCppTranscriber, find_whisper_cli_and_model
+
+    transcriber: Any = None
+    if config.audio.stt_engine in {"auto", "whisper_cpp"}:
+        w_bin, w_model = find_whisper_cli_and_model()
+        if w_bin is not None and w_model is not None:
+            transcriber = WhisperCppTranscriber(
+                binary_path=w_bin,
+                model_path=w_model,
+                language=config.audio.stt_language or "en",
+            )
+    if transcriber is None and config.audio.stt_engine != "whisper_cpp":
+        transcriber = (
+            MoonshineTranscriberWrapper(moonshine_dir, audio_cfg=config.audio)
+            if moonshine_dir.is_dir() and list(moonshine_dir.glob("*.ort"))
+            else None
+        )
     if vad is None and smart_turn is None and transcriber is None:
         return clap_detector, None
 

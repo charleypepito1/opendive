@@ -48,6 +48,10 @@ from opendive_audio.speech_branch import (
     UtteranceResult,
     default_silero_vad_path,
 )
+from opendive_audio.whisper_stt import (
+    WhisperCppTranscriber,
+    find_whisper_cli_and_model,
+)
 
 __all__ = [
     "AecMode",
@@ -72,6 +76,7 @@ __all__ = [
     "Stage1Result",
     "TurnPrediction",
     "UtteranceResult",
+    "WhisperCppTranscriber",
     "YamnetOnnxScorer",
     "coerce_1d_int16",
     "default_moonshine_model_dir",
@@ -79,6 +84,7 @@ __all__ = [
     "default_smart_turn_path",
     "earcon_cache_bytes",
     "extract_whisper_log_mel",
+    "find_whisper_cli_and_model",
     "is_bluetooth_hfp",
     "is_builtin_device",
     "is_wired_usb_device",

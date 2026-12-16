@@ -156,9 +156,14 @@ class LiveAgentLoop:
     async def observe(
         self, probe: ContextProbe, *, prefer_browser: bool = False
     ) -> ObservationSnapshot:
-        """Capture and prune active browser DOM or desktop AX tree into ``#1..#N`` elements."""
+        """Capture and prune active desktop AX tree (or attached browser DOM) into ``#1..#N``."""
         t0 = time.perf_counter()
-        if prefer_browser or self._is_browser_probe(probe):
+        # Only use Playwright when connected to the user's real browser (extension/cdp)
+        # or explicitly requested — never open an empty --isolated window over their real browser!
+        use_playwright = prefer_browser or (
+            self._is_browser_probe(probe) and self.config.mcp.browser_mode in {"extension", "cdp"}
+        )
+        if use_playwright:
             pw = await self._ensure_playwright()
             if pw is not None:
                 with contextlib.suppress(Exception):
@@ -170,17 +175,36 @@ class LiveAgentLoop:
                         observation_ms=(time.perf_counter() - t0) * 1000.0,
                     )
         ocu = await self._ensure_ocu()
-        if ocu is not None and probe.active_app:
-            with contextlib.suppress(Exception):
-                state = await ocu.get_app_state(probe.active_app)
-                bounds = list(state.bounds) + [
-                    e.bounds for e in state.snapshot.elements.values() if e.bounds is not None
-                ]
-                self.last_observed_bounds = bounds
-                return ObservationSnapshot(
-                    source="ax", snapshot=state.snapshot, bounds=bounds,
-                    observation_ms=(time.perf_counter() - t0) * 1000.0,
-                )
+        if ocu is not None:
+            target_app = probe.active_app or ""
+            # If the HUD pill or terminal is focused, scan open desktop apps for a better match.
+            if not target_app or any(tok in target_app.lower() for tok in ("opendive", "overlay")):
+                with contextlib.suppress(Exception):
+                    open_apps = await ocu.list_apps()
+                    utt_l = probe.utterance.lower()
+                    for item in open_apps:
+                        name = str(item.get("name") or item.get("app_name") or "").strip()
+                        title = str(item.get("title") or "").strip()
+                        if name and (name.lower() in utt_l or (title and any(w in title.lower() for w in utt_l.split() if len(w) > 3))):
+                            target_app = name
+                            break
+                    if (not target_app or "opendive" in target_app.lower()) and open_apps:
+                        for item in open_apps:
+                            name = str(item.get("name") or item.get("app_name") or "").strip()
+                            if name and "opendive" not in name.lower():
+                                target_app = name
+                                break
+            if target_app:
+                with contextlib.suppress(Exception):
+                    state = await ocu.get_app_state(target_app)
+                    bounds = list(state.bounds) + [
+                        e.bounds for e in state.snapshot.elements.values() if e.bounds is not None
+                    ]
+                    self.last_observed_bounds = bounds
+                    return ObservationSnapshot(
+                        source="ax", snapshot=state.snapshot, bounds=bounds,
+                        observation_ms=(time.perf_counter() - t0) * 1000.0,
+                    )
         fallback_text = (
             f"App: {probe.active_app or 'unknown'}\n"
             f"Window: {probe.active_window_title or 'unknown'}\n"

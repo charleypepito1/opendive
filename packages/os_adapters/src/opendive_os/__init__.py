@@ -13,6 +13,7 @@ from opendive_os.base import (
     VolumeCommand,
     WindowCommand,
 )
+from opendive_os.tab_switcher import focus_browser_tab
 
 
 def get_os_adapter(platform_override: str | None = None) -> OSAdapter:
@@ -39,5 +40,6 @@ __all__ = [
     "OSAdapter",
     "VolumeCommand",
     "WindowCommand",
+    "focus_browser_tab",
     "get_os_adapter",
 ]

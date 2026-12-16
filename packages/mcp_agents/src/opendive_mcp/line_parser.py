@@ -215,12 +215,13 @@ def build_byom_planner_endpoints(
     if source.get("GEMINI_API_KEY", "").strip():
         _add(PlannerProviderEndpoint(name="gemini", kind="paid_no_training", model="gemini-2.5-flash-lite", url=DEFAULT_GEMINI_URL, api_key_env="GEMINI_API_KEY"))
 
-    # 4. Existing OpenDive defaults (local llama-server, Groq 8K TPM, OpenRouter, Gemini paid, DeepSeek).
-    _add(PlannerProviderEndpoint(name="local_llama", kind="local", model=config.router.local_model, url=DEFAULT_LOCAL_CHAT_URL, timeout_s=15.0))
+    # 4. Existing OpenDive defaults (Groq 8K TPM, OpenRouter, Gemini paid, DeepSeek, then local llama-server fallback).
+    # Put real instruction-following planner LLMs ahead of Kev-4B (which is a compact System-1 classifier).
     _add(PlannerProviderEndpoint(name="groq_free", kind="groq", model="llama-3.3-70b-versatile", url=DEFAULT_GROQ_URL, api_key_env="GROQ_API_KEY", tpm_limit=8000))
     _add(PlannerProviderEndpoint(name="openrouter_free", kind="openrouter_free", model="meta-llama/llama-3.3-70b-instruct:free", url=DEFAULT_OPENROUTER_URL, api_key_env="OPENROUTER_API_KEY"))
     _add(PlannerProviderEndpoint(name="gemini_paid", kind="paid_no_training", model="gemini-2.5-flash-lite", url=DEFAULT_GEMINI_URL, api_key_env="GEMINI_PAID_API_KEY"))
     _add(PlannerProviderEndpoint(name="deepseek", kind="paid_no_training", model="deepseek-chat", url=DEFAULT_DEEPSEEK_URL, api_key_env="DEEPSEEK_API_KEY"))
+    _add(PlannerProviderEndpoint(name="local_llama", kind="local", model=config.router.local_model, url=DEFAULT_LOCAL_CHAT_URL, timeout_s=15.0))
     return endpoints
 
 

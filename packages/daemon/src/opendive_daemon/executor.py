@@ -66,6 +66,18 @@ def _execute_step(step: PlannedStep, adapter: OSAdapter) -> AdapterResult:
         return adapter.open_app(target)
 
     if step.kind == ActionKind.FOCUS_WINDOW:
+        if str(step.params.get("command") or "") == "focus_tab":
+            from opendive_os.tab_switcher import focus_browser_tab
+            from opendive_router.tier0_fastpath import BUILTIN_WEB_SHORTCUTS
+
+            tab_query = str(step.params.get("tab_query") or step.target).strip()
+            tab_res = focus_browser_tab(tab_query)
+            if tab_res.ok:
+                return tab_res
+            shortcut = BUILTIN_WEB_SHORTCUTS.get(tab_query.lower())
+            if shortcut is not None:
+                return adapter.open_url(shortcut[1])
+            return tab_res
         app_name = str(step.params.get("app_name") or step.target)
         return adapter.focus_app(app_name)
 

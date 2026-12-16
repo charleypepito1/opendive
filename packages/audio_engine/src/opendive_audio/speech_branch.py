@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -156,8 +157,17 @@ class SileroVadOnnx:
         return prob
 
 
+class StreamingTranscriber(Protocol):
+    """Duck-typed STT backend satisfied by ``MoonshineTranscriberWrapper`` and ``WhisperCppTranscriber``."""
+
+    def set_keyterms(self, terms: Sequence[str]) -> None: ...
+    def add_audio(self, chunk: np.ndarray, sample_rate: int | None = None) -> None: ...
+    def finalize_stream(self) -> tuple[str, float]: ...
+    def stop(self) -> None: ...
+
+
 class SpeechBranch:
-    """Activation-gated speech pipeline (Rechunker -> Silero VAD -> Smart Turn -> Moonshine)."""
+    """Activation-gated speech pipeline (Pre-roll -> Rechunker -> Silero VAD -> Smart Turn -> STT)."""
 
     def __init__(
         self,
@@ -165,12 +175,13 @@ class SpeechBranch:
         *,
         vad: SileroVadOnnx | None = None,
         smart_turn: SmartTurnV3 | None = None,
-        transcriber: MoonshineTranscriberWrapper | None = None,
+        transcriber: StreamingTranscriber | None = None,
         wakeword: OptionalWakeWordDetector | None = None,
-        vad_threshold: float = 0.5,
+        vad_threshold: float = 0.35,
         turn_threshold: float = 0.5,
-        silence_chunks_for_turn_check: int = 8,
-        max_silence_chunks_fallback: int = 32,
+        silence_chunks_for_turn_check: int = 16,
+        max_silence_chunks_fallback: int = 36,
+        preroll_chunks: int = 10,
         on_utterance: Callable[[UtteranceResult], None] | None = None,
         on_wakeword: Callable[[], None] | None = None,
     ) -> None:
@@ -195,6 +206,7 @@ class SpeechBranch:
         self.on_wakeword = on_wakeword
         self._speech_active = False
         self._speech_chunks: list[np.ndarray] = []
+        self._preroll: deque[np.ndarray] = deque(maxlen=max(0, int(preroll_chunks)))
         self._silence_chunks = 0
 
     def set_keyterms(self, terms: Sequence[str]) -> None:
@@ -205,6 +217,7 @@ class SpeechBranch:
         self.rechunker.reset()
         self._speech_active = False
         self._speech_chunks.clear()
+        self._preroll.clear()
         self._silence_chunks = 0
         if self.vad is not None:
             self.vad.reset()
@@ -257,6 +270,13 @@ class SpeechBranch:
             chunk_f32 = chunk_to_float32(chunk_512)
             vad_prob = self.vad.process_chunk(chunk_f32) if self.vad is not None else 1.0
             if vad_prob >= self.vad_threshold:
+                if not self._speech_active and self._preroll:
+                    # Flush 320 ms pre-roll so the first syllable/word is never clipped.
+                    for pre in self._preroll:
+                        self._speech_chunks.append(pre)
+                        if self.transcriber is not None:
+                            self.transcriber.add_audio(pre, self.audio_cfg.sample_rate)
+                    self._preroll.clear()
                 self._speech_active = True
                 self._silence_chunks = 0
                 self._speech_chunks.append(chunk_f32)
@@ -264,6 +284,7 @@ class SpeechBranch:
                     self.transcriber.add_audio(chunk_f32, self.audio_cfg.sample_rate)
                 continue
             if not self._speech_active:
+                self._preroll.append(chunk_f32)
                 continue
 
             self._silence_chunks += 1

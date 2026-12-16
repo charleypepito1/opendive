@@ -42,6 +42,12 @@ SET_VOLUME_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+BROWSER_TAB_FOCUS_RE = re.compile(
+    r"^(?:open|switch(?:\s+to)?|go\s+to|focus|show|bring\s+up|click(?:\s+on)?)\s+"
+    r"(?:the\s+|my\s+)?(.+?)\s+tab(?:\s+(?:on\s+(?:my\s+)?screen|in\s+\w+|that(?:'s| is)\s+open))?$",
+    flags=re.IGNORECASE,
+)
+
 FOLLOWUP_REPEAT_PHRASES: frozenset[str] = frozenset(
     {"again", "do that again", "repeat", "one more time"}
 )
@@ -207,11 +213,37 @@ def match_parametric(
     trigger_source: TriggerSource = TriggerSource.VOICE,
 ) -> ActionPlan | None:
     """Match Tier-1.5 parametric offline commands in < 5 ms, else return ``None``."""
-    if should_escalate(utterance):
-        return None
-
     cleaned = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).strip()
     if not cleaned:
+        return None
+
+    # 0. Open/switch to an already-open browser tab on screen (e.g. "open the youtube tab on my screen").
+    tab_match = BROWSER_TAB_FOCUS_RE.match(cleaned)
+    if tab_match is not None and not any(m in cleaned.lower() for m in (" and ", " then ")):
+        tab_query = tab_match.group(1).strip()
+        if tab_query:
+            summary = f"Switch to {tab_query} tab"
+            step = PlannedStep(
+                step_id="step-1",
+                kind=ActionKind.FOCUS_WINDOW,
+                target=tab_query,
+                params={"command": "focus_tab", "tab_query": tab_query},
+                summary=summary,
+                risk=RiskTier.GREEN,
+            )
+            return ActionPlan(
+                action_id=_new_action_id(),
+                utterance=utterance,
+                tier=ExecutionTier.TIER1_5,
+                risk=RiskTier.GREEN,
+                summary=summary,
+                steps=[step],
+                trigger_source=trigger_source,
+                confidence=1.0,
+                margin=1.0,
+            )
+
+    if should_escalate(utterance):
         return None
 
     # 1. Volume level pattern (`set volume to <0..100>%`).
