@@ -1,0 +1,1271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenDive Overlay Mock Player — 8-State WS Protocol v1.0 Harness</title>
+  <style>
+    :root {
+      --bg: #0c0f14;
+      --surface: #141923;
+      --surface-2: #1c2331;
+      --border: rgba(255, 255, 255, 0.11);
+      --text: #eef2f8;
+      --muted: #8b97ab;
+      --green: #34d399;
+      --blue: #60a5fa;
+      --yellow: #fbbf24;
+      --red: #f87171;
+      --purple: #a78bfa;
+      --pill-bg: rgba(18, 22, 31, 0.88);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: grid;
+      grid-template-rows: 1fr auto;
+      overflow: hidden;
+    }
+
+    .stage-wrap {
+      position: relative;
+      display: grid;
+      grid-template-columns: 1fr 390px;
+      min-height: 0;
+    }
+
+    /* Simulated Desktop Viewport + Click-Through Overlay Canvas */
+    .desktop-viewport {
+      position: relative;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.12), transparent 45%),
+        radial-gradient(circle at 80% 75%, rgba(167, 139, 250, 0.12), transparent 50%),
+        linear-gradient(160deg, #101622 0%, #0a0d13 100%);
+      border-right: 1px solid var(--border);
+    }
+
+    .mock-window {
+      position: absolute;
+      left: 72px;
+      top: 118px;
+      width: 680px;
+      height: 410px;
+      background: rgba(20, 25, 36, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 12px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      overflow: hidden;
+    }
+
+    .mock-titlebar {
+      height: 36px;
+      background: rgba(255, 255, 255, 0.04);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .dot { width: 10px; height: 10px; border-radius: 50%; }
+    .dot.r { background: #ef4444; }
+    .dot.y { background: #f59e0b; }
+    .dot.g { background: #22c55e; }
+
+    .mock-body {
+      padding: 20px;
+      display: grid;
+      gap: 14px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .mock-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .mock-btn {
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+    }
+
+    .mock-btn.danger {
+      border-color: rgba(248, 113, 113, 0.45);
+      background: rgba(248, 113, 113, 0.14);
+      color: #fecaca;
+    }
+
+    /* Window 1: overlay-canvas (always click-through) */
+    #overlay-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    @keyframes pulseRing {
+      0%, 100% { stroke-opacity: 0.95; stroke-width: 3; }
+      50% { stroke-opacity: 0.35; stroke-width: 6; }
+    }
+
+    .hl-pulse { animation: pulseRing 1.1s ease-in-out infinite; }
+
+    /* Window 2: hud-pill (compact interactive top-center panel) */
+    #hud-pill {
+      position: absolute;
+      top: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 20;
+      min-width: 320px;
+      max-width: 520px;
+      background: var(--pill-bg);
+      backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 16px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.58);
+      padding: 12px 16px;
+      transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+
+    #hud-pill.state-ARMED { border-color: rgba(96, 165, 250, 0.7); }
+    #hud-pill.state-ROUTING { border-color: rgba(167, 139, 250, 0.7); }
+    #hud-pill.state-EXECUTING { border-color: rgba(52, 211, 153, 0.7); }
+    #hud-pill.state-AWAITING_CONFIRM { border-color: rgba(251, 191, 36, 0.8); }
+    #hud-pill.blindfold-on { border-color: rgba(248, 113, 113, 0.85); }
+
+    .pill-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .pill-status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+    }
+
+    .state-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+
+    .state-dot.IDLE { background: #64748b; }
+    .state-dot.ARMED { background: var(--blue); box-shadow: 0 0 10px var(--blue); }
+    .state-dot.ROUTING { background: var(--purple); box-shadow: 0 0 10px var(--purple); }
+    .state-dot.EXECUTING { background: var(--green); box-shadow: 0 0 10px var(--green); }
+    .state-dot.AWAITING_CONFIRM { background: var(--yellow); box-shadow: 0 0 10px var(--yellow); }
+    .state-dot.DICTATING { background: #38bdf8; box-shadow: 0 0 10px #38bdf8; }
+
+    .badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--muted);
+    }
+
+    .badge.green { background: rgba(52, 211, 153, 0.18); color: var(--green); }
+    .badge.yellow { background: rgba(251, 191, 36, 0.18); color: var(--yellow); }
+    .badge.red { background: rgba(248, 113, 113, 0.2); color: var(--red); }
+
+    .pill-body {
+      margin-top: 10px;
+      display: grid;
+      gap: 10px;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .waveform {
+      display: flex;
+      align-items: flex-end;
+      gap: 4px;
+      height: 28px;
+      padding: 4px 2px;
+    }
+
+    .wave-bar {
+      flex: 1;
+      border-radius: 3px;
+      background: linear-gradient(180deg, #93c5fd, #3b82f6);
+      min-height: 4px;
+      transition: height 90ms ease;
+    }
+
+    .transcript {
+      font-size: 14px;
+      color: var(--text);
+    }
+
+    .transcript.partial { color: #cbd5e1; font-style: italic; }
+
+    .card-box {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      display: grid;
+      gap: 6px;
+    }
+
+    .card-box.yellow { border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.08); }
+    .card-box.red { border-color: rgba(248, 113, 113, 0.55); background: rgba(248, 113, 113, 0.1); }
+    .card-box.green { border-color: rgba(52, 211, 153, 0.45); background: rgba(52, 211, 153, 0.08); }
+
+    .progress-track {
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 68%;
+      background: var(--yellow);
+      border-radius: 999px;
+    }
+
+    .card-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .pill-btn {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 11px;
+      border-radius: 7px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .pill-btn.primary { background: #dc2626; border-color: #ef4444; }
+
+    /* Inspector Panel */
+    .inspector {
+      background: var(--surface);
+      display: grid;
+      grid-template-rows: auto auto 1fr;
+      min-height: 0;
+    }
+
+    .inspector-head {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .timeline {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      max-height: 120px;
+      overflow-y: auto;
+    }
+
+    .step-chip {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    .step-chip.active {
+      border-color: var(--blue);
+      color: var(--text);
+      background: rgba(96, 165, 250, 0.16);
+    }
+
+    pre#json-view {
+      margin: 0;
+      padding: 12px 14px;
+      overflow: auto;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+      color: #cbd5e1;
+      background: #0d1118;
+    }
+
+    /* Bottom Control Bar */
+    .control-bar {
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .scenario-list, .playback-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    button.ctrl {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    button.ctrl:hover { border-color: rgba(255, 255, 255, 0.3); }
+    button.ctrl.active {
+      border-color: var(--blue);
+      background: rgba(96, 165, 250, 0.2);
+      color: #dbeafe;
+    }
+  </style>
+</head>
+<body>
+  <div class="stage-wrap">
+    <div class="desktop-viewport" id="viewport">
+      <!-- Mock Desktop App Window underneath the overlay -->
+      <div class="mock-window">
+        <div class="mock-titlebar">
+          <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+          <span id="mock-window-title">Brave Browser — Pull Requests · opendive/opendive</span>
+        </div>
+        <div class="mock-body">
+          <div class="mock-row">
+            <div><strong>#42</strong> Fix CoreAudio zero-buffer watchdog on macOS 26</div>
+            <span class="mock-btn">Open PR</span>
+          </div>
+          <div class="mock-row">
+            <div><strong>Draft Reply</strong> "LGTM — verified 0 orphans on teardown."</div>
+            <span class="mock-btn">Send Comment</span>
+          </div>
+          <div class="mock-row">
+            <div><strong>Danger Zone</strong> Delete stale staging branch <code>old-spike-s1</code></div>
+            <span class="mock-btn danger">Delete Branch</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Simulated Tauri Window 1: overlay-canvas (click-through SVG layer) -->
+      <svg id="overlay-canvas" viewBox="0 0 960 600" preserveAspectRatio="none"></svg>
+
+      <!-- Simulated Tauri Window 2: hud-pill (compact interactive panel) -->
+      <div id="hud-pill" class="state-IDLE">
+        <div class="pill-header">
+          <div class="pill-status">
+            <span id="pill-dot" class="state-dot IDLE"></span>
+            <span id="pill-state">IDLE</span>
+          </div>
+          <span id="pill-meta" class="badge">v1.0 · ready</span>
+        </div>
+        <div id="pill-body" class="pill-body">
+          <div style="color: var(--muted); font-size: 12px;">
+            Press <code>Ctrl+Space</code>, double-clap, or click a scenario below.
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="inspector">
+      <div class="inspector-head">
+        <span>WS Envelope Inspector</span>
+        <span id="inspector-counter" class="badge">0 / 0</span>
+      </div>
+      <div id="timeline" class="timeline"></div>
+      <pre id="json-view">{}</pre>
+    </aside>
+  </div>
+
+  <footer class="control-bar">
+    <div id="scenario-buttons" class="scenario-list"></div>
+    <div class="playback-controls">
+      <button id="btn-play" class="ctrl" type="button">Play</button>
+      <button id="btn-step" class="ctrl" type="button">Step</button>
+      <button id="btn-reset" class="ctrl" type="button">Reset</button>
+    </div>
+  </footer>
+
+  <!-- Frozen 8-State Scenario Fixtures (100% validated against schemas/ws_events.schema.json) -->
+  <script id="mock-scenarios" type="application/json">
+{
+  "1_idle": [
+    {
+      "protocol_version": "1.0",
+      "seq": 1,
+      "timestamp_ms": 1734310000000,
+      "event": {
+        "type": "state_changed",
+        "state": "IDLE",
+        "previous_state": "ARMED",
+        "reason": "silence_timeout",
+        "trigger_source": "hotkey",
+        "blindfold_active": false,
+        "blindfold_reason": null
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 2,
+      "timestamp_ms": 1734310000020,
+      "event": {
+        "type": "overlay_clear",
+        "target_id": null
+      }
+    }
+  ],
+  "2_armed_waveform": [
+    {
+      "protocol_version": "1.0",
+      "seq": 10,
+      "timestamp_ms": 1734310010000,
+      "event": {
+        "type": "state_changed",
+        "state": "ARMED",
+        "previous_state": "IDLE",
+        "reason": "double_clap_detected",
+        "trigger_source": "clap",
+        "blindfold_active": false,
+        "blindfold_reason": null
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 11,
+      "timestamp_ms": 1734310010120,
+      "event": {
+        "type": "audio_level",
+        "rms_db": -22.4,
+        "peak": 0.42,
+        "bands": [0.18, 0.36, 0.64, 0.72, 0.58, 0.41, 0.29, 0.14],
+        "vad_prob": 0.89,
+        "is_speech": true
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 12,
+      "timestamp_ms": 1734310010380,
+      "event": {
+        "type": "transcript_update",
+        "text": "find my unread GitHub...",
+        "is_final": false,
+        "source": "voice",
+        "latency_ms": 49.7
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 13,
+      "timestamp_ms": 1734310010940,
+      "event": {
+        "type": "audio_level",
+        "rms_db": -16.8,
+        "peak": 0.71,
+        "bands": [0.31, 0.55, 0.88, 0.94, 0.79, 0.62, 0.43, 0.25],
+        "vad_prob": 0.96,
+        "is_speech": true
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 14,
+      "timestamp_ms": 1734310011420,
+      "event": {
+        "type": "transcript_update",
+        "text": "find my unread GitHub notifications and open the newest PR",
+        "is_final": true,
+        "source": "voice",
+        "latency_ms": 118.4
+      }
+    }
+  ],
+  "3_tier0_flash": [
+    {
+      "protocol_version": "1.0",
+      "seq": 20,
+      "timestamp_ms": 1734310020000,
+      "event": {
+        "type": "hud_focus_changed",
+        "focused": true
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 21,
+      "timestamp_ms": 1734310020110,
+      "event": {
+        "type": "typed_command",
+        "text": "search youtube for lo-fi coding beats",
+        "source": "hud_pill"
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 22,
+      "timestamp_ms": 1734310020115,
+      "event": {
+        "type": "state_changed",
+        "state": "ROUTING",
+        "previous_state": "ARMED",
+        "reason": "typed_command_submitted",
+        "trigger_source": "typed",
+        "blindfold_active": false,
+        "blindfold_reason": null
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 23,
+      "timestamp_ms": 1734310020119,
+      "event": {
+        "type": "tier0_flash",
+        "command": "search youtube for lo-fi coding beats",
+        "action_summary": "Open YouTube search: lo-fi coding beats",
+        "latency_ms": 3.4,
+        "risk": "green"
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 24,
+      "timestamp_ms": 1734310020165,
+      "event": {
+        "type": "action_result",
+        "action_id": "act-tier0-001",
+        "status": "ok",
+        "message": "Opened YouTube search in default browser",
+        "tier": "tier0",
+        "latency_ms": 48.2
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 25,
+      "timestamp_ms": 1734310020220,
+      "event": {
+        "type": "state_changed",
+        "state": "IDLE",
+        "previous_state": "ROUTING",
+        "reason": "action_completed",
+        "trigger_source": "typed",
+        "blindfold_active": false,
+        "blindfold_reason": null
+      }
+    }
+  ],
+  "4_overlay_highlight": [
+    {
+      "protocol_version": "1.0",
+      "seq": 30,
+      "timestamp_ms": 1734310030000,
+      "event": {
+        "type": "state_changed",
+        "state": "EXECUTING",
+        "previous_state": "ROUTING",
+        "reason": "tier2_plan_started",
+        "trigger_source": "voice",
+        "blindfold_active": false,
+        "blindfold_reason": null
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 31,
+      "timestamp_ms": 1734310030250,
+      "event": {
+        "type": "overlay_highlight",
+        "target_id": "btn-open-pr-42",
+        "bounds": {
+          "x": 630.0,
+          "y": 176.0,
+          "width": 94.0,
+          "height": 34.0,
+          "display_scale": 2.0
+        },
+        "label": "Click Open PR #42",
+        "arrow_from": {
+          "x": 480.0,
+          "y": 96.0
+        },
+        "step_index": 1,
+        "total_steps": 2,
+        "style": "ring",
+        "ttl_ms": 3000
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 32,
+      "timestamp_ms": 1734310031900,
+      "event": {
+        "type": "overlay_highlight",
+        "target_id": "btn-send-comment",
+        "bounds": {
+          "x": 594.0,
+          "y": 244.0,
+          "width": 130.0,
+          "height": 34.0,
+          "display_scale": 2.0
+        },
+        "label": "Focus reply box",
+        "arrow_from": {
+          "x": 480.0,
+          "y": 120.0
+        },
+        "step_index": 2,
+        "total_steps": 2,
+        "style": "pulse",
+        "ttl_ms": 3000
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 33,
+      "timestamp_ms": 1734310033400,
+      "event": {
+        "type": "overlay_clear",
+        "target_id": "btn-send-comment"
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 34,
+      "timestamp_ms": 1734310033450,
+      "event": {
+        "type": "action_result",
+        "action_id": "act-tier2-042",
+        "status": "ok",
+        "message": "Opened PR #42 and focused review comment field",
+        "tier": "tier2",
+        "latency_ms": 3450.0
+      }
+    }
+  ],
+  "5_yellow_veto": [
+    {
+      "protocol_version": "1.0",
+      "seq": 40,
+      "timestamp_ms": 1734310040000,
+      "event": {
+        "type": "state_changed",
+        "state": "AWAITING_CONFIRM",
+        "previous_state": "ROUTING",
+        "reason": "yellow_risk_veto_window",
+        "trigger_source": "voice",
+        "blindfold_active": false,
+        "blindfold_reason": null
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 41,
+      "timestamp_ms": 1734310040040,
+      "event": {
+        "type": "overlay_highlight",
+        "target_id": "btn-send-comment",
+        "bounds": {
+          "x": 594.0,
+          "y": 244.0,
+          "width": 130.0,
+          "height": 34.0,
+          "display_scale": 2.0
+        },
+        "label": "Yellow Action — Auto-runs in 2.0s",
+        "arrow_from": {
+          "x": 480.0,
+          "y": 115.0
+        },
+        "step_index": 1,
+        "total_steps": 1,
+        "style": "box",
+        "ttl_ms": 2000
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 42,
+      "timestamp_ms": 1734310040060,
+      "event": {
+        "type": "confirm_request",
+        "action_id": "act-yellow-007",
+        "risk": "yellow",
+        "title": "Insert draft review text",
+        "summary": "Type 44 characters into GitHub comment box",
+        "details": "Move mouse > 40px, press Esc, or click Veto to cancel.",
+        "countdown_ms": 2000,
+        "target_bounds": {
+          "x": 594.0,
+          "y": 244.0,
+          "width": 130.0,
+          "height": 34.0,
+          "display_scale": 2.0
+        }
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 43,
+      "timestamp_ms": 1734310040820,
+      "event": {
+        "type": "confirm_decision",
+        "action_id": "act-yellow-007",
+        "decision": "veto"
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 44,
+      "timestamp_ms": 1734310040830,
+      "event": {
+        "type": "abort_request",
+        "reason": "mouse_override"
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 45,
+      "timestamp_ms": 1734310040880,
+      "event": {
+        "type": "action_result",
+        "action_id": "act-yellow-007",
+        "status": "cancelled",
+        "message": "Cancelled by physical mouse override in 60 ms",
+        "tier": "tier2",
+        "latency_ms": 60.0
+      }
+    }
+  ],
+  "6_red_modal": [
+    {
+      "protocol_version": "1.0",
+      "seq": 50,
+      "timestamp_ms": 1734310050000,
+      "event": {
+        "type": "state_changed",
+        "state": "AWAITING_CONFIRM",
+        "previous_state": "ROUTING",
+        "reason": "red_risk_hard_pause",
+        "trigger_source": "voice",
+        "blindfold_active": false,
+        "blindfold_reason": null
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 51,
+      "timestamp_ms": 1734310050030,
+      "event": {
+        "type": "overlay_highlight",
+        "target_id": "btn-delete-branch",
+        "bounds": {
+          "x": 598.0,
+          "y": 312.0,
+          "width": 126.0,
+          "height": 34.0,
+          "display_scale": 2.0
+        },
+        "label": "Destructive target: Delete Branch",
+        "arrow_from": {
+          "x": 480.0,
+          "y": 145.0
+        },
+        "step_index": 1,
+        "total_steps": 1,
+        "style": "pulse",
+        "ttl_ms": 0
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 52,
+      "timestamp_ms": 1734310050050,
+      "event": {
+        "type": "confirm_request",
+        "action_id": "act-red-099",
+        "risk": "red",
+        "title": "Confirm permanent branch deletion",
+        "summary": "Click 'Delete Branch' for old-spike-s1 on GitHub",
+        "details": "Red risk gate: requires explicit Approve click, Enter with pill focused, or spoken 'confirm'.",
+        "countdown_ms": null,
+        "target_bounds": {
+          "x": 598.0,
+          "y": 312.0,
+          "width": 126.0,
+          "height": 34.0,
+          "display_scale": 2.0
+        }
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 53,
+      "timestamp_ms": 1734310053410,
+      "event": {
+        "type": "confirm_decision",
+        "action_id": "act-red-099",
+        "decision": "approve"
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 54,
+      "timestamp_ms": 1734310053440,
+      "event": {
+        "type": "state_changed",
+        "state": "EXECUTING",
+        "previous_state": "AWAITING_CONFIRM",
+        "reason": "red_action_approved",
+        "trigger_source": "voice",
+        "blindfold_active": false,
+        "blindfold_reason": null
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 55,
+      "timestamp_ms": 1734310054120,
+      "event": {
+        "type": "action_result",
+        "action_id": "act-red-099",
+        "status": "ok",
+        "message": "Deleted branch old-spike-s1 after explicit approval",
+        "tier": "tier2",
+        "latency_ms": 680.0
+      }
+    }
+  ],
+  "7_qa_card": [
+    {
+      "protocol_version": "1.0",
+      "seq": 60,
+      "timestamp_ms": 1734310060000,
+      "event": {
+        "type": "state_changed",
+        "state": "ROUTING",
+        "previous_state": "ARMED",
+        "reason": "screen_qa_query",
+        "trigger_source": "voice",
+        "blindfold_active": false,
+        "blindfold_reason": null
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 61,
+      "timestamp_ms": 1734310061280,
+      "event": {
+        "type": "qa_answer",
+        "query": "What PR is currently open on my screen?",
+        "answer": "You are viewing Pull Requests in opendive/opendive. PR #42 ('Fix CoreAudio zero-buffer watchdog on macOS 26') is highlighted at the top, alongside a draft reply and a Delete Branch action.",
+        "source": "ax",
+        "speaking_tts": true,
+        "citations": [
+          "AXWindow: Brave Browser — Pull Requests · opendive/opendive",
+          "AXStaticText: #42 Fix CoreAudio zero-buffer watchdog on macOS 26"
+        ]
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 62,
+      "timestamp_ms": 1734310061310,
+      "event": {
+        "type": "action_result",
+        "action_id": "act-qa-014",
+        "status": "ok",
+        "message": "Answered screen Q&A from AX tree without screenshot capture",
+        "tier": "qa",
+        "latency_ms": 1280.0
+      }
+    }
+  ],
+  "8_blindfold": [
+    {
+      "protocol_version": "1.0",
+      "seq": 70,
+      "timestamp_ms": 1734310070000,
+      "event": {
+        "type": "blindfold_status",
+        "active": true,
+        "app_name": "1Password",
+        "window_title": "Personal Vault — 1Password",
+        "matched_rule": "(?i)\\b1password\\b",
+        "message": "Sensitive-app blindfold active: AX/DOM inspection and screen capture are hard-blocked."
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 71,
+      "timestamp_ms": 1734310070015,
+      "event": {
+        "type": "state_changed",
+        "state": "IDLE",
+        "previous_state": "ROUTING",
+        "reason": "blindfold_blocked",
+        "trigger_source": "voice",
+        "blindfold_active": true,
+        "blindfold_reason": "1Password"
+      }
+    },
+    {
+      "protocol_version": "1.0",
+      "seq": 72,
+      "timestamp_ms": 1734310070025,
+      "event": {
+        "type": "action_result",
+        "action_id": "act-blindfold-001",
+        "status": "rejected",
+        "message": "Blocked by sensitive-app blindfold while 1Password is focused",
+        "tier": "tier2",
+        "latency_ms": 1.2
+      }
+    }
+  ]
+}
+  </script>
+
+  <script>
+    (() => {
+      const SCENARIO_LABELS = {
+        "1_idle": "1. IDLE",
+        "2_armed_waveform": "2. ARMED Waveform",
+        "3_tier0_flash": "3. Tier-0 Flash",
+        "4_overlay_highlight": "4. SVG Highlight",
+        "5_yellow_veto": "5. Yellow Veto",
+        "6_red_modal": "6. Red Modal",
+        "7_qa_card": "7. Q&A Card",
+        "8_blindfold": "8. Blindfold"
+      };
+
+      const scenarios = JSON.parse(document.getElementById("mock-scenarios").textContent);
+      const scenarioKeys = Object.keys(scenarios);
+
+      const overlaySvg = document.getElementById("overlay-canvas");
+      const hudPill = document.getElementById("hud-pill");
+      const pillDot = document.getElementById("pill-dot");
+      const pillState = document.getElementById("pill-state");
+      const pillMeta = document.getElementById("pill-meta");
+      const pillBody = document.getElementById("pill-body");
+      const timelineEl = document.getElementById("timeline");
+      const jsonView = document.getElementById("json-view");
+      const counterEl = document.getElementById("inspector-counter");
+      const scenarioBtns = document.getElementById("scenario-buttons");
+      const btnPlay = document.getElementById("btn-play");
+      const btnStep = document.getElementById("btn-step");
+      const btnReset = document.getElementById("btn-reset");
+      const mockTitle = document.getElementById("mock-window-title");
+
+      let currentScenario = scenarioKeys[0];
+      let stepIdx = 0;
+      let timerId = null;
+      let activeHighlights = new Map();
+
+      function esc(str) {
+        return String(str).replace(/[&<>"']/g, (ch) => (
+          { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]
+        ));
+      }
+
+      function renderHighlights() {
+        const defs = `
+          <defs>
+            <marker id="od-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa" />
+            </marker>
+          </defs>
+        `;
+        const shapes = [];
+        for (const hl of activeHighlights.values()) {
+          const { x, y, width, height } = hl.bounds;
+          const color = hl.style === "box" ? "#fbbf24" : (hl.style === "pulse" ? "#f87171" : "#60a5fa");
+          const cls = hl.style === "pulse" ? "hl-pulse" : "";
+          const rx = hl.style === "ring" ? 12 : 6;
+          shapes.push(`
+            <rect x="${x - 4}" y="${y - 4}" width="${width + 8}" height="${height + 8}"
+                  rx="${rx}" fill="rgba(96,165,250,0.08)" stroke="${color}" stroke-width="3" class="${cls}" />
+            <rect x="${x - 4}" y="${y - 30}" width="${Math.max(150, hl.label.length * 7.2)}" height="22"
+                  rx="6" fill="rgba(12,15,20,0.92)" stroke="${color}" stroke-width="1" />
+            <text x="${x + 4}" y="${y - 15}" fill="#eef2f8" font-size="11" font-family="sans-serif" font-weight="600">
+              [${hl.step_index}/${hl.total_steps}] ${esc(hl.label)}
+            </text>
+          `);
+          if (hl.arrow_from) {
+            const cx = x + width / 2;
+            const cy = y - 6;
+            const mx = (hl.arrow_from.x + cx) / 2;
+            const my = Math.min(hl.arrow_from.y, cy) - 24;
+            shapes.push(`
+              <path d="M ${hl.arrow_from.x} ${hl.arrow_from.y} Q ${mx} ${my} ${cx} ${cy}"
+                    fill="none" stroke="${color}" stroke-width="2.5" stroke-dasharray="6 4"
+                    marker-end="url(#od-arrow)" />
+            `);
+          }
+        }
+        overlaySvg.innerHTML = defs + shapes.join("");
+      }
+
+      function setPillState(state, blindfold = false) {
+        hudPill.className = `state-${state}${blindfold ? " blindfold-on" : ""}`;
+        pillDot.className = `state-dot ${state}`;
+        pillState.textContent = blindfold ? `${state} · BLINDFOLD` : state;
+      }
+
+      function applyEnvelope(env) {
+        const ev = env.event;
+        switch (ev.type) {
+          case "state_changed":
+            setPillState(ev.state, ev.blindfold_active);
+            pillMeta.className = `badge ${ev.blindfold_active ? "red" : ""}`;
+            pillMeta.textContent = ev.reason;
+            if (ev.state === "IDLE" && !ev.blindfold_active) {
+              pillBody.innerHTML = `<div style="color:var(--muted);font-size:12px;">Standing by (${esc(ev.previous_state)} → IDLE).</div>`;
+            }
+            break;
+          case "audio_level":
+            setPillState("ARMED", false);
+            pillMeta.className = `badge ${ev.is_speech ? "green" : ""}`;
+            pillMeta.textContent = `${ev.rms_db.toFixed(1)} dB · VAD ${(ev.vad_prob * 100).toFixed(0)}%`;
+            pillBody.innerHTML = `
+              <div class="waveform">
+                ${ev.bands.map((b) => `<div class="wave-bar" style="height:${Math.max(14, Math.round(b * 100))}%"></div>`).join("")}
+              </div>
+              <div class="transcript partial">Listening on local Moonshine small_streaming...</div>
+            `;
+            break;
+          case "transcript_update":
+            pillMeta.className = "badge";
+            pillMeta.textContent = `${ev.source} · ${ev.latency_ms.toFixed(1)} ms`;
+            pillBody.innerHTML = `
+              <div class="transcript ${ev.is_final ? "" : "partial"}">"${esc(ev.text)}"</div>
+            `;
+            break;
+          case "typed_command":
+            pillMeta.className = "badge";
+            pillMeta.textContent = `Cmd+D · ${ev.source}`;
+            pillBody.innerHTML = `<div class="card-box"><strong>Typed:</strong> <code>${esc(ev.text)}</code></div>`;
+            break;
+          case "tier0_flash":
+            pillMeta.className = "badge green";
+            pillMeta.textContent = `Tier 0 · ${ev.latency_ms.toFixed(1)} ms`;
+            pillBody.innerHTML = `
+              <div class="card-box green">
+                <div><strong>${esc(ev.action_summary)}</strong></div>
+                <div style="font-size:11px;color:var(--muted);">Offline fast-path matched "${esc(ev.command)}"</div>
+              </div>
+            `;
+            break;
+          case "overlay_highlight":
+            activeHighlights.set(ev.target_id, ev);
+            renderHighlights();
+            pillMeta.className = "badge";
+            pillMeta.textContent = `Step ${ev.step_index}/${ev.total_steps}`;
+            pillBody.innerHTML = `<div class="card-box"><strong>${esc(ev.label)}</strong><span style="font-size:11px;color:var(--muted);">Target: ${esc(ev.target_id)} (${ev.style})</span></div>`;
+            break;
+          case "overlay_clear":
+            if (ev.target_id) activeHighlights.delete(ev.target_id);
+            else activeHighlights.clear();
+            renderHighlights();
+            break;
+          case "confirm_request":
+            setPillState("AWAITING_CONFIRM", false);
+            pillMeta.className = `badge ${ev.risk}`;
+            pillMeta.textContent = ev.risk === "yellow" ? `YELLOW · ${ev.countdown_ms}ms veto` : "RED · HARD PAUSE";
+            pillBody.innerHTML = `
+              <div class="card-box ${ev.risk}">
+                <div><strong>${esc(ev.title)}</strong></div>
+                <div>${esc(ev.summary)}</div>
+                <div style="font-size:11px;color:var(--muted);">${esc(ev.details)}</div>
+                ${ev.risk === "yellow" ? `<div class="progress-track"><div class="progress-fill"></div></div>` : ""}
+                <div class="card-actions">
+                  ${ev.risk === "red" ? `<button class="pill-btn primary" type="button">Approve</button>` : ""}
+                  <button class="pill-btn" type="button">${ev.risk === "yellow" ? "Veto (Esc / Mouse)" : "Cancel"}</button>
+                </div>
+              </div>
+            `;
+            break;
+          case "qa_answer":
+            pillMeta.className = "badge green";
+            pillMeta.textContent = `Q&A · ${ev.source.toUpperCase()}${ev.speaking_tts ? " · TTS" : ""}`;
+            pillBody.innerHTML = `
+              <div class="card-box">
+                <div style="font-size:12px;color:var(--blue);font-weight:600;">${esc(ev.query)}</div>
+                <div>${esc(ev.answer)}</div>
+                <div style="font-size:11px;color:var(--muted);">${ev.citations.map((c) => `• ${esc(c)}`).join("<br/>")}</div>
+              </div>
+            `;
+            break;
+          case "blindfold_status":
+            setPillState("IDLE", ev.active);
+            mockTitle.textContent = `${ev.app_name} — ${ev.window_title}`;
+            pillMeta.className = "badge red";
+            pillMeta.textContent = `LOCKED · ${ev.app_name}`;
+            pillBody.innerHTML = `
+              <div class="card-box red">
+                <div><strong>Blindfold Active (${esc(ev.app_name)})</strong></div>
+                <div>${esc(ev.message)}</div>
+                <div style="font-size:11px;color:var(--muted);">Rule: <code>${esc(ev.matched_rule)}</code></div>
+              </div>
+            `;
+            break;
+          case "action_result":
+            pillMeta.className = `badge ${ev.status === "ok" ? "green" : (ev.status === "cancelled" ? "yellow" : "red")}`;
+            pillMeta.textContent = `${ev.tier} · ${ev.status} (${ev.latency_ms.toFixed(1)} ms)`;
+            break;
+          case "confirm_decision":
+            pillMeta.className = `badge ${ev.decision === "approve" ? "green" : "yellow"}`;
+            pillMeta.textContent = `client: ${ev.decision}`;
+            break;
+          case "abort_request":
+            pillMeta.className = "badge yellow";
+            pillMeta.textContent = `abort: ${ev.reason}`;
+            break;
+          case "hud_focus_changed":
+            pillMeta.className = "badge";
+            pillMeta.textContent = ev.focused ? "hud-pill focused" : "hud-pill blurred";
+            break;
+        }
+      }
+
+      function renderTimeline() {
+        const events = scenarios[currentScenario];
+        timelineEl.innerHTML = events.map((env, idx) => `
+          <button class="step-chip ${idx === stepIdx ? "active" : ""}" data-idx="${idx}" type="button">
+            #${env.seq} ${env.event.type}
+          </button>
+        `).join("");
+        timelineEl.querySelectorAll(".step-chip").forEach((el) => {
+          el.addEventListener("click", () => {
+            stopPlayback();
+            replayUpTo(Number(el.dataset.idx));
+          });
+        });
+      }
+
+      function replayUpTo(targetIndex) {
+        const events = scenarios[currentScenario];
+        activeHighlights.clear();
+        renderHighlights();
+        mockTitle.textContent = "Brave Browser — Pull Requests · opendive/opendive";
+        setPillState("IDLE", false);
+        stepIdx = Math.max(0, Math.min(targetIndex, events.length - 1));
+        for (let i = 0; i <= stepIdx; i++) {
+          applyEnvelope(events[i]);
+        }
+        counterEl.textContent = `${stepIdx + 1} / ${events.length}`;
+        jsonView.textContent = JSON.stringify(events[stepIdx], null, 2);
+        renderTimeline();
+      }
+
+      function stopPlayback() {
+        if (timerId !== null) {
+          clearInterval(timerId);
+          timerId = null;
+          btnPlay.textContent = "Play";
+        }
+      }
+
+      function selectScenario(key) {
+        stopPlayback();
+        currentScenario = key;
+        scenarioBtns.querySelectorAll("button").forEach((b) => {
+          b.classList.toggle("active", b.dataset.key === key);
+        });
+        replayUpTo(0);
+      }
+
+      scenarioKeys.forEach((key) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ctrl";
+        btn.dataset.key = key;
+        btn.textContent = SCENARIO_LABELS[key] || key;
+        btn.addEventListener("click", () => selectScenario(key));
+        scenarioBtns.appendChild(btn);
+      });
+
+      btnStep.addEventListener("click", () => {
+        stopPlayback();
+        const events = scenarios[currentScenario];
+        replayUpTo((stepIdx + 1) % events.length);
+      });
+
+      btnReset.addEventListener("click", () => {
+        stopPlayback();
+        replayUpTo(0);
+      });
+
+      btnPlay.addEventListener("click", () => {
+        if (timerId !== null) {
+          stopPlayback();
+          return;
+        }
+        btnPlay.textContent = "Pause";
+        const events = scenarios[currentScenario];
+        if (stepIdx >= events.length - 1) replayUpTo(0);
+        timerId = setInterval(() => {
+          if (stepIdx < events.length - 1) {
+            replayUpTo(stepIdx + 1);
+          } else {
+            stopPlayback();
+          }
+        }, 900);
+      });
+
+      selectScenario(scenarioKeys[0]);
+    })();
+  </script>
+</body>
+</html>

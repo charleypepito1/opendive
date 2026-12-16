@@ -1,0 +1,813 @@
+{
+  "$defs": {
+    "AbortRequestEvent": {
+      "additionalProperties": false,
+      "description": "Immediate task cancellation triggered by a kill switch.",
+      "properties": {
+        "reason": {
+          "enum": [
+            "user_click",
+            "hotkey",
+            "double_esc",
+            "mouse_override",
+            "double_clap"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "type": {
+          "const": "abort_request",
+          "default": "abort_request",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reason"
+      ],
+      "title": "AbortRequestEvent",
+      "type": "object"
+    },
+    "ActionResultEvent": {
+      "additionalProperties": false,
+      "description": "Terminal execution result for an action across any tier.",
+      "properties": {
+        "action_id": {
+          "title": "Action Id",
+          "type": "string"
+        },
+        "latency_ms": {
+          "minimum": 0.0,
+          "title": "Latency Ms",
+          "type": "number"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "cancelled",
+            "rejected",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "tier": {
+          "$ref": "#/$defs/ExecutionTier"
+        },
+        "type": {
+          "const": "action_result",
+          "default": "action_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "action_id",
+        "status",
+        "message",
+        "tier",
+        "latency_ms"
+      ],
+      "title": "ActionResultEvent",
+      "type": "object"
+    },
+    "AudioLevelEvent": {
+      "additionalProperties": false,
+      "description": "Real-time audio telemetry for rendering the HUD waveform.",
+      "properties": {
+        "bands": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Bands",
+          "type": "array"
+        },
+        "is_speech": {
+          "title": "Is Speech",
+          "type": "boolean"
+        },
+        "peak": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Peak",
+          "type": "number"
+        },
+        "rms_db": {
+          "title": "Rms Db",
+          "type": "number"
+        },
+        "type": {
+          "const": "audio_level",
+          "default": "audio_level",
+          "title": "Type",
+          "type": "string"
+        },
+        "vad_prob": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Vad Prob",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "rms_db",
+        "peak",
+        "bands",
+        "vad_prob",
+        "is_speech"
+      ],
+      "title": "AudioLevelEvent",
+      "type": "object"
+    },
+    "BlindfoldStatusEvent": {
+      "additionalProperties": false,
+      "description": "Notifies UI when the sensitive-app blindfold activates or clears.",
+      "properties": {
+        "active": {
+          "title": "Active",
+          "type": "boolean"
+        },
+        "app_name": {
+          "title": "App Name",
+          "type": "string"
+        },
+        "matched_rule": {
+          "title": "Matched Rule",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "type": {
+          "const": "blindfold_status",
+          "default": "blindfold_status",
+          "title": "Type",
+          "type": "string"
+        },
+        "window_title": {
+          "title": "Window Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "active",
+        "app_name",
+        "window_title",
+        "matched_rule",
+        "message"
+      ],
+      "title": "BlindfoldStatusEvent",
+      "type": "object"
+    },
+    "ConfirmDecisionEvent": {
+      "additionalProperties": false,
+      "description": "User approval, veto, or cancellation of a pending confirmation.",
+      "properties": {
+        "action_id": {
+          "title": "Action Id",
+          "type": "string"
+        },
+        "decision": {
+          "enum": [
+            "approve",
+            "veto",
+            "cancel"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "type": {
+          "const": "confirm_decision",
+          "default": "confirm_decision",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "action_id",
+        "decision"
+      ],
+      "title": "ConfirmDecisionEvent",
+      "type": "object"
+    },
+    "ConfirmRequestEvent": {
+      "additionalProperties": false,
+      "description": "Requests Yellow veto countdown or Red explicit user confirmation on hud-pill.",
+      "properties": {
+        "action_id": {
+          "title": "Action Id",
+          "type": "string"
+        },
+        "countdown_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Countdown Ms"
+        },
+        "details": {
+          "default": "",
+          "title": "Details",
+          "type": "string"
+        },
+        "risk": {
+          "enum": [
+            "yellow",
+            "red"
+          ],
+          "title": "Risk",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "target_bounds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenRect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "type": {
+          "const": "confirm_request",
+          "default": "confirm_request",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "action_id",
+        "risk",
+        "title",
+        "summary"
+      ],
+      "title": "ConfirmRequestEvent",
+      "type": "object"
+    },
+    "DaemonState": {
+      "description": "Top-level finite state machine states of the OpenDive daemon.",
+      "enum": [
+        "IDLE",
+        "ARMED",
+        "ROUTING",
+        "AWAITING_CONFIRM",
+        "EXECUTING",
+        "DICTATING"
+      ],
+      "title": "DaemonState",
+      "type": "string"
+    },
+    "ExecutionTier": {
+      "description": "Execution tier that fulfilled or attempted an action.",
+      "enum": [
+        "tier0",
+        "tier1",
+        "tier1.5",
+        "tier2",
+        "tier3a",
+        "tier3b",
+        "qa",
+        "dictation"
+      ],
+      "title": "ExecutionTier",
+      "type": "string"
+    },
+    "HudFocusChangedEvent": {
+      "additionalProperties": false,
+      "description": "Reports hud-pill key focus transitions (from native NSPanel delegate on macOS).",
+      "properties": {
+        "focused": {
+          "title": "Focused",
+          "type": "boolean"
+        },
+        "type": {
+          "const": "hud_focus_changed",
+          "default": "hud_focus_changed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "focused"
+      ],
+      "title": "HudFocusChangedEvent",
+      "type": "object"
+    },
+    "OverlayClearEvent": {
+      "additionalProperties": false,
+      "description": "Clears one highlight by target_id, or all highlights when target_id is None.",
+      "properties": {
+        "target_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Id"
+        },
+        "type": {
+          "const": "overlay_clear",
+          "default": "overlay_clear",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "OverlayClearEvent",
+      "type": "object"
+    },
+    "OverlayHighlightEvent": {
+      "additionalProperties": false,
+      "description": "Instructs overlay-canvas to draw a target ring, box, or pulse with optional arrow.",
+      "properties": {
+        "arrow_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenPoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "bounds": {
+          "$ref": "#/$defs/ScreenRect"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "step_index": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Step Index",
+          "type": "integer"
+        },
+        "style": {
+          "default": "ring",
+          "enum": [
+            "ring",
+            "box",
+            "pulse"
+          ],
+          "title": "Style",
+          "type": "string"
+        },
+        "target_id": {
+          "title": "Target Id",
+          "type": "string"
+        },
+        "total_steps": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Total Steps",
+          "type": "integer"
+        },
+        "ttl_ms": {
+          "default": 3000,
+          "minimum": 0,
+          "title": "Ttl Ms",
+          "type": "integer"
+        },
+        "type": {
+          "const": "overlay_highlight",
+          "default": "overlay_highlight",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_id",
+        "bounds",
+        "label"
+      ],
+      "title": "OverlayHighlightEvent",
+      "type": "object"
+    },
+    "QaAnswerEvent": {
+      "additionalProperties": false,
+      "description": "Screen-aware or general Q&A answer card rendered in hud-pill.",
+      "properties": {
+        "answer": {
+          "title": "Answer",
+          "type": "string"
+        },
+        "citations": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Citations",
+          "type": "array"
+        },
+        "query": {
+          "title": "Query",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "ax",
+            "dom",
+            "vision",
+            "general"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "speaking_tts": {
+          "default": false,
+          "title": "Speaking Tts",
+          "type": "boolean"
+        },
+        "type": {
+          "const": "qa_answer",
+          "default": "qa_answer",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "query",
+        "answer",
+        "source"
+      ],
+      "title": "QaAnswerEvent",
+      "type": "object"
+    },
+    "RiskTier": {
+      "description": "Three-tier code-owned execution risk classification.",
+      "enum": [
+        "green",
+        "yellow",
+        "red"
+      ],
+      "title": "RiskTier",
+      "type": "string"
+    },
+    "ScreenPoint": {
+      "additionalProperties": false,
+      "description": "Logical screen coordinate in OS points.",
+      "properties": {
+        "x": {
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "ScreenPoint",
+      "type": "object"
+    },
+    "ScreenRect": {
+      "additionalProperties": false,
+      "description": "Logical bounding rectangle in OS points with display scale factor.",
+      "properties": {
+        "display_scale": {
+          "default": 1.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Display Scale",
+          "type": "number"
+        },
+        "height": {
+          "minimum": 0.0,
+          "title": "Height",
+          "type": "number"
+        },
+        "width": {
+          "minimum": 0.0,
+          "title": "Width",
+          "type": "number"
+        },
+        "x": {
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "title": "ScreenRect",
+      "type": "object"
+    },
+    "StateChangedEvent": {
+      "additionalProperties": false,
+      "description": "Emitted whenever the daemon transitions between FSM states.",
+      "properties": {
+        "blindfold_active": {
+          "default": false,
+          "title": "Blindfold Active",
+          "type": "boolean"
+        },
+        "blindfold_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blindfold Reason"
+        },
+        "previous_state": {
+          "$ref": "#/$defs/DaemonState"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/DaemonState"
+        },
+        "trigger_source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TriggerSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "state_changed",
+          "default": "state_changed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "state",
+        "previous_state",
+        "reason"
+      ],
+      "title": "StateChangedEvent",
+      "type": "object"
+    },
+    "Tier0FlashEvent": {
+      "additionalProperties": false,
+      "description": "Instant offline fast-path feedback badge for Tier 0 commands.",
+      "properties": {
+        "action_summary": {
+          "title": "Action Summary",
+          "type": "string"
+        },
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "latency_ms": {
+          "minimum": 0.0,
+          "title": "Latency Ms",
+          "type": "number"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskTier",
+          "default": "green"
+        },
+        "type": {
+          "const": "tier0_flash",
+          "default": "tier0_flash",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "command",
+        "action_summary",
+        "latency_ms"
+      ],
+      "title": "Tier0FlashEvent",
+      "type": "object"
+    },
+    "TranscriptUpdateEvent": {
+      "additionalProperties": false,
+      "description": "Streaming partial or final transcript update from Moonshine or typed input.",
+      "properties": {
+        "is_final": {
+          "title": "Is Final",
+          "type": "boolean"
+        },
+        "latency_ms": {
+          "minimum": 0.0,
+          "title": "Latency Ms",
+          "type": "number"
+        },
+        "source": {
+          "$ref": "#/$defs/TriggerSource"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "transcript_update",
+          "default": "transcript_update",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text",
+        "is_final",
+        "source",
+        "latency_ms"
+      ],
+      "title": "TranscriptUpdateEvent",
+      "type": "object"
+    },
+    "TriggerSource": {
+      "description": "Origin of a state transition or user utterance.",
+      "enum": [
+        "voice",
+        "typed",
+        "clap",
+        "hotkey",
+        "wakeword",
+        "cli"
+      ],
+      "title": "TriggerSource",
+      "type": "string"
+    },
+    "TypedCommandEvent": {
+      "additionalProperties": false,
+      "description": "Text command submitted from focused hud-pill or CLI.",
+      "properties": {
+        "source": {
+          "default": "hud_pill",
+          "enum": [
+            "hud_pill",
+            "cli"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "typed_command",
+          "default": "typed_command",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ],
+      "title": "TypedCommandEvent",
+      "type": "object"
+    }
+  },
+  "$id": "https://opendive.dev/schemas/ws_events.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Top-level versioned WebSocket frame exchanged over loopback IPC.",
+  "properties": {
+    "event": {
+      "discriminator": {
+        "mapping": {
+          "abort_request": "#/$defs/AbortRequestEvent",
+          "action_result": "#/$defs/ActionResultEvent",
+          "audio_level": "#/$defs/AudioLevelEvent",
+          "blindfold_status": "#/$defs/BlindfoldStatusEvent",
+          "confirm_decision": "#/$defs/ConfirmDecisionEvent",
+          "confirm_request": "#/$defs/ConfirmRequestEvent",
+          "hud_focus_changed": "#/$defs/HudFocusChangedEvent",
+          "overlay_clear": "#/$defs/OverlayClearEvent",
+          "overlay_highlight": "#/$defs/OverlayHighlightEvent",
+          "qa_answer": "#/$defs/QaAnswerEvent",
+          "state_changed": "#/$defs/StateChangedEvent",
+          "tier0_flash": "#/$defs/Tier0FlashEvent",
+          "transcript_update": "#/$defs/TranscriptUpdateEvent",
+          "typed_command": "#/$defs/TypedCommandEvent"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/StateChangedEvent"
+        },
+        {
+          "$ref": "#/$defs/AudioLevelEvent"
+        },
+        {
+          "$ref": "#/$defs/TranscriptUpdateEvent"
+        },
+        {
+          "$ref": "#/$defs/Tier0FlashEvent"
+        },
+        {
+          "$ref": "#/$defs/OverlayHighlightEvent"
+        },
+        {
+          "$ref": "#/$defs/OverlayClearEvent"
+        },
+        {
+          "$ref": "#/$defs/ConfirmRequestEvent"
+        },
+        {
+          "$ref": "#/$defs/QaAnswerEvent"
+        },
+        {
+          "$ref": "#/$defs/BlindfoldStatusEvent"
+        },
+        {
+          "$ref": "#/$defs/ActionResultEvent"
+        },
+        {
+          "$ref": "#/$defs/TypedCommandEvent"
+        },
+        {
+          "$ref": "#/$defs/ConfirmDecisionEvent"
+        },
+        {
+          "$ref": "#/$defs/AbortRequestEvent"
+        },
+        {
+          "$ref": "#/$defs/HudFocusChangedEvent"
+        }
+      ],
+      "title": "Event"
+    },
+    "protocol_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Protocol Version",
+      "type": "string"
+    },
+    "seq": {
+      "minimum": 0,
+      "title": "Seq",
+      "type": "integer"
+    },
+    "timestamp_ms": {
+      "minimum": 0,
+      "title": "Timestamp Ms",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "protocol_version",
+    "seq",
+    "timestamp_ms",
+    "event"
+  ],
+  "title": "OpenDive WebSocket Event Envelope v1.0",
+  "type": "object"
+}

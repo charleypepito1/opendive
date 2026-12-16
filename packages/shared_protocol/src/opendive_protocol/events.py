@@ -1,0 +1,276 @@
+"""Frozen Daemon <-> Tauri v2 Loopback WebSocket Protocol (v1.0).
+
+All models enforce ``extra="forbid"`` so schema drift between the Python daemon
+and the Tauri v2 overlay fails fast at validation time.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class StrictProtocolModel(BaseModel):
+    """Base model forbidding undeclared fields across the wire protocol."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class DaemonState(StrEnum):
+    """Top-level finite state machine states of the OpenDive daemon."""
+
+    IDLE = "IDLE"
+    ARMED = "ARMED"
+    ROUTING = "ROUTING"
+    AWAITING_CONFIRM = "AWAITING_CONFIRM"
+    EXECUTING = "EXECUTING"
+    DICTATING = "DICTATING"
+
+
+class RiskTier(StrEnum):
+    """Three-tier code-owned execution risk classification."""
+
+    GREEN = "green"
+    YELLOW = "yellow"
+    RED = "red"
+
+
+class TriggerSource(StrEnum):
+    """Origin of a state transition or user utterance."""
+
+    VOICE = "voice"
+    TYPED = "typed"
+    CLAP = "clap"
+    HOTKEY = "hotkey"
+    WAKEWORD = "wakeword"
+    CLI = "cli"
+
+
+class ExecutionTier(StrEnum):
+    """Execution tier that fulfilled or attempted an action."""
+
+    TIER0 = "tier0"
+    TIER1 = "tier1"
+    TIER1_5 = "tier1.5"
+    TIER2 = "tier2"
+    TIER3A = "tier3a"
+    TIER3B = "tier3b"
+    QA = "qa"
+    DICTATION = "dictation"
+
+
+class ScreenPoint(StrictProtocolModel):
+    """Logical screen coordinate in OS points."""
+
+    x: float
+    y: float
+
+
+class ScreenRect(StrictProtocolModel):
+    """Logical bounding rectangle in OS points with display scale factor."""
+
+    x: float
+    y: float
+    width: float = Field(ge=0.0)
+    height: float = Field(ge=0.0)
+    display_scale: float = Field(default=1.0, gt=0.0)
+
+
+# ---------------------------------------------------------------------------
+# Server -> Client Events (Daemon -> Tauri v2 Overlay)
+# ---------------------------------------------------------------------------
+
+
+class StateChangedEvent(StrictProtocolModel):
+    """Emitted whenever the daemon transitions between FSM states."""
+
+    type: Literal["state_changed"] = "state_changed"
+    state: DaemonState
+    previous_state: DaemonState
+    reason: str
+    trigger_source: TriggerSource | None = None
+    blindfold_active: bool = False
+    blindfold_reason: str | None = None
+
+
+class AudioLevelEvent(StrictProtocolModel):
+    """Real-time audio telemetry for rendering the HUD waveform."""
+
+    type: Literal["audio_level"] = "audio_level"
+    rms_db: float
+    peak: float = Field(ge=0.0, le=1.0)
+    bands: list[float]
+    vad_prob: float = Field(ge=0.0, le=1.0)
+    is_speech: bool
+
+
+class TranscriptUpdateEvent(StrictProtocolModel):
+    """Streaming partial or final transcript update from Moonshine or typed input."""
+
+    type: Literal["transcript_update"] = "transcript_update"
+    text: str
+    is_final: bool
+    source: TriggerSource
+    latency_ms: float = Field(ge=0.0)
+
+
+class Tier0FlashEvent(StrictProtocolModel):
+    """Instant offline fast-path feedback badge for Tier 0 commands."""
+
+    type: Literal["tier0_flash"] = "tier0_flash"
+    command: str
+    action_summary: str
+    latency_ms: float = Field(ge=0.0)
+    risk: RiskTier = RiskTier.GREEN
+
+
+class OverlayHighlightEvent(StrictProtocolModel):
+    """Instructs overlay-canvas to draw a target ring, box, or pulse with optional arrow."""
+
+    type: Literal["overlay_highlight"] = "overlay_highlight"
+    target_id: str
+    bounds: ScreenRect
+    label: str
+    arrow_from: ScreenPoint | None = None
+    step_index: int = Field(default=1, ge=1)
+    total_steps: int = Field(default=1, ge=1)
+    style: Literal["ring", "box", "pulse"] = "ring"
+    ttl_ms: int = Field(default=3000, ge=0)
+
+
+class OverlayClearEvent(StrictProtocolModel):
+    """Clears one highlight by target_id, or all highlights when target_id is None."""
+
+    type: Literal["overlay_clear"] = "overlay_clear"
+    target_id: str | None = None
+
+
+class ConfirmRequestEvent(StrictProtocolModel):
+    """Requests Yellow veto countdown or Red explicit user confirmation on hud-pill."""
+
+    type: Literal["confirm_request"] = "confirm_request"
+    action_id: str
+    risk: Literal["yellow", "red"]
+    title: str
+    summary: str
+    details: str = ""
+    countdown_ms: int | None = Field(default=None, ge=0)
+    target_bounds: ScreenRect | None = None
+
+
+class QaAnswerEvent(StrictProtocolModel):
+    """Screen-aware or general Q&A answer card rendered in hud-pill."""
+
+    type: Literal["qa_answer"] = "qa_answer"
+    query: str
+    answer: str
+    source: Literal["ax", "dom", "vision", "general"]
+    speaking_tts: bool = False
+    citations: list[str] = Field(default_factory=list)
+
+
+class BlindfoldStatusEvent(StrictProtocolModel):
+    """Notifies UI when the sensitive-app blindfold activates or clears."""
+
+    type: Literal["blindfold_status"] = "blindfold_status"
+    active: bool
+    app_name: str
+    window_title: str
+    matched_rule: str
+    message: str
+
+
+class ActionResultEvent(StrictProtocolModel):
+    """Terminal execution result for an action across any tier."""
+
+    type: Literal["action_result"] = "action_result"
+    action_id: str
+    status: Literal["ok", "cancelled", "rejected", "error"]
+    message: str
+    tier: ExecutionTier
+    latency_ms: float = Field(ge=0.0)
+
+
+ServerEvent = Annotated[
+    StateChangedEvent
+    | AudioLevelEvent
+    | TranscriptUpdateEvent
+    | Tier0FlashEvent
+    | OverlayHighlightEvent
+    | OverlayClearEvent
+    | ConfirmRequestEvent
+    | QaAnswerEvent
+    | BlindfoldStatusEvent
+    | ActionResultEvent,
+    Field(discriminator="type"),
+]
+
+
+# ---------------------------------------------------------------------------
+# Client -> Server Events (Tauri v2 Overlay / CLI -> Daemon)
+# ---------------------------------------------------------------------------
+
+
+class TypedCommandEvent(StrictProtocolModel):
+    """Text command submitted from focused hud-pill or CLI."""
+
+    type: Literal["typed_command"] = "typed_command"
+    text: str
+    source: Literal["hud_pill", "cli"] = "hud_pill"
+
+
+class ConfirmDecisionEvent(StrictProtocolModel):
+    """User approval, veto, or cancellation of a pending confirmation."""
+
+    type: Literal["confirm_decision"] = "confirm_decision"
+    action_id: str
+    decision: Literal["approve", "veto", "cancel"]
+
+
+class AbortRequestEvent(StrictProtocolModel):
+    """Immediate task cancellation triggered by a kill switch."""
+
+    type: Literal["abort_request"] = "abort_request"
+    reason: Literal["user_click", "hotkey", "double_esc", "mouse_override", "double_clap"]
+
+
+class HudFocusChangedEvent(StrictProtocolModel):
+    """Reports hud-pill key focus transitions (from native NSPanel delegate on macOS)."""
+
+    type: Literal["hud_focus_changed"] = "hud_focus_changed"
+    focused: bool
+
+
+ClientEvent = Annotated[
+    TypedCommandEvent | ConfirmDecisionEvent | AbortRequestEvent | HudFocusChangedEvent,
+    Field(discriminator="type"),
+]
+
+WsEvent = Annotated[
+    StateChangedEvent
+    | AudioLevelEvent
+    | TranscriptUpdateEvent
+    | Tier0FlashEvent
+    | OverlayHighlightEvent
+    | OverlayClearEvent
+    | ConfirmRequestEvent
+    | QaAnswerEvent
+    | BlindfoldStatusEvent
+    | ActionResultEvent
+    | TypedCommandEvent
+    | ConfirmDecisionEvent
+    | AbortRequestEvent
+    | HudFocusChangedEvent,
+    Field(discriminator="type"),
+]
+
+
+class WsEnvelope(StrictProtocolModel):
+    """Top-level versioned WebSocket frame exchanged over loopback IPC."""
+
+    protocol_version: Literal["1.0"] = "1.0"
+    seq: int = Field(ge=0)
+    timestamp_ms: int = Field(ge=0)
+    event: WsEvent

@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "opendive-daemon"
+version = "0.1.0"
+description = "OpenDive daemon, loopback WS server, CLI, doctor, and calibration wizards."
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "opendive-protocol",
+    "opendive-os",
+    "opendive-audio",
+    "opendive-router",
+    "opendive-mcp",
+]
+
+[project.scripts]
+opendive = "opendive_daemon.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/opendive_daemon"]

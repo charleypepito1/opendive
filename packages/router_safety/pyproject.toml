@@ -1,0 +1,14 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "opendive-router"
+version = "0.1.0"
+description = "Tier-0 fast-path, /v1/systemone router, safety gate, and state machine for OpenDive."
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+dependencies = ["opendive-protocol", "httpx>=0.28,<1", "rapidfuzz>=3.10,<4"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/opendive_router"]

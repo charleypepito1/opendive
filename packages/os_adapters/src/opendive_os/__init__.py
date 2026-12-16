@@ -1,0 +1,1 @@
+"""OpenDive package stub."""

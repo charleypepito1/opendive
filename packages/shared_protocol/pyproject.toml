@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "opendive-protocol"
+version = "0.1.0"
+description = "Frozen Pydantic v2 protocol schemas, WS events, System-1 contracts, and config models for OpenDive."
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "pydantic>=2.10,<3",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/opendive_protocol"]

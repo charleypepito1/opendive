@@ -1,0 +1,73 @@
+# OpenDive User-Extensible Tier 0 / Tier 1.5 Offline Macros
+# Copy to ~/.config/opendive/macros.toml (or set macros_path in config.toml).
+# All macros execute deterministically offline (< 5 ms match, zero LLM spend).
+
+version = 1
+
+[[macros]]
+name = "open_github"
+triggers = ["open github", "launch github", "go to github"]
+kind = "open_url"
+target = "https://github.com"
+description = "Open GitHub homepage in default browser"
+risk = "green"
+
+[[macros]]
+name = "search_youtube"
+triggers = ["search youtube for", "youtube search"]
+kind = "open_url_template"
+target = "https://www.youtube.com/results?search_query={query}"
+description = "Search YouTube for a spoken or typed query"
+risk = "green"
+args_hint = "video or topic query"
+
+[[macros]]
+name = "search_github"
+triggers = ["search github for", "github search"]
+kind = "open_url_template"
+target = "https://github.com/search?q={query}"
+description = "Search GitHub repositories and code"
+risk = "green"
+args_hint = "repository or code query"
+
+[[macros]]
+name = "search_google"
+triggers = ["search google for", "google"]
+kind = "open_url_template"
+target = "https://www.google.com/search?q={query}"
+description = "Search Google for a spoken or typed query"
+risk = "green"
+args_hint = "search terms"
+
+[[macros]]
+name = "search_python_docs"
+triggers = ["search python docs for", "python docs"]
+kind = "open_url_template"
+target = "https://docs.python.org/3/search.html?q={query}"
+description = "Search official Python 3 documentation"
+risk = "green"
+args_hint = "module or symbol name"
+
+[[macros]]
+name = "open_terminal"
+triggers = ["open terminal", "switch to terminal", "focus terminal"]
+kind = "open_app"
+target = "Terminal"
+description = "Launch or focus the system terminal"
+risk = "green"
+
+[[macros]]
+name = "media_toggle_pause"
+triggers = ["pause", "play", "resume", "toggle music"]
+kind = "media_control"
+target = "play_pause"
+description = "Toggle active media playback"
+risk = "green"
+
+[[macros]]
+name = "volume_mute_toggle"
+triggers = ["mute", "unmute", "toggle mute"]
+kind = "volume_control"
+target = "toggle_mute"
+description = "Mute or unmute system audio output"
+risk = "green"

@@ -1,0 +1,85 @@
+[project]
+name = "opendive"
+version = "0.1.0"
+description = "Event-driven, near-zero-cost open-source desktop voice, gesture, and text computer-use agent."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.12"
+dependencies = [
+    "opendive-protocol",
+    "opendive-os",
+    "opendive-audio",
+    "opendive-router",
+    "opendive-mcp",
+    "opendive-daemon",
+    "pydantic>=2.10,<3",
+    "httpx>=0.28,<1",
+    "psutil>=6.0,<8",
+    "rapidfuzz>=3.10,<4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<10",
+    "pytest-asyncio>=0.25,<2",
+    "ruff>=0.9,<1",
+    "pyright>=1.1.390",
+    "jsonschema>=4.23,<5",
+]
+
+[tool.uv.workspace]
+members = [
+    "packages/shared_protocol",
+    "packages/os_adapters",
+    "packages/audio_engine",
+    "packages/router_safety",
+    "packages/mcp_agents",
+    "packages/daemon",
+]
+
+[tool.uv.sources]
+opendive-protocol = { workspace = true }
+opendive-os = { workspace = true }
+opendive-audio = { workspace = true }
+opendive-router = { workspace = true }
+opendive-mcp = { workspace = true }
+opendive-daemon = { workspace = true }
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = [
+    "packages/shared_protocol/src",
+    "packages/os_adapters/src",
+    "packages/audio_engine/src",
+    "packages/router_safety/src",
+    "packages/mcp_agents/src",
+    "packages/daemon/src",
+    "scripts",
+    "tests",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+include = ["packages", "scripts", "tests"]
+exclude = ["**/__pycache__", ".venv", "apps/overlay-tauri/node_modules"]
+extraPaths = [
+    "packages/shared_protocol/src",
+    "packages/os_adapters/src",
+    "packages/audio_engine/src",
+    "packages/router_safety/src",
+    "packages/mcp_agents/src",
+    "packages/daemon/src",
+    "scripts",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q"

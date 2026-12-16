@@ -1,0 +1,14 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "opendive-os"
+version = "0.1.0"
+description = "Cross-platform OS adapters (macOS, Windows, Linux) and app index for OpenDive."
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+dependencies = ["opendive-protocol", "rapidfuzz>=3.10,<4"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/opendive_os"]
