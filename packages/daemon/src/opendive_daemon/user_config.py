@@ -14,9 +14,27 @@ from opendive_daemon.model_catalog import MOONSHINE_VARIANTS, PROFILES
 from opendive_protocol.config import OpenDiveConfig, load_config
 from opendive_router import SystemOneClient
 
-ALLOWED_SECRET_KEYS: frozenset[str] = frozenset(
-    {"CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "OPENROUTER_API_KEY", "TYPESAFE_API_KEY"}
+ALLOWED_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "CLOUDFLARE_ACCOUNT_ID",
+        "CLOUDFLARE_API_TOKEN",
+        "OPENROUTER_API_KEY",
+        "TYPESAFE_API_KEY",
+        "GROQ_API_KEY",
+        "GEMINI_PAID_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "OPENDIVE_CACHE_DIR",
+    }
 )
+ALLOWED_SECRET_KEYS = ALLOWED_ENV_KEYS
+
+
+def normalize_cache_root(raw_path: str | Path) -> Path:
+    """Normalize a user-chosen download folder to the OPENDIVE_CACHE_DIR root (parent of `models/`)."""
+    p = Path(str(raw_path).strip()).expanduser()
+    if p.name.lower() == "models":
+        return p.parent
+    return p
 
 
 def user_config_dir() -> Path:
@@ -27,7 +45,7 @@ def user_config_dir() -> Path:
 
 
 def load_user_env_file(env_path: Path | None = None) -> None:
-    """Load optional local API keys from `~/.config/opendive/.env` without overwriting shell env."""
+    """Load optional local API keys and cache dir from `~/.config/opendive/.env` without overwriting shell env."""
     path = env_path or (user_config_dir() / ".env")
     if not path.is_file():
         return
@@ -38,7 +56,7 @@ def load_user_env_file(env_path: Path | None = None) -> None:
                 continue
             key, value = line.split("=", 1)
             key = key.strip()
-            if key in ALLOWED_SECRET_KEYS:
+            if key in ALLOWED_ENV_KEYS:
                 cleaned = value.strip().strip('"').strip("'")
                 if cleaned:
                     os.environ.setdefault(key, cleaned)
@@ -102,11 +120,14 @@ def write_user_config(
     profile: str = "free_hybrid",
     moonshine: str = "small",
     input_device: str | None = None,
+    allow_bluetooth_hfp: bool = False,
     provider_mode: str | None = None,
+    frontier_cap_usd: float = 0.0,
+    cache_root: Path | str | None = None,
     config_path: Path | None = None,
     secrets: Mapping[str, str] | None = None,
 ) -> Path:
-    """Write a validated `config.toml` (and optional `~/.config/opendive/.env` secrets)."""
+    """Write a validated `config.toml` (and optional `~/.config/opendive/.env` settings/keys)."""
     if profile not in PROFILES:
         raise ValueError(f"Unknown profile: {profile}")
     if moonshine not in MOONSHINE_VARIANTS:
@@ -137,33 +158,39 @@ def write_user_config(
         "",
         "[audio]",
         f"moonshine_arch = {json.dumps(arch)}",
+        f"reject_bluetooth_hfp = {'false' if allow_bluetooth_hfp else 'true'}",
     ]
     if input_device and input_device.strip():
         lines.append(f"input_device = {json.dumps(input_device.strip())}")
-    lines.extend(["", "[router]", f"provider_order = {json.dumps(order)}", ""])
+    lines.extend(["", "[router]", f"provider_order = {json.dumps(order)}"])
+    clamped_cap = max(0.0, round(float(frontier_cap_usd), 2))
+    lines.extend(["", "[vision]", f"frontier_burst_monthly_cap_usd = {clamped_cap}", ""])
     tmp_cfg = cfg_path.with_suffix(".toml.tmp")
     tmp_cfg.write_text("\n".join(lines), encoding="utf-8")
     load_config(tmp_cfg)
     os.replace(tmp_cfg, cfg_path)
 
+    env_updates: dict[str, str] = {}
+    if cache_root is not None and str(cache_root).strip():
+        env_updates["OPENDIVE_CACHE_DIR"] = str(normalize_cache_root(cache_root))
     if secrets:
-        clean_secrets = {
-            k: v.strip() for k, v in secrets.items() if k in ALLOWED_SECRET_KEYS and v.strip()
-        }
-        if clean_secrets:
-            env_path = cfg_path.parent / ".env"
-            existing: dict[str, str] = {}
-            if env_path.is_file():
-                for line in env_path.read_text(encoding="utf-8").splitlines():
-                    if "=" in line and not line.strip().startswith("#"):
-                        k, v = line.split("=", 1)
-                        existing[k.strip()] = v.strip()
-            existing.update(clean_secrets)
-            env_path.write_text(
-                "\n".join(f"{k}={v}" for k, v in sorted(existing.items())) + "\n",
-                encoding="utf-8",
-            )
-            if os.name == "posix":
-                os.chmod(env_path, 0o600)
+        for k, v in secrets.items():
+            if k in ALLOWED_ENV_KEYS and v.strip():
+                env_updates[k] = v.strip()
+    if env_updates:
+        env_path = cfg_path.parent / ".env"
+        existing: dict[str, str] = {}
+        if env_path.is_file():
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                if "=" in line and not line.strip().startswith("#"):
+                    k, v = line.split("=", 1)
+                    existing[k.strip()] = v.strip()
+        existing.update(env_updates)
+        env_path.write_text(
+            "\n".join(f"{k}={v}" for k, v in sorted(existing.items())) + "\n",
+            encoding="utf-8",
+        )
+        if os.name == "posix":
+            os.chmod(env_path, 0o600)
 
     return cfg_path

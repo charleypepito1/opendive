@@ -82,11 +82,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     setup_p.add_argument("--scan", action="store_true", help="Scan PC hardware, mics, and models (JSON).")
     setup_p.add_argument("--needs-setup", action="store_true", help="Print JSON needs_setup flag.")
+    setup_p.add_argument("--test-mic", action="store_true", help="Record 3s from mic, measure level, and play back.")
+    setup_p.add_argument("--duration", type=float, default=3.0, help="Mic test duration in seconds.")
     setup_p.add_argument("--install", action="store_true", help="Download models and write config (NDJSON).")
     setup_p.add_argument("--profile", default="free_hybrid", help="Profile to install.")
     setup_p.add_argument("--moonshine", default="small", help="Moonshine variant (small|tiny).")
     setup_p.add_argument("--input-device", default=None, help="Preferred microphone name.")
+    setup_p.add_argument("--allow-bluetooth-hfp", action="store_true", help="Allow Bluetooth HFP mic.")
     setup_p.add_argument("--provider-mode", default=None, help="Router provider mode.")
+    setup_p.add_argument("--frontier-cap", type=float, default=0.0, help="Monthly Tier-3B frontier cap USD.")
     setup_p.add_argument("--install-ocu", action="store_true", help="Also install ocu via npm.")
     setup_p.add_argument("--secrets-stdin", action="store_true", help="Read optional JSON secrets from stdin.")
     setup_p.add_argument("--config", type=Path, default=None, help="Override config.toml output path.")
@@ -96,6 +100,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint registered as ``opendive``."""
+    from opendive_daemon.user_config import load_user_env_file
+
+    load_user_env_file()
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -173,7 +180,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "setup":
         import json as _json
 
-        from opendive_daemon.setup_wizard import run_setup_install, scan_pc
+        from opendive_daemon.setup_wizard import run_mic_test, run_setup_install, scan_pc
+
+        if args.test_mic:
+            res = run_mic_test(input_device=args.input_device, duration_s=float(args.duration))
+            print(_json.dumps(res), flush=True)
+            return EXIT_OK if res.get("ok") else EXIT_ERROR
 
         if args.install:
             secrets: dict[str, str] | None = None
@@ -188,7 +200,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     profile=str(args.profile),
                     moonshine=str(args.moonshine),
                     input_device=args.input_device,
+                    allow_bluetooth_hfp=bool(args.allow_bluetooth_hfp),
                     provider_mode=args.provider_mode,
+                    frontier_cap_usd=float(args.frontier_cap),
                     install_ocu=bool(args.install_ocu),
                     config_path=args.config,
                     cache_dir=args.cache_dir,

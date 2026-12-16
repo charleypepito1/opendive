@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import contextlib
 import importlib.util
 import json
 import os
 import platform
 import shutil
-import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -18,6 +16,13 @@ import httpx
 import psutil
 
 from opendive_daemon.doctor import recommend_profile_with_rationale, run_doctor
+from opendive_daemon.hardware_probe import (
+    probe_gpu_info,
+    probe_microphones,
+    probe_storage_drives,
+    run_mic_test,
+    run_quiet_cmd,
+)
 from opendive_daemon.model_catalog import (
     PROFILES,
     OnnxInspector,
@@ -32,17 +37,13 @@ from opendive_daemon.user_config import (
     build_live_systemone_client,
     is_tcp_open,
     load_user_env_file,
+    normalize_cache_root,
     resolve_default_config_path,
     resolve_default_macros_path,
     user_config_dir,
     write_user_config,
 )
 from opendive_protocol.config import OpenDiveConfig, load_config
-
-BLUETOOTH_TOKENS: tuple[str, ...] = ("airpods", "bluetooth", "hfp", "hands-free", "headset")
-BUILTIN_TOKENS: tuple[str, ...] = (
-    "macbook", "built-in", "internal", "realtek", "microphone array", "intel", "conexant",
-)
 
 _PROFILE_META: dict[str, dict[str, str]] = {
     "free_hybrid": {
@@ -70,87 +71,6 @@ _PROFILE_META: dict[str, dict[str, str]] = {
         "privacy": "Zero-training paid endpoints; raw audio never leaves your PC",
     },
 }
-
-
-def _run_quiet_cmd(cmd: list[str], timeout_s: float = 1.5) -> str:
-    kwargs: dict[str, Any] = {"capture_output": True, "text": True, "timeout": timeout_s, "check": False}
-    if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        res = subprocess.run(cmd, **kwargs)
-        if res.returncode == 0:
-            return res.stdout.strip()
-    return ""
-
-
-def probe_gpu_info(*, host_platform: str | None = None) -> dict[str, Any]:
-    """Detect GPU name and VRAM in GB without heavy dependencies."""
-    plat = host_platform or sys.platform
-    if shutil.which("nvidia-smi"):
-        out = _run_quiet_cmd(
-            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]
-        )
-        if out:
-            first = out.splitlines()[0].split(",")
-            name = first[0].strip()
-            vram_gb = round(float(first[1].strip()) / 1024.0, 1) if len(first) > 1 and first[1].strip().isdigit() else None
-            return {"name": name, "vram_gb": vram_gb, "vendor": "nvidia"}
-    if plat == "win32":
-        out = _run_quiet_cmd(
-            [
-                "powershell", "-NoProfile", "-Command",
-                "(Get-CimInstance Win32_VideoController | Select-Object -First 1 Name,AdapterRAM) | ConvertTo-Json -Compress",
-            ],
-            timeout_s=2.5,
-        )
-        if out:
-            with contextlib.suppress(json.JSONDecodeError, ValueError):
-                data = json.loads(out)
-                if isinstance(data, dict) and data.get("Name"):
-                    raw_ram = int(data.get("AdapterRAM") or 0)
-                    return {
-                        "name": str(data["Name"]),
-                        "vram_gb": round(raw_ram / (1024**3), 1) if raw_ram > 0 else None,
-                        "vendor": "windows",
-                    }
-    if plat == "darwin" and platform.machine().lower() in {"arm64", "aarch64"}:
-        total_gb = round(psutil.virtual_memory().total / (1024**3), 1)
-        return {"name": "Apple Silicon Unified GPU", "vram_gb": total_gb, "vendor": "apple"}
-    return {"name": "CPU / Integrated", "vram_gb": None, "vendor": "cpu"}
-
-
-def probe_microphones() -> list[dict[str, Any]]:
-    """Enumerate available input microphones and classify Bluetooth HFP vs recommended wired/built-in."""
-    try:
-        import sounddevice as sd  # type: ignore[import-not-found]
-
-        raw = sd.query_devices()
-        default_in = sd.default.device[0] if isinstance(sd.default.device, (list, tuple)) else None
-    except Exception:
-        return []
-
-    mics: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
-    for idx, dev in enumerate(raw):
-        if int(dev.get("max_input_channels", 0)) <= 0:
-            continue
-        name = str(dev.get("name", f"Microphone {idx}")).strip()
-        if not name or name.lower() in seen_names:
-            continue
-        seen_names.add(name.lower())
-        lower = name.lower()
-        is_bt = any(tok in lower for tok in BLUETOOTH_TOKENS)
-        is_pref = (not is_bt) and ("usb" in lower or any(tok in lower for tok in BUILTIN_TOKENS))
-        mics.append(
-            {
-                "index": idx,
-                "name": name,
-                "is_bluetooth_hfp": is_bt,
-                "is_recommended": is_pref,
-                "is_default": idx == default_in,
-            }
-        )
-    return mics
 
 
 def _summarize_profile(profile: str, moonshine: str, cache_dir: Path, recommended: str) -> dict[str, Any]:
@@ -188,10 +108,15 @@ def scan_pc(
     cache_dir: Path | None = None,
     overrides: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Scan host hardware, mics, local model cache, and optional tools for the Setup UI."""
+    """Scan host hardware, mics, drives, local model cache, and optional tools for the Setup UI."""
     load_user_env_file()
     ov = dict(overrides or {})
-    models_dir = resolve_cache_dir(cache_dir)
+    if cache_dir is not None:
+        cache_root = normalize_cache_root(cache_dir)
+        models_dir = cache_root / "models"
+    else:
+        models_dir = resolve_cache_dir(None)
+        cache_root = models_dir.parent
     cfg_path = config_path or (user_config_dir() / "config.toml")
     cfg_exists = cfg_path.is_file()
     cfg = load_config(cfg_path) if cfg_exists else OpenDiveConfig()
@@ -199,13 +124,17 @@ def scan_pc(
     vm = psutil.virtual_memory()
     ram_total_gb = float(ov.get("total_ram_gb", vm.total / (1024**3)))
     ram_avail_gb = round(vm.available / (1024**3), 1)
-    models_dir.mkdir(parents=True, exist_ok=True)
-    disk_free_gb = round(shutil.disk_usage(models_dir).free / (1024**3), 1)
+    try:
+        models_dir.mkdir(parents=True, exist_ok=True)
+        disk_free_gb = round(shutil.disk_usage(models_dir).free / (1024**3), 1)
+    except OSError:
+        disk_free_gb = 0.0
 
     rec_profile, rationale = recommend_profile_with_rationale(ram_total_gb)
     rec_moonshine = "tiny" if ram_total_gb < 8.5 else "small"
     gpu = ov["gpu"] if "gpu" in ov else probe_gpu_info()
     mics = list(ov["microphones"]) if "microphones" in ov else probe_microphones()
+    drives = list(ov["drives"]) if "drives" in ov else probe_storage_drives()
     rec_mic = next((m["name"] for m in mics if m.get("is_recommended")), None) or next(
         (m["name"] for m in mics if not m.get("is_bluetooth_hfp")),
         mics[0]["name"] if mics else None,
@@ -229,11 +158,13 @@ def scan_pc(
             "ram_available_gb": ram_avail_gb,
             "gpu": gpu,
             "disk_free_gb": disk_free_gb,
+            "cache_root": str(cache_root),
             "models_dir": str(models_dir),
             "config_path": str(cfg_path),
             "config_exists": cfg_exists,
             "configured_profile": cfg.profile,
             "configured_mic": cfg.audio.input_device,
+            "configured_frontier_cap_usd": cfg.vision.frontier_burst_monthly_cap_usd,
         },
         "recommendation": {
             "profile": rec_profile,
@@ -243,6 +174,7 @@ def scan_pc(
         "profiles": profiles,
         "microphones": mics,
         "recommended_mic": rec_mic,
+        "drives": drives,
         "backends": {
             "cloudflare_configured": bool(
                 os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
@@ -250,6 +182,9 @@ def scan_pc(
             ),
             "openrouter_configured": bool(os.environ.get("OPENROUTER_API_KEY", "").strip()),
             "typesafe_configured": bool(os.environ.get("TYPESAFE_API_KEY", "").strip()),
+            "groq_configured": bool(os.environ.get("GROQ_API_KEY", "").strip()),
+            "gemini_configured": bool(os.environ.get("GEMINI_PAID_API_KEY", "").strip()),
+            "deepseek_configured": bool(os.environ.get("DEEPSEEK_API_KEY", "").strip()),
             "local_llama_bin": shutil.which("llama-server") is not None,
             "local_llama_running": is_tcp_open(cfg.router.local_llama_url),
             "ocu_installed": shutil.which("ocu") is not None,
@@ -265,7 +200,9 @@ def run_setup_install(
     profile: str = "free_hybrid",
     moonshine: str = "small",
     input_device: str | None = None,
+    allow_bluetooth_hfp: bool = False,
     provider_mode: str | None = None,
+    frontier_cap_usd: float = 0.0,
     install_ocu: bool = False,
     config_path: Path | None = None,
     cache_dir: Path | None = None,
@@ -276,7 +213,12 @@ def run_setup_install(
 ) -> dict[str, Any]:
     """Download SHA256-pinned models with live progress, optionally install ocu, and write config."""
     emit = emit_fn or (lambda evt: print(json.dumps(evt, separators=(",", ":")), flush=True))
-    models_dir = resolve_cache_dir(cache_dir)
+    if cache_dir is not None:
+        cache_root = normalize_cache_root(cache_dir)
+        models_dir = cache_root / "models"
+    else:
+        models_dir = resolve_cache_dir(None)
+        cache_root = models_dir.parent
     models_dir.mkdir(parents=True, exist_ok=True)
     ensure_no_moonshine_onnx(models_dir)
 
@@ -334,7 +276,7 @@ def run_setup_install(
     ocu_note = ""
     if install_ocu and shutil.which("npm"):
         emit({"type": "stage", "stage": "mcp", "message": "Installing open-computer-use (ocu) via npm…"})
-        out = _run_quiet_cmd(["npm", "install", "-g", "open-computer-use"], timeout_s=180.0)
+        out = run_quiet_cmd(["npm", "install", "-g", "open-computer-use"], timeout_s=180.0)
         ocu_note = "installed" if shutil.which("ocu") or out else "skipped"
 
     emit({"type": "stage", "stage": "config", "message": "Saving OpenDive configuration…"})
@@ -342,7 +284,10 @@ def run_setup_install(
         profile=profile,
         moonshine=moonshine,
         input_device=input_device,
+        allow_bluetooth_hfp=allow_bluetooth_hfp,
         provider_mode=provider_mode,
+        frontier_cap_usd=frontier_cap_usd,
+        cache_root=cache_root if cache_dir is not None else None,
         config_path=config_path,
         secrets=secrets,
     )
@@ -365,11 +310,12 @@ __all__ = [
     "load_user_env_file",
     "probe_gpu_info",
     "probe_microphones",
+    "probe_storage_drives",
     "resolve_default_config_path",
     "resolve_default_macros_path",
+    "run_mic_test",
     "run_setup_install",
     "scan_pc",
     "user_config_dir",
     "write_user_config",
 ]
-

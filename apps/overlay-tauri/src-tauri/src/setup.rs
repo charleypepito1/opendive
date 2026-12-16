@@ -27,7 +27,12 @@ pub struct SetupInstallRequest {
     pub profile: String,
     pub moonshine: String,
     pub input_device: Option<String>,
+    #[serde(default)]
+    pub allow_bluetooth_hfp: bool,
     pub provider_mode: Option<String>,
+    #[serde(default)]
+    pub frontier_cap_usd: f64,
+    pub cache_dir: Option<String>,
     #[serde(default)]
     pub install_ocu: bool,
     #[serde(default)]
@@ -102,11 +107,17 @@ pub fn needs_first_run_setup() -> bool {
 }
 
 /// Execute `opendive setup --scan` and return the parsed JSON PC hardware/model report.
-pub fn run_pc_scan() -> Result<serde_json::Value, String> {
+pub fn run_pc_scan(cache_dir: Option<String>) -> Result<serde_json::Value, String> {
     let bin = resolve_daemon_bin();
     let mut cmd = Command::new(&bin);
-    cmd.args(["setup", "--scan"])
-        .stdin(Stdio::null())
+    cmd.args(["setup", "--scan"]);
+    if let Some(ref dir) = cache_dir {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            cmd.args(["--cache-dir", trimmed]);
+        }
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     configure_hidden_command(&mut cmd);
@@ -120,6 +131,29 @@ pub fn run_pc_scan() -> Result<serde_json::Value, String> {
     }
     serde_json::from_slice::<serde_json::Value>(&output.stdout)
         .map_err(|err| format!("invalid JSON from setup scan: {}", err))
+}
+
+/// Record a 3-second mic sample, measure level, and play it back so the user can hear themselves.
+pub fn run_mic_test(input_device: Option<String>) -> Result<serde_json::Value, String> {
+    let bin = resolve_daemon_bin();
+    let mut cmd = Command::new(&bin);
+    cmd.args(["setup", "--test-mic", "--duration", "3.0"]);
+    if let Some(ref mic) = input_device {
+        let trimmed = mic.trim();
+        if !trimmed.is_empty() {
+            cmd.args(["--input-device", trimmed]);
+        }
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_hidden_command(&mut cmd);
+
+    let output = cmd
+        .output()
+        .map_err(|err| format!("failed to run mic test: {}", err))?;
+    serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .map_err(|err| format!("invalid JSON from mic test: {}", err))
 }
 
 /// Spawn `opendive setup --install` in a background thread and stream NDJSON events to `setup-wizard`.
@@ -147,10 +181,22 @@ pub fn start_setup_install<R: Runtime>(
                     cmd.args(["--input-device", trimmed]);
                 }
             }
+            if req.allow_bluetooth_hfp {
+                cmd.arg("--allow-bluetooth-hfp");
+            }
             if let Some(ref mode) = req.provider_mode {
                 let trimmed = mode.trim();
                 if !trimmed.is_empty() {
                     cmd.args(["--provider-mode", trimmed]);
+                }
+            }
+            if req.frontier_cap_usd > 0.0 {
+                cmd.args(["--frontier-cap", &format!("{:.2}", req.frontier_cap_usd)]);
+            }
+            if let Some(ref dir) = req.cache_dir {
+                let trimmed = dir.trim();
+                if !trimmed.is_empty() {
+                    cmd.args(["--cache-dir", trimmed]);
                 }
             }
             if req.install_ocu {

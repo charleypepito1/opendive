@@ -1,24 +1,31 @@
-// OpenDive Guided PC Scanner & Model Installer UI.
+// OpenDive Guided PC Scanner, Mic Tester & Model Installer UI.
 (function initSetupWizard() {
   const $ = (id) => document.getElementById(id);
-  const invoke =
-    window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
+  const invoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
   const listen = window.__TAURI__?.event?.listen;
+
+  const ROUTER_OPTIONS = [
+    { id: "cloudflare", title: "Cloudflare Workers AI (clef-flash)", badge: "Best Value · Free", cls: "ok", desc: "Fast (~200 ms) routing on Cloudflare's free tier (10k req/day). Best pick for $0.", left: "Speed: Fast", right: "$0 / mo (free key)" },
+    { id: "openrouter", title: "OpenRouter (typesafe/jev-1.14)", badge: "Smartest · Pay-as-you-go", cls: "", desc: "Highest routing accuracy with zero-training privacy. Key also powers Frontier Vision.", left: "Accuracy: Best", right: "~$2-5 / mo" },
+    { id: "local_llama", title: "100% Local on Your PC (Kev-4B)", badge: "100% Private · Offline", cls: "", desc: "Runs locally via llama-server with zero cloud accounts. Needs ~3.3 GiB disk + 16 GB RAM.", left: "Privacy: Air-gapped", right: "$0 / mo" },
+    { id: "tier0_only", title: "Offline Commands Only (No Keys)", badge: "Instant Start", cls: "", desc: "Double-clap, STT, opening apps, volume/media, and macros work now. Add AI later anytime.", left: "Setup: Zero keys", right: "$0 / mo" },
+  ];
 
   let scan = null;
   let selectedProfile = "free_hybrid";
   let selectedMoonshine = "small";
+  let selectedRouter = "cloudflare";
+  let customCacheDir = "";
   let installing = false;
 
-  function showError(msg) {
+  const showError = (msg) => {
     $("error-message").textContent = msg;
     $("error-panel").hidden = false;
-  }
-
-  function clearError() {
+  };
+  const clearError = () => {
     $("error-panel").hidden = true;
     $("error-message").textContent = "";
-  }
+  };
 
   function formatMb(bytes) {
     if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
@@ -26,10 +33,31 @@
     return `${(bytes / 1024).toFixed(0)} KiB`;
   }
 
-  function updateProviderFields() {
-    const mode = $("provider-select").value;
-    $("secrets-cloudflare").hidden = mode !== "cloudflare";
-    $("secrets-openrouter").hidden = mode !== "openrouter";
+  function selectedMicObj() {
+    const val = $("mic-select").value;
+    return (scan?.microphones || []).find((m) => m.name === val) || null;
+  }
+
+  function updateMicWarning() {
+    const mic = selectedMicObj();
+    $("bt-note").hidden = !(mic && mic.is_bluetooth_hfp);
+  }
+
+  function updateRouterUi() {
+    $("secrets-cloudflare").hidden = selectedRouter !== "cloudflare";
+    $("secrets-openrouter").hidden = selectedRouter !== "openrouter";
+    document.querySelectorAll(".router-card").forEach((el) => {
+      el.classList.toggle("selected", el.dataset.router === selectedRouter);
+    });
+  }
+
+  function updateFrontierUi() {
+    const cap = Number($("frontier-cap").value || 0);
+    const on = cap > 0;
+    $("frontier-key-wrap").hidden = !on;
+    $("groq-box").hidden = !on;
+    $("frontier-badge").textContent = on ? `Capped at $${cap}/mo` : "Off ($0)";
+    $("frontier-badge").className = "badge " + (on ? "ok" : "");
   }
 
   function updateFooterButton() {
@@ -39,49 +67,79 @@
     const btn = $("btn-install");
     btn.disabled = false;
     btn.hidden = false;
+    const dest = customCacheDir || scan.host.models_dir;
     if (p.models_ready) {
-      btn.textContent = "Save Config & Start OpenDive";
-      $("footer-summary").textContent = `${p.id} · All ${p.total_count} model files already cached`;
+      btn.textContent = "Save Setup & Start OpenDive";
+      $("footer-summary").textContent = `${p.id} · All ${p.total_count} model files ready in ${dest}`;
     } else {
       btn.textContent = `Install ${p.recommended ? "Recommended" : p.id} (${p.missing_human})`;
-      $("footer-summary").textContent = `Download ${p.missing_human} verified models → ${scan.host.models_dir}`;
+      $("footer-summary").textContent = `Download ${p.missing_human} → ${dest}`;
     }
+  }
+
+  function renderRouterCards() {
+    const grid = $("router-grid");
+    grid.replaceChildren();
+    for (const opt of ROUTER_OPTIONS) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "router-card" + (opt.id === selectedRouter ? " selected" : "");
+      card.dataset.router = opt.id;
+
+      const top = document.createElement("div");
+      top.className = "profile-top";
+      const title = document.createElement("span");
+      title.className = "profile-title";
+      title.textContent = opt.title;
+      const badge = document.createElement("span");
+      badge.className = "badge " + opt.cls;
+      badge.textContent = opt.badge;
+      top.append(title, badge);
+      const desc = document.createElement("p");
+      desc.className = "muted";
+      desc.textContent = opt.desc;
+      const meta = document.createElement("div");
+      meta.className = "profile-meta";
+      const l = document.createElement("span");
+      l.textContent = opt.left;
+      const r = document.createElement("span");
+      r.textContent = opt.right;
+      meta.append(l, r);
+
+      card.append(top, desc, meta);
+      card.onclick = () => {
+        if (installing) return;
+        selectedRouter = opt.id;
+        updateRouterUi();
+      };
+      grid.appendChild(card);
+    }
+    updateRouterUi();
   }
 
   function renderProfiles() {
     const grid = $("profile-grid");
     grid.replaceChildren();
     if (!scan) return;
-
     for (const p of scan.profiles) {
       const card = document.createElement("button");
       card.type = "button";
       card.className = "profile-card" + (p.id === selectedProfile ? " selected" : "");
-      card.dataset.profile = p.id;
-
       const top = document.createElement("div");
       top.className = "profile-top";
       const title = document.createElement("span");
       title.className = "profile-title";
       title.textContent = p.title;
       top.appendChild(title);
-
-      if (p.recommended) {
+      if (p.recommended || p.models_ready) {
         const badge = document.createElement("span");
-        badge.className = "badge ok";
-        badge.textContent = "Recommended";
-        top.appendChild(badge);
-      } else if (p.models_ready) {
-        const badge = document.createElement("span");
-        badge.className = "badge";
-        badge.textContent = "Installed";
+        badge.className = "badge " + (p.recommended ? "ok" : "");
+        badge.textContent = p.recommended ? "Recommended" : "Installed";
         top.appendChild(badge);
       }
-
       const tag = document.createElement("p");
       tag.className = "muted";
       tag.textContent = p.tagline;
-
       const meta = document.createElement("div");
       meta.className = "profile-meta";
       const left = document.createElement("span");
@@ -89,20 +147,40 @@
       const right = document.createElement("span");
       right.textContent = p.cost;
       meta.append(left, right);
-
       card.append(top, tag, meta);
       card.onclick = () => {
         if (installing) return;
         selectedProfile = p.id;
         if (p.id === "local_8gb" || p.id === "local_16gb") {
-          $("provider-select").value = "local_llama";
-          updateProviderFields();
+          selectedRouter = "local_llama";
+          updateRouterUi();
         }
         renderProfiles();
         updateFooterButton();
       };
       grid.appendChild(card);
     }
+  }
+
+  function renderDrives() {
+    const chips = $("drive-chips");
+    chips.replaceChildren();
+    const currentRoot = (customCacheDir || scan.host.cache_root || "").toLowerCase();
+    for (const d of scan.drives || []) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isMatch = currentRoot.startsWith(d.mount.toLowerCase()) || currentRoot === d.suggested_path.toLowerCase();
+      btn.className = "drive-chip" + (isMatch ? " active" : "");
+      btn.textContent = `${d.label} (${d.free_gb} GB free)`;
+      btn.onclick = () => {
+        if (installing) return;
+        customCacheDir = d.suggested_path;
+        $("cache-dir-input").value = d.suggested_path;
+        void runScan(d.suggested_path);
+      };
+      chips.appendChild(btn);
+    }
+    $("cache-dir-input").value = customCacheDir || scan.host.cache_root || scan.host.models_dir;
   }
 
   function renderMicrophones() {
@@ -112,25 +190,22 @@
     autoOpt.value = "";
     autoOpt.textContent = scan.recommended_mic
       ? `Auto (${scan.recommended_mic})`
-      : "Auto-select best non-Bluetooth microphone";
+      : "System Default Microphone";
     sel.appendChild(autoOpt);
-
     for (const mic of scan.microphones || []) {
       const opt = document.createElement("option");
       opt.value = mic.name;
-      const suffix = mic.is_bluetooth_hfp
-        ? " [Bluetooth HFP — not recommended]"
+      const tag = mic.is_bluetooth_hfp
+        ? " (Bluetooth - call-quality mode)"
         : mic.is_recommended
-          ? " [Recommended]"
+          ? " (Recommended)"
           : "";
-      opt.textContent = `${mic.name}${suffix}`;
+      opt.textContent = `${mic.name}${tag}`;
       sel.appendChild(opt);
     }
-    if (scan.host.configured_mic) {
-      sel.value = scan.host.configured_mic;
-    } else if (scan.recommended_mic) {
-      sel.value = scan.recommended_mic;
-    }
+    if (scan.host.configured_mic) sel.value = scan.host.configured_mic;
+    else if (scan.recommended_mic) sel.value = scan.recommended_mic;
+    updateMicWarning();
   }
 
   function renderScan(data) {
@@ -143,35 +218,31 @@
     $("hw-gpu").textContent = h.gpu?.name || "CPU";
     $("hw-vram").textContent = h.gpu?.vram_gb ? `${h.gpu.vram_gb} GB VRAM` : "CPU ONNX execution";
     $("hw-disk").textContent = `${h.disk_free_gb} GB free`;
-    $("hw-cache").textContent = data.audio_models_ready ? "Audio models cached" : "Models not downloaded yet";
+    $("hw-cache").textContent = data.audio_models_ready ? "Audio models cached here" : "Models not downloaded here yet";
 
     $("scan-status").textContent = data.needs_setup ? "Setup Needed" : "Ready";
     $("scan-status").className = "badge " + (data.needs_setup ? "warn" : "ok");
     $("subtitle").textContent = data.needs_setup
       ? "One-click install tailored to your PC build."
-      : "Your PC is configured. Update models or settings anytime.";
+      : "Your PC is configured. Update drive, mic, or models anytime.";
 
     $("rec-rationale").textContent = data.recommendation.rationale;
     $("rec-banner").hidden = false;
 
-    selectedProfile = data.host.config_exists
-      ? data.host.configured_profile
-      : data.recommendation.profile;
+    selectedProfile = data.host.config_exists ? data.host.configured_profile : data.recommendation.profile;
     selectedMoonshine = data.recommendation.moonshine || "small";
     document.querySelectorAll(".seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.moonshine === selectedMoonshine);
     });
 
-    if (data.backends.cloudflare_configured) {
-      $("provider-select").value = "cloudflare";
-    } else if (data.backends.openrouter_configured) {
-      $("provider-select").value = "openrouter";
-    } else if (data.backends.local_llama_running || selectedProfile.startsWith("local_")) {
-      $("provider-select").value = "local_llama";
-    } else {
-      $("provider-select").value = "tier0_only";
-    }
-    updateProviderFields();
+    if (data.backends.cloudflare_configured) selectedRouter = "cloudflare";
+    else if (data.backends.openrouter_configured) selectedRouter = "openrouter";
+    else if (data.backends.local_llama_running || selectedProfile.startsWith("local_")) selectedRouter = "local_llama";
+    else selectedRouter = "cloudflare";
+
+    const cap = Number(h.configured_frontier_cap_usd || 0);
+    $("frontier-cap").value = [0, 2, 5, 10].includes(cap) ? String(cap) : "0";
+    updateFrontierUi();
 
     const ocuChk = $("chk-ocu");
     const ocuBadge = $("ocu-badge");
@@ -192,20 +263,23 @@
     }
 
     renderProfiles();
+    renderDrives();
     renderMicrophones();
+    renderRouterCards();
     updateFooterButton();
   }
 
-  async function runScan() {
+  async function runScan(overrideDir = null) {
     clearError();
     $("btn-rescan").disabled = true;
     $("btn-install").disabled = true;
     $("scan-status").textContent = "Scanning…";
     try {
       if (typeof invoke !== "function") {
-        throw new Error("Tauri IPC unavailable (open this page inside the OpenDive desktop app).");
+        throw new Error("Tauri IPC unavailable (open inside the OpenDive desktop app).");
       }
-      const data = await invoke("scan_pc_setup");
+      const targetDir = overrideDir !== null ? overrideDir : customCacheDir || null;
+      const data = await invoke("scan_pc_setup", { cacheDir: targetDir });
       renderScan(data);
     } catch (err) {
       showError(String(err));
@@ -216,23 +290,51 @@
     }
   }
 
+  async function testMic() {
+    clearError();
+    const btn = $("btn-test-mic");
+    btn.disabled = true;
+    $("mic-test-box").hidden = false;
+    $("mic-test-status").textContent = "Recording 3 seconds — speak normally or clap twice…";
+    $("mic-test-db").textContent = "";
+    $("mic-test-verdict").textContent = "Right after recording, OpenDive will play your clip back so you can hear yourself.";
+    $("mic-meter-fill").style.width = "15%";
+    $("mic-meter-fill").className = "meter-fill";
+    try {
+      const res = await invoke("test_microphone", { inputDevice: $("mic-select").value || null });
+      if (!res?.ok) {
+        $("mic-test-status").textContent = "Microphone test failed";
+        $("mic-test-verdict").textContent = res?.error || "Could not open microphone.";
+        $("mic-meter-fill").style.width = "100%";
+        $("mic-meter-fill").className = "meter-fill bad";
+      } else {
+        $("mic-test-status").textContent = `Tested: ${res.device}`;
+        $("mic-test-db").textContent = `Peak ${res.peak_db} dB · RMS ${res.rms_db} dB`;
+        $("mic-test-verdict").textContent = res.verdict;
+        $("mic-meter-fill").style.width = `${Math.max(4, res.level_pct)}%`;
+        $("mic-meter-fill").className =
+          "meter-fill " + (res.quality === "good" ? "good" : res.quality === "silent" ? "bad" : "warn");
+      }
+    } catch (err) {
+      showError(String(err));
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   function handleSetupEvent(evt) {
     if (!evt || typeof evt !== "object") return;
     if (evt.type === "stage") {
       $("progress-panel").hidden = false;
       $("progress-title").textContent = evt.message || "Working…";
-      return;
-    }
-    if (evt.type === "progress") {
+    } else if (evt.type === "progress") {
       $("progress-panel").hidden = false;
       const pct = evt.overall_total > 0 ? Math.min(100, Math.round((evt.overall_done / evt.overall_total) * 100)) : 0;
       $("progress-pct").textContent = `${pct}%`;
       $("progress-fill").style.width = `${pct}%`;
       $("progress-detail").textContent =
         `[${evt.index}/${evt.total}] ${evt.relpath} · ${evt.status} (${formatMb(evt.overall_done)} / ${formatMb(evt.overall_total)})`;
-      return;
-    }
-    if (evt.type === "done") {
+    } else if (evt.type === "done") {
       installing = false;
       $("progress-pct").textContent = "100%";
       $("progress-fill").style.width = "100%";
@@ -243,9 +345,7 @@
       $("btn-launch").disabled = false;
       $("btn-rescan").disabled = false;
       $("footer-summary").textContent = "All models SHA-256 verified. Ready to launch OpenDive.";
-      return;
-    }
-    if (evt.type === "error") {
+    } else if (evt.type === "error") {
       installing = false;
       $("btn-install").disabled = false;
       $("btn-rescan").disabled = false;
@@ -263,23 +363,35 @@
     $("progress-pct").textContent = "0%";
     $("progress-fill").style.width = "0%";
     $("progress-title").textContent = "Starting installation…";
-    $("progress-detail").textContent = "Verifying cache and starting downloads…";
+    $("progress-detail").textContent = "Preparing folder and verifying cache…";
 
     const secrets = {};
     const cfAcc = $("cf-account").value.trim();
     const cfTok = $("cf-token").value.trim();
     const orKey = $("or-key").value.trim();
+    const frKey = $("frontier-key").value.trim();
+    const groqKey = $("groq-key").value.trim();
     if (cfAcc) secrets.CLOUDFLARE_ACCOUNT_ID = cfAcc;
     if (cfTok) secrets.CLOUDFLARE_API_TOKEN = cfTok;
     if (orKey) secrets.OPENROUTER_API_KEY = orKey;
+    if (frKey) {
+      if (frKey.startsWith("sk-or-")) secrets.OPENROUTER_API_KEY = frKey;
+      else secrets.GEMINI_PAID_API_KEY = frKey;
+    }
+    if (groqKey) secrets.GROQ_API_KEY = groqKey;
 
+    const chosenDir = $("cache-dir-input").value.trim() || customCacheDir || null;
+    const micObj = selectedMicObj();
     try {
       await invoke("start_setup_install", {
         request: {
           profile: selectedProfile,
           moonshine: selectedMoonshine,
           input_device: $("mic-select").value || null,
-          provider_mode: $("provider-select").value || null,
+          allow_bluetooth_hfp: Boolean(micObj && micObj.is_bluetooth_hfp),
+          provider_mode: selectedRouter,
+          frontier_cap_usd: Number($("frontier-cap").value || 0),
+          cache_dir: chosenDir,
           install_ocu: Boolean($("chk-ocu").checked),
           secrets,
         },
@@ -312,10 +424,19 @@
     });
   });
 
-  $("provider-select").addEventListener("change", updateProviderFields);
-  $("btn-rescan").addEventListener("click", runScan);
-  $("btn-install").addEventListener("click", startInstall);
-  $("btn-launch").addEventListener("click", launchOpenDive);
+  $("mic-select").addEventListener("change", updateMicWarning);
+  $("frontier-cap").addEventListener("change", updateFrontierUi);
+  $("btn-apply-dir").addEventListener("click", () => {
+    const val = $("cache-dir-input").value.trim();
+    if (val) {
+      customCacheDir = val;
+      void runScan(val);
+    }
+  });
+  $("btn-test-mic").addEventListener("click", () => void testMic());
+  $("btn-rescan").addEventListener("click", () => void runScan());
+  $("btn-install").addEventListener("click", () => void startInstall());
+  $("btn-launch").addEventListener("click", () => void launchOpenDive());
 
   if (typeof listen === "function") {
     listen("setup-event", ({ payload }) => handleSetupEvent(payload));

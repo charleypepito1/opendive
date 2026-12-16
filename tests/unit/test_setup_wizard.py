@@ -61,14 +61,19 @@ def test_write_user_config_and_env_secrets_isolated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg_path = tmp_path / "opendive" / "config.toml"
+    custom_root = tmp_path / "R_drive" / "OpenDive"
     written = write_user_config(
         profile="free_hybrid",
         moonshine="tiny",
-        input_device="USB Studio Mic",
+        input_device="CORSAIR HS80 Bluetooth",
+        allow_bluetooth_hfp=True,
         provider_mode="openrouter",
+        frontier_cap_usd=5.0,
+        cache_root=custom_root / "models",
         config_path=cfg_path,
         secrets={
             "OPENROUTER_API_KEY": "sk-or-test-placeholder-000",
+            "GEMINI_PAID_API_KEY": "gem-test-placeholder-000",
             "DISALLOWED_KEY": "ignored",
         },
     )
@@ -77,13 +82,17 @@ def test_write_user_config_and_env_secrets_isolated(
     loaded = load_config(cfg_path)
     assert loaded.profile == "free_hybrid"
     assert loaded.audio.moonshine_arch == "tiny_streaming"
-    assert loaded.audio.input_device == "USB Studio Mic"
+    assert loaded.audio.input_device == "CORSAIR HS80 Bluetooth"
+    assert loaded.audio.reject_bluetooth_hfp is False
     assert loaded.router.provider_order == ["openrouter", "local_llama"]
+    assert loaded.vision.frontier_burst_monthly_cap_usd == 5.0
     assert (cfg_path.parent / "macros.toml").is_file()
 
     env_file = cfg_path.parent / ".env"
     env_text = env_file.read_text(encoding="utf-8")
     assert "OPENROUTER_API_KEY=sk-or-test-placeholder-000" in env_text
+    assert "GEMINI_PAID_API_KEY=gem-test-placeholder-000" in env_text
+    assert f"OPENDIVE_CACHE_DIR={custom_root}" in env_text
     assert "DISALLOWED_KEY" not in env_text
 
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
@@ -161,7 +170,7 @@ def test_setup_ui_and_hotkey_wiring_contracts() -> None:
         assert evt in index_html, f"index.html missing listener for {evt}"
 
     # Setup UI IPC commands wired in both JS and Rust
-    for cmd in ("scan_pc_setup", "start_setup_install", "finish_setup_and_launch"):
+    for cmd in ("scan_pc_setup", "test_microphone", "start_setup_install", "finish_setup_and_launch"):
         assert cmd in setup_js
     assert "setup-wizard" in setup_cap["windows"]
     assert "WebviewWindowBuilder" in setup_rs

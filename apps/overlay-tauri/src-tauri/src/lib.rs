@@ -47,7 +47,7 @@ pub mod commands {
         hide_hud_panel, set_hud_panel_focus, show_hud_panel, HUD_PILL_LABEL, OVERLAY_CANVAS_LABEL,
     };
     use crate::setup::{
-        open_setup_window, run_pc_scan, start_setup_install as spawn_setup_install,
+        open_setup_window, run_mic_test, run_pc_scan, start_setup_install as spawn_setup_install,
         SetupInstallRequest, SETUP_WINDOW_LABEL,
     };
     use crate::sidecar::{SidecarState, WsHandshake};
@@ -79,10 +79,18 @@ pub mod commands {
 
     /// Scan host hardware, microphones, model cache, and optional tools for the Setup UI.
     #[tauri::command]
-    pub async fn scan_pc_setup() -> Result<serde_json::Value, String> {
-        tauri::async_runtime::spawn_blocking(run_pc_scan)
+    pub async fn scan_pc_setup(cache_dir: Option<String>) -> Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || run_pc_scan(cache_dir))
             .await
             .map_err(|err| format!("pc scan task failed: {}", err))?
+    }
+
+    /// Record a 3-second mic test clip and play it back so the user can verify their microphone.
+    #[tauri::command]
+    pub async fn test_microphone(input_device: Option<String>) -> Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || run_mic_test(input_device))
+            .await
+            .map_err(|err| format!("mic test task failed: {}", err))?
     }
 
     /// Start streaming model downloads and config generation from the Setup UI.
@@ -206,6 +214,7 @@ pub fn run() {
             commands::hide_hud_pill,
             commands::set_hud_focus,
             commands::scan_pc_setup,
+            commands::test_microphone,
             commands::start_setup_install,
             commands::open_setup_wizard,
             commands::finish_setup_and_launch
