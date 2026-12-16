@@ -185,6 +185,12 @@ def diagnose_router_readiness(
         if ok
     ]
 
+    # Check if Codex CLI (ChatGPT subscription) is installed even without a separate API key.
+    from opendive_mcp.visual_planner import find_codex_binary
+
+    if find_codex_binary() is not None and not cloud_names:
+        cloud_names.append("ChatGPT / Codex CLI (gpt-6.1-terra)")
+
     if is_tcp_open(config.router.local_llama_url):
         note = "auto-started by OpenDive" if auto_started else "running on :8080"
         return RouterReadiness(

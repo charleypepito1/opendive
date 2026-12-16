@@ -449,9 +449,12 @@ def test_local_llama_readiness_detects_cached_gguf_missing_binary(
         "TYPESAFE_API_KEY", "GROQ_API_KEY",
     ):
         monkeypatch.delenv(k, raising=False)
+    from opendive_mcp import visual_planner as vp
+
     monkeypatch.setattr(llm_mgr, "find_llama_server_binary", lambda: None)
     monkeypatch.setattr(llm_mgr, "is_tcp_open", lambda *_a, **_kw: False)
     monkeypatch.setattr(llm_mgr, "probe_local_runtimes", lambda **_kw: [])
+    monkeypatch.setattr(vp, "find_codex_binary", lambda: None)
 
     status = llm_mgr.diagnose_router_readiness(OpenDiveConfig(), models_dir=models)
     assert status.ready is False

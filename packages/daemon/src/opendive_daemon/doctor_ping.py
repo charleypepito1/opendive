@@ -34,8 +34,8 @@ async def run_doctor_ping(env: Mapping[str, str] | None = None) -> dict[str, Any
 
     vision_probes: list[dict[str, Any]] = []
     candidates = [
-        ("openai", "gpt-4o-mini", DEFAULT_OPENAI_URL, source.get("OPENAI_API_KEY", "").strip(), "openai"),
-        ("anthropic", "claude-3-5-haiku-latest", DEFAULT_ANTHROPIC_URL, source.get("ANTHROPIC_API_KEY", "").strip(), "anthropic"),
+        ("openai", "gpt-6.1-terra", DEFAULT_OPENAI_URL, source.get("OPENAI_API_KEY", "").strip(), "openai"),
+        ("anthropic", "claude-haiku-5.5", DEFAULT_ANTHROPIC_URL, source.get("ANTHROPIC_API_KEY", "").strip(), "anthropic"),
         ("gemini", "gemini-2.5-flash", DEFAULT_GEMINI_URL, source.get("GEMINI_API_KEY", "").strip(), "openai"),
     ]
     for provider, model, url, key, wire in candidates:
@@ -55,11 +55,11 @@ async def run_doctor_ping(env: Mapping[str, str] | None = None) -> dict[str, Any
     )
     v_ep = resolve_vision_planner_endpoint(env=source, probe_local=True)
     vision_brain = (
-        {"ready": True, "provider": v_ep.provider, "model": v_ep.model}
+        {"ready": True, "provider": v_ep.provider, "model": v_ep.model, "wire": v_ep.wire_format}
         if v_ep is not None
         else {
             "ready": False,
-            "hint": "Add OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY in Setup, or run 'ollama pull qwen2.5vl:7b' for full visual computer control.",
+            "hint": "Install & sign in to Codex CLI (`npm i -g @openai/codex && codex login`) for gpt-6.1-terra via ChatGPT sub, add an API key in Setup, or run `ollama pull qwen2.5vl:7b`.",
         }
     )
 

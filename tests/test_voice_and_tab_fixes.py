@@ -281,3 +281,35 @@ def test_whisper_installer_skips_source_only_github_tags() -> None:
     ]
     found = _find_windows_asset_url(releases)
     assert found == ("b5907", "https://example/x64.zip")
+
+
+def test_visual_planner_uses_gpt_6_1_terra_via_codex_cli(monkeypatch: Any, tmp_path: Path) -> None:
+    import json as _json
+
+    from opendive_mcp import visual_planner as vp
+
+    fake_codex = tmp_path / "codex"
+    fake_codex.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(vp, "find_codex_binary", lambda: fake_codex)
+    ep = vp.resolve_vision_planner_endpoint(env={}, probe_local=False)
+    assert ep is not None
+    assert ep.provider == "chatgpt"
+    assert ep.model == "gpt-6.1-terra"
+    assert ep.wire_format == "codex_cli"
+
+    captured_cmd: list[str] = []
+
+    def _fake_codex_run(codex_bin: str, model: str, screenshot_png: bytes, full_prompt: str, timeout_s: float) -> str:
+        captured_cmd.extend([codex_bin, model, str(len(screenshot_png))])
+        assert "open chess video" in full_prompt
+        return _json.dumps(
+            {"action": "click", "x": 450, "y": 320, "label": "Chess video", "reasoning": "Click", "is_destructive_ui": False}
+        )
+
+    monkeypatch.setattr(vp, "_run_codex_exec_sync", _fake_codex_run)
+    client = vp.VisualPlannerClient(ep)
+    outcome = asyncio.run(client.plan_visual_step("open chess video", screenshot_png=b"\x89PNG\r\n"))
+    assert outcome.provider == "chatgpt"
+    assert outcome.model == "gpt-6.1-terra"
+    assert outcome.step.action == "click"
+    assert captured_cmd[1] == "gpt-6.1-terra"

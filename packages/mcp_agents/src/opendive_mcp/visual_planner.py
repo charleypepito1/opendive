@@ -1,19 +1,34 @@
-"""Universal multimodal Vision+AX computer-use planner (Cloud BYOM + Local Ollama/LM Studio Vision).
+"""Universal multimodal Vision+AX computer-use planner (gpt-6.1-terra via Codex CLI / OpenAI + BYOM + Local Vision).
 
 Sends a live RAM-only 1024x1024 letterboxed screenshot AND optional pruned ``#1..#N`` AX tree
 on every step to any configured Vision-Language Model so OpenDive can see and act on ANY
 application or browser window on the desktop.
+
+Supports:
+- ChatGPT subscription via ``codex exec -m gpt-6.1-terra -i <img.png>`` (zero API key!)
+- OpenAI HTTP API (``gpt-6.1-terra``)
+- Anthropic Claude (``claude-haiku-5.5`` / configurable)
+- Google Gemini (``gemini-2.5-flash`` / configurable)
+- OpenRouter (``openai/gpt-6.1-terra`` or any ``vendor:model``)
+- Local Ollama / LM Studio Vision (``qwen2.5vl``, ``qwen3-vl``, ``llama3.2-vision``, etc.)
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import json
 import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 import httpx
@@ -30,6 +45,12 @@ from opendive_mcp.byom import (
 from opendive_protocol.config import OpenDiveConfig
 from opendive_protocol.events import StrictProtocolModel
 from opendive_router.structured_router import scrub_secrets
+
+DEFAULT_OPENAI_VISION_MODEL = "gpt-6.1-terra"
+DEFAULT_CODEX_VISION_MODEL = "gpt-6.1-terra"
+DEFAULT_ANTHROPIC_VISION_MODEL = "claude-haiku-5.5"
+DEFAULT_GEMINI_VISION_MODEL = "gemini-2.5-flash"
+DEFAULT_OPENROUTER_VISION_MODEL = "openai/gpt-6.1-terra"
 
 VisualActionKind = Literal[
     "click",
@@ -104,7 +125,7 @@ class VisionEndpoint:
     model: str
     url: str
     api_key: str | None = None
-    wire_format: str = "openai"  # "openai" | "anthropic" | "ollama"
+    wire_format: str = "openai"  # "openai" | "anthropic" | "ollama" | "codex_cli"
     disable_thinking: bool = True
 
 
@@ -118,30 +139,81 @@ class VisualPlanOutcome:
     latency_ms: float
 
 
+def find_codex_binary() -> Path | None:
+    """Locate the official OpenAI ``codex`` CLI binary on PATH or standard npm/Homebrew paths."""
+    for name in ("codex", "codex.cmd", "codex.exe") if sys.platform == "win32" else ("codex",):
+        found = shutil.which(name)
+        if found:
+            return Path(found)
+    candidates: list[Path] = []
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            candidates.extend((Path(appdata) / "npm" / "codex.cmd", Path(appdata) / "npm" / "codex.exe"))
+    elif sys.platform == "darwin":
+        candidates.extend((Path("/opt/homebrew/bin/codex"), Path("/usr/local/bin/codex")))
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
 def resolve_vision_planner_endpoint(
     config: OpenDiveConfig | None = None,
     *,
     env: Mapping[str, str] | None = None,
     probe_local: bool = True,
 ) -> VisionEndpoint | None:
-    """Select the best available multimodal VLM (Cloud BYOM key -> Local Ollama/LM Studio Vision)."""
+    """Select the best available multimodal VLM (Explicit -> OpenAI/Codex Terra -> Cloud -> Local Vision)."""
     cfg = config or OpenDiveConfig()
     source = os.environ if env is None else env
+    override = source.get("OPENDIVE_VISION_MODEL", "").strip()
 
-    # 1. Cloud BYOM Vision endpoints (fastest & most accurate for complex computer use).
+    # 0. Explicit `vendor:model` override via OPENDIVE_VISION_MODEL (e.g. `chatgpt:gpt-6.1-terra`).
+    if ":" in override:
+        vendor, model = override.split(":", 1)
+        v = vendor.strip().lower()
+        m = model.strip()
+        if v in {"chatgpt", "codex"} and (codex_bin := find_codex_binary()) is not None:
+            return VisionEndpoint("chatgpt", m or DEFAULT_CODEX_VISION_MODEL, str(codex_bin), None, "codex_cli")
+        if v == "openai" and (key := source.get("OPENAI_API_KEY", "").strip()):
+            return VisionEndpoint("openai", m or DEFAULT_OPENAI_VISION_MODEL, DEFAULT_OPENAI_URL, key, "openai")
+        if v == "anthropic" and (key := source.get("ANTHROPIC_API_KEY", "").strip()):
+            return VisionEndpoint("anthropic", m or DEFAULT_ANTHROPIC_VISION_MODEL, DEFAULT_ANTHROPIC_URL, key, "anthropic")
+        if v == "gemini" and (key := (source.get("GEMINI_API_KEY", "").strip() or source.get("GEMINI_PAID_API_KEY", "").strip())):
+            return VisionEndpoint("gemini", m or DEFAULT_GEMINI_VISION_MODEL, DEFAULT_GEMINI_URL, key, "openai")
+        if v == "openrouter" and (key := source.get("OPENROUTER_API_KEY", "").strip()):
+            return VisionEndpoint("openrouter", m or DEFAULT_OPENROUTER_VISION_MODEL, DEFAULT_OPENROUTER_URL, key, "openai")
+
+    # 1. OpenAI HTTP API (gpt-6.1-terra).
     if key := source.get("OPENAI_API_KEY", "").strip():
-        model = cfg.router.byom_model if cfg.router.byom_provider == "openai" and cfg.router.byom_model else "gpt-4o-mini"
+        model = override or (
+            cfg.router.byom_model if cfg.router.byom_provider == "openai" and cfg.router.byom_model else DEFAULT_OPENAI_VISION_MODEL
+        )
         return VisionEndpoint("openai", model, DEFAULT_OPENAI_URL, key, "openai")
+
+    # 2. ChatGPT subscription via official `codex` CLI (gpt-6.1-terra, zero API key!).
+    if (codex_bin := find_codex_binary()) is not None:
+        model = override or (
+            cfg.router.byom_model if cfg.router.byom_provider in {"chatgpt", "codex"} and cfg.router.byom_model else DEFAULT_CODEX_VISION_MODEL
+        )
+        return VisionEndpoint("chatgpt", model, str(codex_bin), None, "codex_cli")
+
+    # 3. Other Cloud BYOM Vision endpoints.
     if key := source.get("ANTHROPIC_API_KEY", "").strip():
-        model = cfg.router.byom_model if cfg.router.byom_provider == "anthropic" and cfg.router.byom_model else "claude-3-5-sonnet-latest"
+        model = override or (
+            cfg.router.byom_model if cfg.router.byom_provider == "anthropic" and cfg.router.byom_model else DEFAULT_ANTHROPIC_VISION_MODEL
+        )
         return VisionEndpoint("anthropic", model, DEFAULT_ANTHROPIC_URL, key, "anthropic")
     if key := (source.get("GEMINI_API_KEY", "").strip() or source.get("GEMINI_PAID_API_KEY", "").strip()):
-        model = cfg.router.byom_model if cfg.router.byom_provider == "gemini" and cfg.router.byom_model else "gemini-2.5-flash"
+        model = override or (
+            cfg.router.byom_model if cfg.router.byom_provider == "gemini" and cfg.router.byom_model else DEFAULT_GEMINI_VISION_MODEL
+        )
         return VisionEndpoint("gemini", model, DEFAULT_GEMINI_URL, key, "openai")
     if key := source.get("OPENROUTER_API_KEY", "").strip():
-        return VisionEndpoint("openrouter", "google/gemini-2.5-flash", DEFAULT_OPENROUTER_URL, key, "openai")
+        return VisionEndpoint("openrouter", override or DEFAULT_OPENROUTER_VISION_MODEL, DEFAULT_OPENROUTER_URL, key, "openai")
 
-    # 2. Local Ollama / LM Studio multimodal vision models (100% free & private).
+    # 4. Local Ollama / LM Studio multimodal vision models (100% free & private).
     if probe_local:
         for rt in probe_local_runtimes(env=source, timeout_s=0.4):
             if not rt.reachable or not rt.models:
@@ -176,14 +248,71 @@ def _parse_visual_step_json(raw: str) -> VisualPlanStep:
     return VisualPlanStep.model_validate(data)
 
 
+def _run_codex_exec_sync(
+    codex_bin: str,
+    model: str,
+    screenshot_png: bytes,
+    full_prompt: str,
+    timeout_s: float,
+) -> str:
+    """Invoke ``codex exec`` headlessly with a temporary screenshot deleted immediately in ``finally``."""
+    tmp_dir = Path(tempfile.mkdtemp(prefix="opendive-codex-"))
+    img_path = tmp_dir / "screen.png"
+    out_path = tmp_dir / "last_msg.txt"
+    try:
+        img_path.write_bytes(screenshot_png)
+        cmd = [
+            codex_bin,
+            "exec",
+            "-m",
+            model,
+            "-i",
+            str(img_path),
+            "--ephemeral",
+            "--sandbox",
+            "read-only",
+            "--skip-git-repo-check",
+            "-c",
+            "model_reasoning_effort=none",
+            "-o",
+            str(out_path),
+            "-",
+        ]
+        kwargs: dict[str, Any] = {
+            "input": full_prompt,
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": timeout_s,
+            "check": False,
+        }
+        if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.run(cmd, **kwargs)
+        if out_path.is_file():
+            content = out_path.read_text(encoding="utf-8", errors="replace").strip()
+            if content:
+                return content
+        if proc.returncode != 0:
+            err = scrub_secrets((proc.stderr or proc.stdout or "").strip()[:260])
+            raise RuntimeError(f"codex exec failed (exit {proc.returncode}): {err}")
+        return (proc.stdout or "").strip()
+    finally:
+        with contextlib.suppress(OSError):
+            img_path.unlink(missing_ok=True)
+            out_path.unlink(missing_ok=True)
+            tmp_dir.rmdir()
+
+
 class VisualPlannerClient:
-    """Thin-HTTP multimodal Vision+AX planner driving universal desktop actions."""
+    """Thin-HTTP + Codex-CLI multimodal Vision+AX planner driving universal desktop actions."""
 
     def __init__(
         self,
         endpoint: VisionEndpoint,
         *,
-        timeout_s: float = 20.0,
+        timeout_s: float = 35.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.endpoint = endpoint
@@ -199,7 +328,6 @@ class VisualPlannerClient:
         history: Sequence[str] = (),
         active_app: str = "",
     ) -> VisualPlanOutcome:
-        b64 = base64.b64encode(screenshot_png).decode("ascii")
         hist_block = (
             "Completed steps so far:\n" + "\n".join(f"- {h}" for h in history) + "\n\n"
             if history
@@ -218,6 +346,19 @@ class VisualPlannerClient:
         )
 
         ep = self.endpoint
+        t0 = time.perf_counter()
+
+        if ep.wire_format == "codex_cli":
+            full_prompt = f"{VISUAL_PLANNER_SYSTEM_PROMPT}\n\n{user_prompt}"
+            raw_text = await asyncio.to_thread(
+                _run_codex_exec_sync, ep.url, ep.model, screenshot_png, full_prompt, self.timeout_s
+            )
+            step = _parse_visual_step_json(raw_text)
+            return VisualPlanOutcome(
+                step=step, provider=ep.provider, model=ep.model, latency_ms=(time.perf_counter() - t0) * 1000.0
+            )
+
+        b64 = base64.b64encode(screenshot_png).decode("ascii")
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if ep.api_key:
             if ep.wire_format == "anthropic":
@@ -261,7 +402,6 @@ class VisualPlannerClient:
             if ep.wire_format == "ollama" and ep.disable_thinking:
                 payload["think"] = False
 
-        t0 = time.perf_counter()
         async with httpx.AsyncClient(timeout=self.timeout_s, transport=self._transport) as client:
             resp = await client.post(ep.url, json=payload, headers=headers)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -280,11 +420,17 @@ class VisualPlannerClient:
 
 
 __all__ = [
+    "DEFAULT_ANTHROPIC_VISION_MODEL",
+    "DEFAULT_CODEX_VISION_MODEL",
+    "DEFAULT_GEMINI_VISION_MODEL",
+    "DEFAULT_OPENAI_VISION_MODEL",
+    "DEFAULT_OPENROUTER_VISION_MODEL",
     "VISUAL_PLANNER_SYSTEM_PROMPT",
     "VisionEndpoint",
     "VisualActionKind",
     "VisualPlanOutcome",
     "VisualPlanStep",
     "VisualPlannerClient",
+    "find_codex_binary",
     "resolve_vision_planner_endpoint",
 ]

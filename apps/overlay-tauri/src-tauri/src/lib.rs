@@ -34,9 +34,9 @@ pub const GLOBAL_HOTKEY_LABEL: &str = "Ctrl+Space";
 /// Tauri event emitted to `hud-pill` when the user presses global `Ctrl+Space`.
 pub const GLOBAL_HOTKEY_EVENT: &str = "hotkey-ctrl-space";
 
-const HUD_PILL_WIDTH: f64 = 560.0;
-const HUD_PILL_HEIGHT: f64 = 360.0;
-const HUD_PILL_TOP_MARGIN: f64 = 24.0;
+const HUD_PILL_WIDTH: f64 = 160.0;
+const HUD_PILL_HEIGHT: f64 = 28.0;
+const HUD_PILL_TOP_MARGIN: f64 = 0.0;
 
 /// Tauri IPC commands scoped in a submodule so `#[tauri::command]`'s crate-root
 /// macro exports never collide with `pub` re-exports in `lib.rs` (E0255).
@@ -75,6 +75,12 @@ pub mod commands {
     #[tauri::command]
     pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> {
         set_hud_panel_focus(&app, focused)
+    }
+
+    /// Dynamically resize and top-center `hud-pill` so it only covers the visible bar or sheet.
+    #[tauri::command]
+    pub fn resize_hud_pill(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
+        crate::position_hud_pill(&app, width, height)
     }
 
     /// Scan host hardware, microphones, model cache, and optional tools for the Setup UI.
@@ -130,6 +136,25 @@ pub mod commands {
     }
 }
 
+pub(crate) fn position_hud_pill(app: &AppHandle, width: f64, height: f64) -> Result<(), String> {
+    let hud = app
+        .get_webview_window(HUD_PILL_LABEL)
+        .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+    let clamped_w = width.clamp(140.0, 600.0);
+    let clamped_h = height.clamp(24.0, 360.0);
+    let _ = hud.set_size(LogicalSize::new(clamped_w, clamped_h));
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let size = *monitor.size();
+        let pos = *monitor.position();
+        let scale = monitor.scale_factor();
+        let logical_w = (size.width as f64) / scale;
+        let logical_x = ((pos.x as f64) / scale) + ((logical_w - clamped_w) / 2.0).max(0.0);
+        let logical_y = ((pos.y as f64) / scale) + HUD_PILL_TOP_MARGIN;
+        let _ = hud.set_position(LogicalPosition::new(logical_x, logical_y));
+    }
+    Ok(())
+}
+
 fn configure_window_geometry(app: &AppHandle) -> Result<(), String> {
     let canvas = app
         .get_webview_window(OVERLAY_CANVAS_LABEL)
@@ -140,25 +165,13 @@ fn configure_window_geometry(app: &AppHandle) -> Result<(), String> {
         .set_ignore_cursor_events(true)
         .map_err(|err| format!("failed to lock overlay-canvas click-through: {}", err))?;
 
-    let hud = app
-        .get_webview_window(HUD_PILL_LABEL)
-        .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
-
     if let Ok(Some(monitor)) = app.primary_monitor() {
         let size = *monitor.size();
         let pos = *monitor.position();
-        let scale = monitor.scale_factor();
-
         let _ = canvas.set_position(PhysicalPosition::new(pos.x, pos.y));
         let _ = canvas.set_size(PhysicalSize::new(size.width, size.height));
-
-        let logical_w = (size.width as f64) / scale;
-        let logical_x = ((pos.x as f64) / scale) + ((logical_w - HUD_PILL_WIDTH) / 2.0).max(0.0);
-        let logical_y = ((pos.y as f64) / scale) + HUD_PILL_TOP_MARGIN;
-        let _ = hud.set_size(LogicalSize::new(HUD_PILL_WIDTH, HUD_PILL_HEIGHT));
-        let _ = hud.set_position(LogicalPosition::new(logical_x, logical_y));
     }
-
+    position_hud_pill(app, HUD_PILL_WIDTH, HUD_PILL_HEIGHT)?;
     Ok(())
 }
 
@@ -213,6 +226,7 @@ pub fn run() {
             commands::show_hud_pill,
             commands::hide_hud_pill,
             commands::set_hud_focus,
+            commands::resize_hud_pill,
             commands::scan_pc_setup,
             commands::test_microphone,
             commands::start_setup_install,

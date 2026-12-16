@@ -66,9 +66,9 @@ def resolve_vlm_endpoint() -> tuple[str, str, str, str | None, str] | None:
     """Pick an active multimodal endpoint (provider, model, url, api_key, wire_format)."""
     env = os.environ
     if env.get("OPENAI_API_KEY", "").strip():
-        return ("openai", "gpt-4o-mini", DEFAULT_OPENAI_URL, env["OPENAI_API_KEY"].strip(), "openai")
+        return ("openai", "gpt-6.1-terra", DEFAULT_OPENAI_URL, env["OPENAI_API_KEY"].strip(), "openai")
     if env.get("ANTHROPIC_API_KEY", "").strip():
-        return ("anthropic", "claude-3-5-haiku-latest", DEFAULT_ANTHROPIC_URL, env["ANTHROPIC_API_KEY"].strip(), "anthropic")
+        return ("anthropic", "claude-haiku-5.5", DEFAULT_ANTHROPIC_URL, env["ANTHROPIC_API_KEY"].strip(), "anthropic")
     if env.get("GEMINI_API_KEY", "").strip():
         return ("gemini", "gemini-2.5-flash", DEFAULT_GEMINI_URL, env["GEMINI_API_KEY"].strip(), "openai")
     if env.get("GEMINI_PAID_API_KEY", "").strip():

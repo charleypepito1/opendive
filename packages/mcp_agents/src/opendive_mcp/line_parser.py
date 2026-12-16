@@ -209,9 +209,9 @@ def build_byom_planner_endpoints(
 
     # 3. Standard env-configured cloud BYOM providers.
     if source.get("OPENAI_API_KEY", "").strip():
-        _add(PlannerProviderEndpoint(name="openai", kind="paid_no_training", model="gpt-4o-mini", url=DEFAULT_OPENAI_URL, api_key_env="OPENAI_API_KEY"))
+        _add(PlannerProviderEndpoint(name="openai", kind="paid_no_training", model="gpt-6.1-terra", url=DEFAULT_OPENAI_URL, api_key_env="OPENAI_API_KEY"))
     if source.get("ANTHROPIC_API_KEY", "").strip():
-        _add(PlannerProviderEndpoint(name="anthropic", kind="paid_no_training", model="claude-3-5-haiku-latest", url=DEFAULT_ANTHROPIC_URL, api_key_env="ANTHROPIC_API_KEY", extra_headers={"x-opendive-wire": "anthropic"}))
+        _add(PlannerProviderEndpoint(name="anthropic", kind="paid_no_training", model="claude-haiku-5.5", url=DEFAULT_ANTHROPIC_URL, api_key_env="ANTHROPIC_API_KEY", extra_headers={"x-opendive-wire": "anthropic"}))
     if source.get("GEMINI_API_KEY", "").strip():
         _add(PlannerProviderEndpoint(name="gemini", kind="paid_no_training", model="gemini-2.5-flash-lite", url=DEFAULT_GEMINI_URL, api_key_env="GEMINI_API_KEY"))
 

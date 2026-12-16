@@ -39,9 +39,9 @@
         "resizable": false,
         "focus": false,
         "visible": true,
-        "width": 560,
-        "height": 360,
-        "y": 24
+        "width": 160,
+        "height": 28,
+        "y": 0
       }
     ],
     "security": {

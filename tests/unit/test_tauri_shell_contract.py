@@ -104,8 +104,8 @@ def test_tauri_conf_two_window_contract() -> None:
     assert hud["shadow"] is False
     assert hud["alwaysOnTop"] is True
     assert hud["skipTaskbar"] is True
-    assert hud["width"] == 560
-    assert hud["height"] == 360
+    assert hud["width"] == 160
+    assert hud["height"] == 28
 
     bundle_icons: list[str] = conf["bundle"]["icon"]
     for required_icon in (

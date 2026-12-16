@@ -80,7 +80,18 @@ function createHud(stage, client, timers = window) {
   let execMode = "background", scopedApp = null, allowDrive = false;
   const modeLabels = { dry_run: "DRY-RUN", background: "BG", drive: "DRIVE", guide: "GUIDE" };
   let focused = document.hasFocus();
-  let canvas, frame, lastDraw;
+  let canvas, frame, lastDraw, lastWinW = 0, lastWinH = 0;
+
+  function syncWindowSize(hasSheet, isBar) {
+    const tauriInvoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
+    if (typeof tauriInvoke !== "function") return;
+    const width = hasSheet ? 540 : (isBar ? 524 : 160);
+    const height = hasSheet ? 300 : (isBar ? 52 : 28);
+    if (width === lastWinW && height === lastWinH) return;
+    lastWinW = width;
+    lastWinH = height;
+    Promise.resolve(tauriInvoke("resize_hud_pill", { width, height })).catch(() => {});
+  }
 
   function audio(event) {
     const { bands, peak, is_speech } = event;
@@ -179,6 +190,7 @@ function createHud(stage, client, timers = window) {
     transcript.textContent = (showStep && step.label) || text;
     transcript.title = transcript.textContent;
     transcript.scrollLeft = partial && listening ? transcript.scrollWidth : 0;
+    syncWindowSize(Boolean(pending || answer || paused), Boolean(active || command || feedback));
   }
 
   function clearConfirm() {

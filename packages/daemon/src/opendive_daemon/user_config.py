@@ -36,6 +36,7 @@ ALLOWED_ENV_KEYS: frozenset[str] = frozenset(
         "LM_STUDIO_URL",
         "OPENDIVE_CACHE_DIR",
         "OPENDIVE_MCP_TOKEN",
+        "OPENDIVE_VISION_MODEL",
     }
 )
 ALLOWED_SECRET_KEYS = ALLOWED_ENV_KEYS
@@ -167,11 +168,11 @@ def build_live_systemone_client(
     structured_eps: list[StructuredEndpoint] = []
     if os.environ.get("OPENAI_API_KEY", "").strip():
         structured_eps.append(
-            StructuredEndpoint("openai", config.router.byom_model or "gpt-4o-mini", "https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY", "openai")
+            StructuredEndpoint("openai", config.router.byom_model or "gpt-6.1-terra", "https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY", "openai")
         )
     if os.environ.get("ANTHROPIC_API_KEY", "").strip():
         structured_eps.append(
-            StructuredEndpoint("anthropic", config.router.byom_model or "claude-3-5-haiku-latest", "https://api.anthropic.com/v1/messages", "ANTHROPIC_API_KEY", "anthropic")
+            StructuredEndpoint("anthropic", config.router.byom_model or "claude-haiku-5.5", "https://api.anthropic.com/v1/messages", "ANTHROPIC_API_KEY", "anthropic")
         )
     if os.environ.get("GEMINI_API_KEY", "").strip():
         structured_eps.append(
