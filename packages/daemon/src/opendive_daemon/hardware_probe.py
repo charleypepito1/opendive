@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 import psutil
 
-BLUETOOTH_TOKENS: tuple[str, ...] = ("airpods", "bluetooth", "hfp", "hands-free", "headset")
+BLUETOOTH_TOKENS: tuple[str, ...] = ("airpods", "bluetooth", "hfp", "hands-free", "hands free", "ag audio")
 BUILTIN_TOKENS: tuple[str, ...] = (
     "macbook", "built-in", "internal", "realtek", "microphone array", "intel", "conexant",
 )

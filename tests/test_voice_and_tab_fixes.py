@@ -437,3 +437,31 @@ def test_status_dashboard_renders_all_five_plain_english_sections() -> None:
     text = format_status_dashboard(cfg, report, probe_local=False)
     for label in ("1. Voice (STT)", "2. Microphone", "3. Fast Router", "4. Vision Brain", "5. Desktop Control"):
         assert label in text
+
+
+def test_windows_usb_gaming_headset_mic_not_rejected_and_matches_hostapi() -> None:
+    from opendive_audio.duplex_stream import AudioDeviceInfo, select_pinned_devices
+
+    devices = [
+        AudioDeviceInfo(0, "Microsoft Sound Mapper - Input", 1, 0, 44100.0, hostapi=0),
+        AudioDeviceInfo(1, "Headset Microphone (CORSAIR VOI", 1, 0, 48000.0, hostapi=0),
+        AudioDeviceInfo(2, "AirPods Hands-Free AG Audio", 1, 0, 16000.0, hostapi=0),
+        AudioDeviceInfo(3, "Speakers (WASAPI)", 0, 2, 48000.0, hostapi=2),
+        AudioDeviceInfo(4, "Speakers (MME)", 0, 2, 44100.0, hostapi=0),
+        AudioDeviceInfo(5, "Headset Microphone (CORSAIR VOID ELITE)", 1, 0, 48000.0, hostapi=2),
+    ]
+    in_dev, out_dev = select_pinned_devices(
+        devices,
+        preferred_input="Headset Microphone (CORSAIR VOI",
+        reject_bluetooth_hfp=True,
+    )
+    assert in_dev.name == "Headset Microphone (CORSAIR VOI"
+    assert out_dev.hostapi == in_dev.hostapi == 0
+
+    in_dev2, out_dev2 = select_pinned_devices(
+        devices,
+        preferred_input="Headset Microphone (CORSAIR VOID ELITE)",
+        reject_bluetooth_hfp=True,
+    )
+    assert in_dev2.index == 5
+    assert out_dev2.hostapi == 2

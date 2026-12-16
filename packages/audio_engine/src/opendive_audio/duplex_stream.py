@@ -19,7 +19,7 @@ from opendive_protocol.config import AudioConfig
 
 BLUETOOTH_HFP_TRANSPORTS: frozenset[str] = frozenset({"blue", "blea"})
 WIRED_TRANSPORTS: frozenset[str] = frozenset({"usb", "thun", "fire", "pci"})
-BLUETOOTH_NAME_TOKENS: tuple[str, ...] = ("airpods", "bluetooth", "hfp", "hands-free", "headset")
+BLUETOOTH_NAME_TOKENS: tuple[str, ...] = ("airpods", "bluetooth", "hfp", "hands-free", "hands free", "ag audio")
 BUILTIN_NAME_TOKENS: tuple[str, ...] = ("macbook", "built-in", "internal", "imac", "mac mini", "mac studio")
 
 
@@ -42,6 +42,7 @@ class AudioDeviceInfo:
     max_output_channels: int
     default_samplerate: float
     transport: str = "unknown"
+    hostapi: int = 0
 
 
 class StreamHandle(Protocol):
@@ -105,8 +106,11 @@ def select_pinned_devices(
         or next((d for d in eligible if is_wired_usb_device(d)), None)
         or eligible[0]
     )
-    selected_out = _match_preferred(outputs, preferred_output) or next(
-        (d for d in outputs if is_builtin_device(d)), outputs[0]
+    same_api_outputs = [d for d in outputs if d.hostapi == selected_in.hostapi] or outputs
+    selected_out = (
+        _match_preferred(same_api_outputs, preferred_output)
+        or _match_preferred(outputs, preferred_output)
+        or next((d for d in same_api_outputs if is_builtin_device(d)), same_api_outputs[0])
     )
     return selected_in, selected_out
 
@@ -193,6 +197,7 @@ def query_audio_devices() -> list[AudioDeviceInfo]:
             max_output_channels=int(entry.get("max_output_channels", 0)),
             default_samplerate=float(entry.get("default_samplerate", 16000.0)),
             transport=transports.get(str(entry.get("name", "")), "unknown"),
+            hostapi=int(entry.get("hostapi", 0)),
         )
         for idx, entry in enumerate(raw_devices)
     ]

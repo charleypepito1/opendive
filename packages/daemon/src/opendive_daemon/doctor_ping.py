@@ -43,16 +43,29 @@ def build_status_snapshot(
 
     audio_chk = next((c for c in report.checks if c.name == "audio_input"), None)
     configured_mic = config.audio.input_device or "System Default"
+    resolved_mic_label = ""
+    if probe_local:
+        try:
+            from opendive_audio.duplex_stream import query_audio_devices, select_pinned_devices
+
+            in_dev, _out_dev = select_pinned_devices(
+                query_audio_devices(),
+                preferred_input=config.audio.input_device,
+                reject_bluetooth_hfp=config.audio.reject_bluetooth_hfp,
+            )
+            resolved_mic_label = f" -> Active capture: '{in_dev.name}'"
+        except Exception:
+            resolved_mic_label = ""
     if audio_chk is not None and audio_chk.status == "ok":
-        mic_summary = f"{configured_mic} ({audio_chk.summary})"
+        mic_summary = f"{configured_mic}{resolved_mic_label}"
         mic_ok = True
         mic_fix = "Test live recording: uv run opendive setup --test-mic"
     elif audio_chk is not None:
-        mic_summary = f"{configured_mic} — {audio_chk.summary}"
+        mic_summary = f"{configured_mic}{resolved_mic_label} — {audio_chk.summary}"
         mic_ok = False
         mic_fix = audio_chk.remediation or "Run: uv run opendive setup --test-mic"
     else:
-        mic_summary = configured_mic
+        mic_summary = f"{configured_mic}{resolved_mic_label}"
         mic_ok = True
         mic_fix = "Test live recording: uv run opendive setup --test-mic"
 

@@ -41,7 +41,7 @@ PERMISSIVE_LICENSE_RE = re.compile(
 )
 DUAL_PERMISSIVE_ALLOW: frozenset[str] = frozenset({"packaging", "filelock", "chardet"})
 BLUETOOTH_HFP_TRANSPORTS: frozenset[str] = frozenset({"blue", "blea"})
-BLUETOOTH_NAME_TOKENS: tuple[str, ...] = ("airpods", "bluetooth", "hfp", "hands-free", "headset")
+BLUETOOTH_NAME_TOKENS: tuple[str, ...] = ("airpods", "bluetooth", "hfp", "hands-free", "hands free", "ag audio")
 MODEL_FILE_EXTS: frozenset[str] = frozenset({".ort", ".onnx", ".gguf", ".bin"})
 
 
