@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WARN_LINES = 450
 FAIL_LINES = 700
 
-SCAN_DIRS = ("packages", "scripts", "tests")
+SCAN_DIRS = ("packages", "apps", "scripts", "tests")
 SOURCE_EXTS = {".py", ".rs", ".ts", ".tsx", ".js", ".jsx", ".css"}
 SKIP_PARTS = {".venv", "__pycache__", "node_modules", "target", "dist"}
 

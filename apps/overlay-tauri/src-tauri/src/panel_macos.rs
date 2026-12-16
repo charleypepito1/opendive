@@ -1,0 +1,252 @@
+//! macOS 26 Fullscreen Spaces panel integration via `tauri-nspanel` v2.1.
+//!
+//! Converts both `overlay-canvas` and `hud-pill` into `NonactivatingPanel`s
+//! (`NSWindowStyleMaskNonactivatingPanel`) at `Status` window level
+//! (`NSStatusWindowLevel` = 25) with collection behavior
+//! `CanJoinAllSpaces | FullScreenAuxiliary | Stationary` so the overlay floats
+//! over native macOS fullscreen apps without activating OpenDive or switching
+//! Spaces. A native panel delegate listens for `windowResignKeyNotification`
+//! on `hud-pill` and emits `"hud-resign-key"` to keep frontend focus state in
+//! sync (since `tauri-nspanel` bypasses Tauri's default `onFocusChanged`).
+//!
+//! Non-macOS targets compile cleanly against standard Tauri window stubs.
+
+use tauri::{AppHandle, Runtime};
+
+/// Label of the full-monitor click-through overlay canvas window.
+pub const OVERLAY_CANVAS_LABEL: &str = "overlay-canvas";
+
+/// Label of the compact interactive floating HUD pill window.
+pub const HUD_PILL_LABEL: &str = "hud-pill";
+
+/// Tauri event emitted when `hud-pill` receives macOS `windowResignKeyNotification`.
+pub const HUD_RESIGN_KEY_EVENT: &str = "hud-resign-key";
+
+/// Tauri event emitted with boolean focus payload when `hud-pill` key status changes.
+pub const HUD_FOCUS_CHANGED_EVENT: &str = "hud-focus-changed";
+
+/// AppKit `NSWindowStyleMaskNonactivatingPanel` bit (`1 << 7`).
+pub const NS_WINDOW_STYLE_MASK_NONACTIVATING_PANEL: usize = 1 << 7;
+
+/// AppKit `NSStatusWindowLevel` value (`25`).
+pub const NS_STATUS_WINDOW_LEVEL: i32 = 25;
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::{
+        HUD_FOCUS_CHANGED_EVENT, HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT, OVERLAY_CANVAS_LABEL,
+    };
+    use tauri::{AppHandle, Emitter, Manager, Runtime};
+    use tauri_nspanel::{
+        tauri_panel, CollectionBehavior, ManagerExt, PanelLevel, StyleMask, WebviewWindowExt,
+    };
+
+    tauri_panel! {
+        panel!(OverlayCanvasPanel {
+            config: {
+                can_become_key_window: false,
+                is_floating_panel: true
+            }
+        })
+
+        panel!(HudPillPanel {
+            config: {
+                can_become_key_window: true,
+                is_floating_panel: true
+            }
+        })
+
+        event!(HudPillPanelEventHandler)
+    }
+
+    fn overlay_collection_behavior() -> CollectionBehavior {
+        // SPEC §3.6: CanJoinAllSpaces | FullScreenAuxiliary | Stationary.
+        CollectionBehavior::new()
+            .can_join_all_spaces()
+            .full_screen_auxiliary()
+            .stationary()
+    }
+
+    fn nonactivating_style_mask() -> StyleMask {
+        // NSWindowStyleMaskNonactivatingPanel ensures clicks/focus never steal app activation.
+        StyleMask::empty().nonactivating_panel()
+    }
+
+    pub fn configure_overlay_panels<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+        let canvas_win = app
+            .get_webview_window(OVERLAY_CANVAS_LABEL)
+            .ok_or_else(|| format!("missing window '{}'", OVERLAY_CANVAS_LABEL))?;
+        let canvas_panel = canvas_win
+            .to_panel::<OverlayCanvasPanel>()
+            .map_err(|err| format!("failed to convert overlay-canvas to NonactivatingPanel: {:?}", err))?;
+
+        canvas_panel.set_style_mask(nonactivating_style_mask().into());
+        canvas_panel.set_level(PanelLevel::Status.value());
+        canvas_panel.set_collection_behavior(overlay_collection_behavior().into());
+        canvas_panel.set_hides_on_deactivate(false);
+        canvas_panel.set_ignores_mouse_events(true);
+        canvas_panel.order_front_regardless();
+
+        let hud_win = app
+            .get_webview_window(HUD_PILL_LABEL)
+            .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+        let hud_panel = hud_win
+            .to_panel::<HudPillPanel>()
+            .map_err(|err| format!("failed to convert hud-pill to NonactivatingPanel: {:?}", err))?;
+
+        hud_panel.set_style_mask(nonactivating_style_mask().into());
+        hud_panel.set_level(PanelLevel::Status.value());
+        hud_panel.set_collection_behavior(overlay_collection_behavior().into());
+        hud_panel.set_hides_on_deactivate(false);
+
+        // Bind native NSPanel delegate listening to windowResignKeyNotification
+        // so hud-pill reliably emits HudFocusChangedEvent(focused=false).
+        let handler = HudPillPanelEventHandler::new();
+        let resign_handle = app.clone();
+        handler.window_did_resign_key(move |_notification| {
+            let _ = resign_handle.emit_to(HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT, ());
+            let _ = resign_handle.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, false);
+        });
+        let become_handle = app.clone();
+        handler.window_did_become_key(move |_notification| {
+            let _ = become_handle.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, true);
+        });
+        hud_panel.set_event_handler(Some(handler.as_ref()));
+        hud_panel.order_front_regardless();
+
+        Ok(())
+    }
+
+    pub fn show_hud_panel<R: Runtime>(app: &AppHandle<R>, make_key: bool) -> Result<(), String> {
+        let panel = app
+            .get_webview_panel(HUD_PILL_LABEL)
+            .map_err(|err| format!("hud-pill panel unavailable: {:?}", err))?;
+        if make_key {
+            panel.show_and_make_key();
+        } else {
+            panel.order_front_regardless();
+        }
+        Ok(())
+    }
+
+    pub fn hide_hud_panel<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+        let panel = app
+            .get_webview_panel(HUD_PILL_LABEL)
+            .map_err(|err| format!("hud-pill panel unavailable: {:?}", err))?;
+        panel.hide();
+        Ok(())
+    }
+
+    pub fn set_hud_panel_focus<R: Runtime>(
+        app: &AppHandle<R>,
+        focused: bool,
+    ) -> Result<(), String> {
+        let panel = app
+            .get_webview_panel(HUD_PILL_LABEL)
+            .map_err(|err| format!("hud-pill panel unavailable: {:?}", err))?;
+        if focused {
+            panel.show_and_make_key();
+            let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, true);
+        } else {
+            panel.resign_key_window();
+            let _ = app.emit_to(HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT, ());
+            let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, false);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod fallback {
+    use super::{HUD_FOCUS_CHANGED_EVENT, HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT};
+    use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+    pub fn configure_overlay_panels<R: Runtime>(_app: &AppHandle<R>) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn show_hud_panel<R: Runtime>(app: &AppHandle<R>, make_key: bool) -> Result<(), String> {
+        let window = app
+            .get_webview_window(HUD_PILL_LABEL)
+            .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+        window.show().map_err(|err| err.to_string())?;
+        if make_key {
+            window.set_focus().map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn hide_hud_panel<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+        let window = app
+            .get_webview_window(HUD_PILL_LABEL)
+            .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+        window.hide().map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    pub fn set_hud_panel_focus<R: Runtime>(
+        app: &AppHandle<R>,
+        focused: bool,
+    ) -> Result<(), String> {
+        let window = app
+            .get_webview_window(HUD_PILL_LABEL)
+            .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+        if focused {
+            window.show().map_err(|err| err.to_string())?;
+            window.set_focus().map_err(|err| err.to_string())?;
+            let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, true);
+        } else {
+            let _ = app.emit_to(HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT, ());
+            let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, false);
+        }
+        Ok(())
+    }
+}
+
+/// Convert `overlay-canvas` and `hud-pill` into non-activating fullscreen panels on macOS.
+pub fn configure_overlay_panels<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::configure_overlay_panels(app)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fallback::configure_overlay_panels(app)
+    }
+}
+
+/// Show `hud-pill`, optionally making it key for inline typing without activating the app.
+pub fn show_hud_panel<R: Runtime>(app: &AppHandle<R>, make_key: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::show_hud_panel(app, make_key)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fallback::show_hud_panel(app, make_key)
+    }
+}
+
+/// Hide `hud-pill`.
+pub fn hide_hud_panel<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::hide_hud_panel(app)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fallback::hide_hud_panel(app)
+    }
+}
+
+/// Explicitly focus or resign key status on `hud-pill`.
+pub fn set_hud_panel_focus<R: Runtime>(app: &AppHandle<R>, focused: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::set_hud_panel_focus(app, focused)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fallback::set_hud_panel_focus(app, focused)
+    }
+}

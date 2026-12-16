@@ -1,0 +1,114 @@
+//! System tray icon & menu for OpenDive.
+//!
+//! Provides quick access to show/hide the HUD pill, abort active tasks, toggle
+//! launch-at-login (`tauri-plugin-autostart`), and cleanly quit OpenDive while
+//! closing the daemon stdin pipe for zero-orphan teardown.
+
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
+
+use crate::panel_macos::{hide_hud_panel, show_hud_panel, HUD_PILL_LABEL};
+use crate::sidecar::SidecarState;
+
+const MENU_SHOW_HUD: &str = "show-hud";
+const MENU_HIDE_HUD: &str = "hide-hud";
+const MENU_ABORT_TASK: &str = "abort-task";
+const MENU_TOGGLE_AUTOSTART: &str = "toggle-autostart";
+const MENU_QUIT: &str = "quit";
+
+/// Build and attach the OpenDive system tray menu.
+pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(
+        app,
+        MENU_SHOW_HUD,
+        "Show / Focus HUD (Ctrl+Space)",
+        true,
+        None::<&str>,
+    )?;
+    let hide_item = MenuItem::with_id(app, MENU_HIDE_HUD, "Hide HUD", true, None::<&str>)?;
+    let abort_item = MenuItem::with_id(
+        app,
+        MENU_ABORT_TASK,
+        "Abort Active Task",
+        true,
+        None::<&str>,
+    )?;
+    let autostart_item = MenuItem::with_id(
+        app,
+        MENU_TOGGLE_AUTOSTART,
+        "Toggle Launch at Login",
+        true,
+        None::<&str>,
+    )?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit OpenDive", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show_item,
+            &hide_item,
+            &abort_item,
+            &autostart_item,
+            &separator,
+            &quit_item,
+        ],
+    )?;
+
+    let mut builder = TrayIconBuilder::with_id("opendive-tray")
+        .tooltip("OpenDive Desktop Agent")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app_handle, event| handle_menu_event(app_handle, event.id.as_ref()))
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let handle = tray.app_handle();
+                let _ = show_hud_panel(handle, true);
+                let _ = handle.emit_to(HUD_PILL_LABEL, "tray-show-hud", ());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
+fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    match id {
+        MENU_SHOW_HUD => {
+            let _ = show_hud_panel(app, true);
+            let _ = app.emit_to(HUD_PILL_LABEL, "tray-show-hud", ());
+        }
+        MENU_HIDE_HUD => {
+            let _ = hide_hud_panel(app);
+        }
+        MENU_ABORT_TASK => {
+            let _ = app.emit_to(HUD_PILL_LABEL, "tray-abort", ());
+        }
+        MENU_TOGGLE_AUTOSTART => {
+            let autostart = app.autolaunch();
+            if autostart.is_enabled().unwrap_or(false) {
+                let _ = autostart.disable();
+            } else {
+                let _ = autostart.enable();
+            }
+        }
+        MENU_QUIT => {
+            if let Some(sidecar) = app.try_state::<SidecarState>() {
+                sidecar.shutdown();
+            }
+            app.exit(0);
+        }
+        _ => {}
+    }
+}

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenDive Overlay Canvas</title>
+  <link rel="stylesheet" href="./styles/theme.css" />
+  <link rel="stylesheet" href="./styles/overlay-canvas.css" />
+</head>
+<body>
+  <div id="overlay-root" class="overlay-root" aria-hidden="true">
+    <svg id="overlay-svg" class="overlay-svg" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="od-highlight-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#38bdf8" />
+          <stop offset="55%" stop-color="#60a5fa" />
+          <stop offset="100%" stop-color="#818cf8" />
+        </linearGradient>
+
+        <linearGradient id="od-arrow-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.7" />
+          <stop offset="100%" stop-color="#a5f3fc" stop-opacity="1" />
+        </linearGradient>
+
+        <filter id="od-glow-filter" x="-30%" y="-30%" width="160%" height="160%">
+          <feGaussianBlur stdDeviation="4" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+
+        <marker
+          id="od-arrowhead"
+          viewBox="0 0 12 12"
+          refX="9.5"
+          refY="6"
+          markerWidth="9"
+          markerHeight="9"
+          orient="auto-start-reverse"
+        >
+          <path d="M 1.5 1.5 L 10.5 6 L 1.5 10.5 L 3.8 6 Z" fill="#a5f3fc" />
+        </marker>
+      </defs>
+      <g id="overlay-layer"></g>
+    </svg>
+
+    <div id="overlay-labels" class="overlay-labels"></div>
+  </div>
+
+  <script type="module" src="./js/overlay_canvas.js"></script>
+</body>
+</html>

@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenDive HUD</title>
+  <link rel="stylesheet" href="./styles/theme.css" />
+  <link rel="stylesheet" href="./styles/hud-pill.css" />
+</head>
+<body>
+  <main id="hud-stage" class="hud-stage" data-state="IDLE" aria-live="polite">
+    <!-- Primary Frosted Glass Floating Pill -->
+    <section id="hud-pill" class="hud-pill" role="region" aria-label="OpenDive Voice and Command HUD">
+      <div class="pill-brand" data-tauri-drag-region title="Drag OpenDive HUD">
+        <div class="status-orb" aria-hidden="true">
+          <span class="status-orb-core"></span>
+        </div>
+        <span id="state-badge" class="state-badge">IDLE</span>
+      </div>
+
+      <!-- 12-Band Live Audio Waveform -->
+      <div id="waveform" class="waveform" aria-label="Audio level waveform">
+        <span class="waveform-bar"></span>
+        <span class="waveform-bar"></span>
+        <span class="waveform-bar"></span>
+        <span class="waveform-bar"></span>
+        <span class="waveform-bar"></span>
+        <span class="waveform-bar"></span>
+        <span class="waveform-bar"></span>
+        <span class="waveform-bar"></span>
+        <span class="waveform-bar"></span>
+        <span class="waveform-bar"></span>
+        <span class="waveform-bar"></span>
+        <span class="waveform-bar"></span>
+      </div>
+
+      <!-- Streaming Transcript -->
+      <div class="transcript-wrap">
+        <span id="transcript-text" class="transcript-text">Ready — hold hotkey or press ⌘D</span>
+      </div>
+
+      <!-- Instant Tier 0 Flash Pill -->
+      <div id="tier0-badge" class="tier0-badge" hidden>
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M9.4 1.5L3 9.2h4.4L6.6 14.5 13 6.8H8.6l.8-5.3z" fill="currentColor" />
+        </svg>
+        <span id="tier0-summary"></span>
+        <span id="tier0-latency" class="latency-pill"></span>
+      </div>
+
+      <!-- Action Result Feedback Chip -->
+      <div id="result-chip" class="result-chip" data-status="ok" hidden>
+        <span id="result-message"></span>
+        <span id="result-meta" class="latency-pill"></span>
+      </div>
+
+      <!-- Controls -->
+      <div class="pill-controls">
+        <button id="btn-command" class="icon-btn" type="button" title="Type command (Cmd+D / Ctrl+D)">
+          <span class="kbd-hint">⌘D</span>
+        </button>
+        <button id="btn-abort" class="icon-btn btn-abort" type="button" title="Abort active task" hidden>
+          <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <rect x="2" y="2" width="8" height="8" rx="1.8" fill="currentColor" />
+          </svg>
+          <span>Stop</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Cmd+D / Ctrl+D Inline Command Input Bar -->
+    <form id="command-bar" class="glass-panel command-bar" hidden autocomplete="off">
+      <span class="command-chevron" aria-hidden="true">&gt;</span>
+      <input
+        id="command-input"
+        class="command-input"
+        type="text"
+        placeholder="Type a command for OpenDive..."
+        aria-label="OpenDive command input"
+        spellcheck="false"
+      />
+      <span class="command-hints">
+        <span class="kbd-hint">↵ Run</span>
+        <span class="kbd-hint">Esc Close</span>
+      </span>
+    </form>
+
+    <!-- Sensitive-App Blindfold Lock Pill -->
+    <section id="blindfold-pill" class="glass-panel blindfold-pill" role="status" hidden>
+      <div class="blindfold-icon" aria-hidden="true">
+        <svg width="15" height="15" viewBox="0 0 20 20" fill="none">
+          <path d="M6 9V6.5a4 4 0 0 1 8 0V9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          <rect x="4" y="9" width="12" height="8.5" rx="2.5" stroke="currentColor" stroke-width="1.8" />
+          <circle cx="10" cy="13.2" r="1.2" fill="currentColor" />
+        </svg>
+      </div>
+      <div class="blindfold-body">
+        <div class="blindfold-title">
+          <span>Blindfold Active</span>
+          <span id="blindfold-app" class="blindfold-app"></span>
+        </div>
+        <p id="blindfold-message" class="blindfold-message"></p>
+      </div>
+    </section>
+
+    <!-- Confirmation Card: Yellow Veto Countdown / Red Approve-Cancel Modal -->
+    <section id="confirm-card" class="glass-panel confirm-card" role="alertdialog" aria-labelledby="confirm-title" hidden>
+      <div class="confirm-header">
+        <div class="confirm-title-row">
+          <span id="confirm-risk-tag" class="confirm-risk-tag">YELLOW</span>
+          <h2 id="confirm-title" class="confirm-title"></h2>
+        </div>
+      </div>
+      <p id="confirm-summary" class="confirm-summary"></p>
+      <pre id="confirm-details" class="confirm-details" hidden></pre>
+
+      <!-- Yellow Veto Progress Drain -->
+      <div id="countdown-track" class="countdown-track" hidden>
+        <div id="countdown-fill" class="countdown-fill"></div>
+      </div>
+
+      <div class="confirm-actions">
+        <span id="countdown-label" class="countdown-label" hidden></span>
+        <button id="btn-veto" class="btn-action btn-veto" type="button" hidden>
+          <span>Veto</span>
+          <span class="kbd-hint">Esc</span>
+        </button>
+        <button id="btn-cancel" class="btn-action btn-cancel" type="button" hidden>
+          <span>Cancel</span>
+          <span class="kbd-hint">Esc</span>
+        </button>
+        <button id="btn-approve" class="btn-action btn-approve" type="button" hidden>
+          <span>Approve</span>
+          <span class="kbd-hint">↵</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Q&A Answer Card -->
+    <article id="qa-card" class="glass-panel qa-card" aria-label="OpenDive Q&A Answer" hidden>
+      <header class="qa-header">
+        <div id="qa-query" class="qa-query"></div>
+        <div class="qa-meta">
+          <span id="qa-tts" class="tts-badge" hidden>
+            <span class="tts-bars" aria-hidden="true"><span></span><span></span><span></span></span>
+            <span>Speaking</span>
+          </span>
+          <span id="qa-source" class="source-chip" data-source="general">General</span>
+          <button id="qa-close" class="icon-btn" type="button" aria-label="Close Q&A card">✕</button>
+        </div>
+      </header>
+      <div id="qa-answer" class="qa-answer"></div>
+      <div id="qa-citations" class="qa-citations" hidden></div>
+    </article>
+  </main>
+
+  <script type="module" src="./js/hud_pill.js"></script>
+</body>
+</html>

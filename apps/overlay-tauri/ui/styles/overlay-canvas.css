@@ -1,0 +1,199 @@
+/* Window 1: overlay-canvas — Always Click-Through Full-Viewport Visual Target Layer */
+
+html,
+body,
+.overlay-root,
+.overlay-svg,
+.overlay-labels {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  background: transparent;
+  overflow: hidden;
+  pointer-events: none !important;
+  user-select: none;
+}
+
+.overlay-svg {
+  display: block;
+}
+
+/* Highlight Group Enter / Exit Spring Motion */
+.od-target-group {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: od-target-enter 260ms var(--od-ease-spring) forwards;
+}
+
+.od-target-group.is-exiting {
+  animation: od-target-exit 220ms ease forwards;
+}
+
+/* Style 1: Ring (Luminous Halo around Target Bounds) */
+.od-shape-ring-glow {
+  fill: rgba(56, 189, 248, 0.06);
+  stroke: url(#od-highlight-grad);
+  stroke-width: 5.5;
+  stroke-opacity: 0.45;
+  filter: url(#od-glow-filter);
+}
+
+.od-shape-ring-main {
+  fill: rgba(56, 189, 248, 0.045);
+  stroke: url(#od-highlight-grad);
+  stroke-width: 2.4;
+  animation: od-ring-breathe 2.2s ease-in-out infinite;
+}
+
+/* Style 2: Box (Precision HUD Reticle + Corner Brackets) */
+.od-shape-box-fill {
+  fill: rgba(56, 189, 248, 0.075);
+  stroke: url(#od-highlight-grad);
+  stroke-width: 1.5;
+  stroke-opacity: 0.55;
+  stroke-dasharray: 6 4;
+  animation: od-dash-march 14s linear infinite;
+}
+
+.od-shape-box-brackets {
+  fill: none;
+  stroke: #7dd3fc;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  filter: url(#od-glow-filter);
+}
+
+/* Style 3: Pulse (Concentric Expanding Sonar Ripples + Focus Core) */
+.od-shape-pulse-core {
+  fill: rgba(56, 189, 248, 0.08);
+  stroke: url(#od-highlight-grad);
+  stroke-width: 2.2;
+  filter: url(#od-glow-filter);
+}
+
+.od-shape-pulse-wave {
+  fill: none;
+  stroke: #38bdf8;
+  stroke-width: 2;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: od-pulse-ripple 1.75s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.od-shape-pulse-wave.wave-2 {
+  animation-delay: 0.58s;
+  stroke: #818cf8;
+}
+
+/* Curved Bezier Directional Callout Arrow */
+.od-arrow-glow {
+  fill: none;
+  stroke: #38bdf8;
+  stroke-width: 6;
+  stroke-opacity: 0.28;
+  stroke-linecap: round;
+  filter: url(#od-glow-filter);
+}
+
+.od-arrow-path {
+  fill: none;
+  stroke: url(#od-arrow-grad);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 420;
+  stroke-dashoffset: 420;
+  animation: od-arrow-draw 380ms var(--od-ease-spring) forwards;
+}
+
+.od-arrow-origin {
+  fill: #38bdf8;
+  stroke: rgba(255, 255, 255, 0.85);
+  stroke-width: 1.5;
+  filter: url(#od-glow-filter);
+}
+
+/* Step Progress Pill & Floating Callout Label */
+.od-callout {
+  position: fixed;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 340px;
+  padding: 5px 10px 5px 7px;
+  border-radius: 999px;
+  background: rgba(11, 15, 26, 0.88);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 8px 26px rgba(2, 6, 18, 0.58),
+    0 0 20px rgba(56, 189, 248, 0.25);
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none !important;
+  animation: od-callout-enter 240ms var(--od-ease-spring) forwards;
+}
+
+.od-callout.is-exiting {
+  animation: od-target-exit 200ms ease forwards;
+}
+
+.od-step-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.28), rgba(99, 102, 241, 0.28));
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  font-family: var(--od-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #e0f2fe;
+}
+
+.od-callout-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Keyframes */
+@keyframes od-target-enter {
+  0% { opacity: 0; transform: scale(0.92); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes od-target-exit {
+  0% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.96); }
+}
+
+@keyframes od-callout-enter {
+  0% { opacity: 0; transform: translateY(5px) scale(0.95); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes od-ring-breathe {
+  0%, 100% { stroke-opacity: 0.92; }
+  50% { stroke-opacity: 0.55; }
+}
+
+@keyframes od-dash-march {
+  to { stroke-dashoffset: -160; }
+}
+
+@keyframes od-pulse-ripple {
+  0% { transform: scale(0.94); opacity: 0.86; }
+  100% { transform: scale(1.38); opacity: 0; }
+}
+
+@keyframes od-arrow-draw {
+  to { stroke-dashoffset: 0; }
+}

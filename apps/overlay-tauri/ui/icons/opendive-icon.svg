@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="od-bg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="55%" stop-color="#0b1120" />
+      <stop offset="100%" stop-color="#050814" />
+    </linearGradient>
+    <linearGradient id="od-ring-outer" x1="20" y1="20" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="55%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#818cf8" />
+    </linearGradient>
+    <linearGradient id="od-ring-inner" x1="34" y1="28" x2="96" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67e8f9" />
+      <stop offset="100%" stop-color="#6366f1" />
+    </linearGradient>
+    <radialGradient id="od-core-glow" cx="50%" cy="46%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.45" />
+      <stop offset="65%" stop-color="#4f46e5" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#0b1120" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Rounded obsidian squircle -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#od-bg)" />
+  <rect x="8.75" y="8.75" width="110.5" height="110.5" rx="27.25" stroke="rgba(255,255,255,0.12)" stroke-width="1.5" />
+
+  <!-- Ambient sonar glow -->
+  <circle cx="64" cy="64" r="46" fill="url(#od-core-glow)" />
+
+  <!-- Outer sonar aperture arcs -->
+  <path
+    d="M 64 22 A 42 42 0 1 1 25.5 80.5"
+    stroke="url(#od-ring-outer)"
+    stroke-width="5.5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M 24.5 52 A 42 42 0 0 1 51 24"
+    stroke="url(#od-ring-outer)"
+    stroke-width="3.5"
+    stroke-linecap="round"
+    stroke-opacity="0.5"
+  />
+
+  <!-- Inner precision diving aperture -->
+  <circle
+    cx="64"
+    cy="64"
+    r="24"
+    stroke="url(#od-ring-inner)"
+    stroke-width="4"
+    stroke-dasharray="36 14 28 14"
+    stroke-linecap="round"
+  />
+
+  <!-- Diving vector chevron / focal core -->
+  <path
+    d="M 55 59 L 64 70 L 73 59"
+    stroke="#e0f2fe"
+    stroke-width="4.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <circle cx="64" cy="51" r="4" fill="#38bdf8" />
+</svg>

@@ -1,0 +1,170 @@
+//! OpenDive Two-Window Tauri v2 Shell.
+//!
+//! Coordinates:
+//! - Window 1 (`overlay-canvas`): full-monitor transparent borderless overlay
+//!   with `set_ignore_cursor_events(true)` ALWAYS enforced.
+//! - Window 2 (`hud-pill`): compact top-center interactive floating HUD pill.
+//! - macOS 26 Fullscreen Spaces via `tauri-nspanel` v2.1 (`panel_macos.rs`).
+//! - Zero-orphan Python daemon sidecar with open stdin pipe (`sidecar.rs`).
+//! - OS-global hotkey `Ctrl+Space` ONLY (`Cmd+D`/`Ctrl+D` stays scoped strictly
+//!   to `hud-pill` frontend focus and is NEVER registered globally).
+
+pub mod panel_macos;
+pub mod sidecar;
+pub mod tray;
+
+use std::env;
+
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
+    RunEvent, State,
+};
+use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+use crate::panel_macos::{
+    configure_overlay_panels, hide_hud_panel, set_hud_panel_focus, show_hud_panel, HUD_PILL_LABEL,
+    OVERLAY_CANVAS_LABEL,
+};
+use crate::sidecar::{DaemonSidecar, SidecarState, WsHandshake};
+
+/// Only OS-global shortcut registered by OpenDive (never hijack `Cmd+D` / `Ctrl+D`).
+pub const GLOBAL_HOTKEY_LABEL: &str = "Ctrl+Space";
+
+/// Tauri event emitted to `hud-pill` when the user presses global `Ctrl+Space`.
+pub const GLOBAL_HOTKEY_EVENT: &str = "hotkey-ctrl-space";
+
+const HUD_PILL_WIDTH: f64 = 560.0;
+const HUD_PILL_HEIGHT: f64 = 360.0;
+const HUD_PILL_TOP_MARGIN: f64 = 24.0;
+
+/// Return the authenticated loopback WebSocket handshake (`ws_url`, `host`,
+/// `port`, `token`, `protocol_version`) emitted by the Python daemon sidecar.
+#[tauri::command]
+pub fn get_ws_handshake(state: State<'_, SidecarState>) -> Result<WsHandshake, String> {
+    state.handshake()
+}
+
+/// Show the interactive floating `hud-pill` without stealing host app activation.
+#[tauri::command]
+pub fn show_hud_pill(app: AppHandle) -> Result<(), String> {
+    show_hud_panel(&app, false)
+}
+
+/// Hide `hud-pill` from screen.
+#[tauri::command]
+pub fn hide_hud_pill(app: AppHandle) -> Result<(), String> {
+    hide_hud_panel(&app)
+}
+
+/// Toggle key focus on `hud-pill` (used when entering/exiting inline typing mode).
+#[tauri::command]
+pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> {
+    set_hud_panel_focus(&app, focused)
+}
+
+fn configure_window_geometry(app: &AppHandle) -> Result<(), String> {
+    let canvas = app
+        .get_webview_window(OVERLAY_CANVAS_LABEL)
+        .ok_or_else(|| format!("missing window '{}'", OVERLAY_CANVAS_LABEL))?;
+
+    // Hard invariant: overlay-canvas is ALWAYS click-through.
+    canvas
+        .set_ignore_cursor_events(true)
+        .map_err(|err| format!("failed to lock overlay-canvas click-through: {}", err))?;
+
+    let hud = app
+        .get_webview_window(HUD_PILL_LABEL)
+        .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let size = *monitor.size();
+        let pos = *monitor.position();
+        let scale = monitor.scale_factor();
+
+        let _ = canvas.set_position(PhysicalPosition::new(pos.x, pos.y));
+        let _ = canvas.set_size(PhysicalSize::new(size.width, size.height));
+
+        let logical_w = (size.width as f64) / scale;
+        let logical_x = ((pos.x as f64) / scale) + ((logical_w - HUD_PILL_WIDTH) / 2.0).max(0.0);
+        let logical_y = ((pos.y as f64) / scale) + HUD_PILL_TOP_MARGIN;
+        let _ = hud.set_size(LogicalSize::new(HUD_PILL_WIDTH, HUD_PILL_HEIGHT));
+        let _ = hud.set_position(LogicalPosition::new(logical_x, logical_y));
+    }
+
+    Ok(())
+}
+
+fn register_global_ctrl_space(app: &AppHandle) -> Result<(), String> {
+    // SPEC §3.4 / §3.6: register ONLY Ctrl+Space as an OS-global shortcut.
+    let ctrl_space = Shortcut::new(Some(Modifiers::CONTROL), Code::Space);
+    app.global_shortcut()
+        .on_shortcut(ctrl_space, |app_handle, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                let _ = show_hud_panel(app_handle, true);
+                let _ = app_handle.emit_to(HUD_PILL_LABEL, GLOBAL_HOTKEY_EVENT, ());
+            }
+        })
+        .map_err(|err| format!("failed to register global {} shortcut: {}", GLOBAL_HOTKEY_LABEL, err))
+}
+
+fn init_daemon_sidecar(app: &AppHandle) {
+    let state = app.state::<SidecarState>();
+    if matches!(env::var("OPENDIVE_SKIP_SIDECAR").ok().as_deref(), Some("1") | Some("true")) {
+        state.set_error("sidecar skipped via OPENDIVE_SKIP_SIDECAR=1".to_string());
+        return;
+    }
+    match DaemonSidecar::spawn() {
+        Ok(sidecar) => state.set_sidecar(sidecar),
+        Err(err) => {
+            eprintln!("[opendive-overlay] sidecar startup warning: {}", err);
+            state.set_error(err);
+        }
+    }
+}
+
+/// Build and run the two-window Tauri v2 application.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let mut builder = tauri::Builder::default()
+        .manage(SidecarState::default())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![]),
+        ));
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.plugin(tauri_nspanel::init());
+    }
+
+    let app = builder
+        .invoke_handler(tauri::generate_handler![
+            get_ws_handshake,
+            show_hud_pill,
+            hide_hud_pill,
+            set_hud_focus
+        ])
+        .setup(|app| {
+            let handle = app.handle();
+            init_daemon_sidecar(handle);
+            configure_window_geometry(handle).map_err(std::io::Error::other)?;
+            configure_overlay_panels(handle).map_err(std::io::Error::other)?;
+            tray::setup_tray(handle)?;
+            if let Err(err) = register_global_ctrl_space(handle) {
+                eprintln!("[opendive-overlay] global shortcut warning: {}", err);
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building OpenDive Tauri shell");
+
+    app.run(|app_handle, event| {
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            if let Some(sidecar) = app_handle.try_state::<SidecarState>() {
+                sidecar.shutdown();
+            }
+        }
+    });
+}
