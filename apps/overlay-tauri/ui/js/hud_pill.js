@@ -82,11 +82,11 @@ function createHud(stage, client, timers = window) {
   let focused = document.hasFocus();
   let canvas, frame, lastDraw, lastWinW = 0, lastWinH = 0;
 
-  function syncWindowSize(hasSheet, isBar) {
+  function syncWindowSize(hasSheet, isBar, stackedBar) {
     const tauriInvoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
     if (typeof tauriInvoke !== "function") return;
     const width = hasSheet ? 540 : (isBar ? 524 : 160);
-    const height = hasSheet ? 300 : (isBar ? 52 : 28);
+    const height = hasSheet ? 300 : (stackedBar ? 86 : (isBar ? 48 : 28));
     if (width === lastWinW && height === lastWinH) return;
     lastWinW = width;
     lastWinH = height;
@@ -190,7 +190,11 @@ function createHud(stage, client, timers = window) {
     transcript.textContent = (showStep && step.label) || text;
     transcript.title = transcript.textContent;
     transcript.scrollLeft = partial && listening ? transcript.scrollWidth : 0;
-    syncWindowSize(Boolean(pending || answer || paused), Boolean(active || command || feedback));
+    syncWindowSize(
+      Boolean(pending || answer || paused),
+      Boolean(active || command || feedback),
+      Boolean(active && command),
+    );
   }
 
   function clearConfirm() {
@@ -299,6 +303,7 @@ function createHud(stage, client, timers = window) {
         if (state !== "AWAITING_CONFIRM") clearConfirm();
         if (state !== "EXECUTING") step = null;
         if (state !== "IDLE") answer = feedback = false;
+        if (state === "ROUTING" || state === "EXECUTING") command = false;
         if (state === "IDLE" || state === "ARMED") {
           partial = false;
           if (state === "IDLE" || event.trigger_source !== "typed") text = "";
@@ -365,13 +370,19 @@ function createHud(stage, client, timers = window) {
   function dismiss() { answer = feedback = false; render(); }
   function resignKey() { focused = false; lastEsc = -Infinity; if (command) setCommand(false); }
 
-  $("btn-command").onclick = () => setCommand(true);
+  $("btn-command").onclick = () => {
+    setCommand(true);
+    client.sendHudFocusChanged(true);
+  };
   $("btn-mode").onclick = () => {
     const order = allowDrive ? ["dry_run", "background", "guide", "drive"] : ["dry_run", "background", "guide"];
     const next = order[(order.indexOf(execMode) + 1) % order.length];
     if (typeof client.sendSetMode === "function") client.sendSetMode(next, scopedApp);
   };
-  $("command-close").onclick = () => setCommand(false);
+  $("command-close").onclick = () => {
+    setCommand(false);
+    if (state === "ARMED") client.sendAbortRequest("user_click");
+  };
   $("btn-abort").onclick = () => client.sendAbortRequest("user_click");
   $("btn-approve").onclick = () => decide("approve");
   $("btn-veto").onclick = () => decide("veto");
@@ -406,10 +417,14 @@ function createHud(stage, client, timers = window) {
       setCommand(!command);
     } else if (event.key === "Escape") {
       event.preventDefault();
-      if (command) setCommand(false);
-      else if (pending) decide(pending.risk === "red" ? "cancel" : "veto");
+      if (command) {
+        setCommand(false);
+        if (state === "ARMED") client.sendAbortRequest("hotkey");
+      } else if (pending) decide(pending.risk === "red" ? "cancel" : "veto");
       else if (answer) dismiss();
-      else if (state !== "IDLE" && !finished) {
+      else if (state === "ARMED") {
+        client.sendAbortRequest("hotkey");
+      } else if (state !== "IDLE" && !finished) {
         const now = performance.now();
         if (now - lastEsc <= 450) {
           lastEsc = -Infinity;

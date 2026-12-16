@@ -1,13 +1,16 @@
-"""Live provider connectivity & 68-byte 1x1 PNG vision probe for ``opendive doctor --ping``."""
+"""Live provider connectivity, 1x1 PNG vision probe, and plain-English status dashboard."""
 
 from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 from collections.abc import Mapping
 from typing import Any
 
 from opendive_audio.whisper_stt import find_whisper_cli_and_model
+from opendive_daemon.doctor import DoctorReport
+from opendive_daemon.local_llm_manager import diagnose_router_readiness
 from opendive_mcp.byom import (
     DEFAULT_ANTHROPIC_URL,
     DEFAULT_GEMINI_URL,
@@ -16,6 +19,115 @@ from opendive_mcp.byom import (
     probe_vision_capability,
 )
 from opendive_mcp.visual_planner import resolve_vision_planner_endpoint
+from opendive_protocol.config import OpenDiveConfig
+
+
+def build_status_snapshot(
+    config: OpenDiveConfig,
+    report: DoctorReport,
+    *,
+    env: Mapping[str, str] | None = None,
+    probe_local: bool = True,
+) -> dict[str, Any]:
+    """Build a concise 5-component readiness snapshot for humans & JSON output."""
+    source = os.environ if env is None else env
+    w_bin, w_model = find_whisper_cli_and_model()
+    if w_bin is not None and w_model is not None:
+        voice = {"ok": True, "summary": f"whisper.cpp ({w_model.name})", "fix": ""}
+    else:
+        voice = {
+            "ok": False,
+            "summary": "Moonshine fallback (lower accuracy)",
+            "fix": "Run: uv run opendive doctor --fix",
+        }
+
+    audio_chk = next((c for c in report.checks if c.name == "audio_input"), None)
+    configured_mic = config.audio.input_device or "System Default"
+    if audio_chk is not None and audio_chk.status == "ok":
+        mic_summary = f"{configured_mic} ({audio_chk.summary})"
+        mic_ok = True
+        mic_fix = "Test live recording: uv run opendive setup --test-mic"
+    elif audio_chk is not None:
+        mic_summary = f"{configured_mic} — {audio_chk.summary}"
+        mic_ok = False
+        mic_fix = audio_chk.remediation or "Run: uv run opendive setup --test-mic"
+    else:
+        mic_summary = configured_mic
+        mic_ok = True
+        mic_fix = "Test live recording: uv run opendive setup --test-mic"
+
+    llama_state = diagnose_router_readiness(config)
+    if llama_state.ready:
+        router = {"ok": True, "summary": f"{llama_state.title} — {llama_state.detail}", "fix": ""}
+    elif llama_state.code == "local_llama_stopped":
+        router = {
+            "ok": True,
+            "summary": "Kev-4B + llama-server installed (auto-starts automatically when HUD launches)",
+            "fix": "",
+        }
+    else:
+        router = {"ok": False, "summary": llama_state.title, "fix": llama_state.action_hint}
+
+    v_ep = resolve_vision_planner_endpoint(env=source, probe_local=probe_local)
+    if v_ep is not None:
+        label = (
+            f"ChatGPT Subscription via Codex CLI -> {v_ep.model}"
+            if v_ep.wire_format == "codex_cli"
+            else f"{v_ep.provider} -> {v_ep.model}"
+        )
+        vision = {"ok": True, "summary": label, "fix": ""}
+    else:
+        vision = {
+            "ok": False,
+            "summary": "Not wired (needed for full visual PC & browser control)",
+            "fix": "Run: npm i -g @openai/codex && codex login (or add OPENAI_API_KEY / GEMINI_API_KEY)",
+        }
+
+    missing_mcp = [b for b in ("ocu", "npx", "node") if not shutil.which(b)]
+    if not missing_mcp:
+        desktop = {"ok": True, "summary": "ocu + npx + node ready", "fix": ""}
+    else:
+        desktop = {
+            "ok": False,
+            "summary": f"Missing: {', '.join(missing_mcp)}",
+            "fix": "Run: npm i -g open-computer-use (and ensure Node.js is on PATH)",
+        }
+
+    return {
+        "voice_stt": voice,
+        "microphone": {"ok": mic_ok, "summary": mic_summary, "fix": mic_fix},
+        "fast_router": router,
+        "vision_brain": vision,
+        "desktop_control": desktop,
+    }
+
+
+def format_status_dashboard(
+    config: OpenDiveConfig,
+    report: DoctorReport,
+    *,
+    env: Mapping[str, str] | None = None,
+    probe_local: bool = True,
+) -> str:
+    """Render a plain-English 5-item status dashboard for ``opendive doctor``."""
+    snap = build_status_snapshot(config, report, env=env, probe_local=probe_local)
+    rows = [
+        ("1. Voice (STT)    ", snap["voice_stt"]),
+        ("2. Microphone     ", snap["microphone"]),
+        ("3. Fast Router    ", snap["fast_router"]),
+        ("4. Vision Brain   ", snap["vision_brain"]),
+        ("5. Desktop Control", snap["desktop_control"]),
+    ]
+    bar = "=" * 64
+    lines = [bar, "  OpenDive Status Dashboard", bar]
+    for label, item in rows:
+        badge = "OK  " if item["ok"] else "WARN"
+        lines.append(f"  {label}: [{badge}] {item['summary']}")
+        if item.get("fix"):
+            prefix = "Tip" if item["ok"] else "Fix"
+            lines.append(f"                      {prefix}: {item['fix']}")
+    lines.append(bar)
+    return "\n".join(lines)
 
 
 async def run_doctor_ping(env: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -75,4 +187,9 @@ def run_doctor_ping_sync(env: Mapping[str, str] | None = None) -> dict[str, Any]
     return asyncio.run(run_doctor_ping(env=env))
 
 
-__all__ = ["run_doctor_ping", "run_doctor_ping_sync"]
+__all__ = [
+    "build_status_snapshot",
+    "format_status_dashboard",
+    "run_doctor_ping",
+    "run_doctor_ping_sync",
+]

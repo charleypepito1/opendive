@@ -46,6 +46,7 @@ from opendive_router import (
     is_destructive_utterance,
     match_fastpath,
 )
+from opendive_router.safety_gate import blindfold_config_from_safety, check_blindfold
 
 _DICTATION_STOP_PHRASES: frozenset[str] = frozenset(
     {"stop dictating", "stop dictation", "exit dictation", "end dictation"}
@@ -520,11 +521,21 @@ class HeadlessDaemon:
         self, probe: ContextProbe, cleaned: str, trigger_source: TriggerSource,
         stt_ms: float, t_route: float, started: float,
     ) -> DispatchOutcome:
+        explicit_trigger = trigger_source in {
+            TriggerSource.HOTKEY, TriggerSource.CLAP, TriggerSource.TYPED, TriggerSource.CLI,
+        }
+        blindfolded = check_blindfold(probe, blindfold_config_from_safety(self.config.safety)).blocked
         if self.systemone_client is not None:
             try:
                 outcome = self.systemone_client.route_sync(probe)
             except SystemOneError as exc:
                 router_ms = (time.perf_counter() - t_route) * 1000.0
+                destructive, _ = is_destructive_utterance(cleaned)
+                if explicit_trigger and self.agent_loop is not None and not blindfolded and not destructive:
+                    return self._run_live_agent(
+                        cleaned, probe, tier=ExecutionTier.TIER2, trigger_source=trigger_source,
+                        stt_ms=stt_ms, router_ms=router_ms, started=started,
+                    )
                 return self._finish_routing(
                     status="rejected", reason=str(exc), utterance=cleaned, tier="system1",
                     stt_ms=stt_ms, router_ms=router_ms, started=started, stage="error",
@@ -542,6 +553,17 @@ class HeadlessDaemon:
                     stt_ms=stt_ms, router_ms=router_ms, started=started,
                 )
             if not decision.accepted:
+                if (
+                    explicit_trigger
+                    and self.agent_loop is not None
+                    and not decision.blocked_by_blindfold
+                    and not blindfolded
+                    and decision.reason in {"low_choice_prob", "low_margin", "other_or_unclear", "low_directed_prob"}
+                ):
+                    return self._run_live_agent(
+                        cleaned, probe, tier=decision.escalation_tier or ExecutionTier.TIER2,
+                        trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started,
+                    )
                 return self._finish_routing(
                     status="rejected", reason=decision.reason, utterance=cleaned, tier="system1",
                     stt_ms=stt_ms, router_ms=router_ms, started=started, stage="rejected", decision=decision,
@@ -578,6 +600,11 @@ class HeadlessDaemon:
             decision = check_plan_safety(red_plan, probe, self.config.safety)
             return self._pause_for_confirmation(
                 red_plan, decision, probe, trigger_source=trigger_source,
+                stt_ms=stt_ms, router_ms=router_ms, started=started,
+            )
+        if explicit_trigger and self.agent_loop is not None and not blindfolded:
+            return self._run_live_agent(
+                cleaned, probe, tier=ExecutionTier.TIER2, trigger_source=trigger_source,
                 stt_ms=stt_ms, router_ms=router_ms, started=started,
             )
         return self._finish_routing(

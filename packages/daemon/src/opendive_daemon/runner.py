@@ -8,7 +8,9 @@ import json
 import math
 import queue
 import signal
+import sys
 import threading
+import time
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -94,6 +96,8 @@ class AudioPipelineRunner:
         self._stop_event = threading.Event()
         self._pump_thread: threading.Thread | None = None
         self._frames_processed = 0
+        self._armed_since_monotonic: float | None = None
+        self._last_speech_monotonic: float = 0.0
 
     @property
     def frames_processed(self) -> int:
@@ -105,6 +109,11 @@ class AudioPipelineRunner:
         pcm = synthesize_earcon(kind, sample_rate=self.daemon.config.audio.sample_rate)
         self.stream.enqueue_playback(pcm)
 
+    def reset_arm_timer(self) -> None:
+        now = time.monotonic()
+        self._armed_since_monotonic = now
+        self._last_speech_monotonic = now
+
     def process_frame_pair(self, near_160: np.ndarray, far_160: np.ndarray) -> None:
         """Process one 10 ms full-duplex frame pair through AEC3, Branch A, and Branch B."""
         split = self.aec_bridge.process(near_160, far_160)
@@ -115,22 +124,63 @@ class AudioPipelineRunner:
             if clap_evt is not None:
                 prev = self.daemon.fsm.state
                 self.daemon.on_double_clap()
+                if prev == DaemonState.IDLE:
+                    self.reset_arm_timer()
                 self.play_earcon("arm" if prev == DaemonState.IDLE else "abort")
 
         if self.speech_branch is not None:
+            cur_state = self.daemon.fsm.state
+            if cur_state == DaemonState.ARMED:
+                now = time.monotonic()
+                if self._armed_since_monotonic is None:
+                    self._armed_since_monotonic = now
+                    self._last_speech_monotonic = now
+                if getattr(self.speech_branch, "_speech_active", False):
+                    self._last_speech_monotonic = now
+                elif (now - self._last_speech_monotonic) >= float(
+                    self.daemon.config.audio.armed_silence_timeout_s
+                ):
+                    self._armed_since_monotonic = None
+                    self.daemon.on_abort("armed_silence_timeout")
+                    cur_state = self.daemon.fsm.state
+            else:
+                self._armed_since_monotonic = None
+
             if (
-                self.daemon.fsm.state in {DaemonState.ARMED, DaemonState.DICTATING}
+                cur_state in {DaemonState.ARMED, DaemonState.DICTATING}
                 and self._frames_processed % 3 == 0
             ):
                 self._emit_audio_level(split.branch_b)
+            was_speech_active = bool(getattr(self.speech_branch, "_speech_active", False))
             utterances = (
                 self.speech_branch.process_frame(
-                    split.branch_b, self.daemon.fsm.state, raw_frame_160=near_160
+                    split.branch_b, cur_state, raw_frame_160=near_160
                 )
                 if isinstance(self.speech_branch, SpeechBranch)
-                else self.speech_branch.process_frame(split.branch_b, self.daemon.fsm.state)
+                else self.speech_branch.process_frame(split.branch_b, cur_state)
             )
+            now_speech_active = bool(getattr(self.speech_branch, "_speech_active", False))
+            if (
+                cur_state == DaemonState.ARMED
+                and was_speech_active
+                and not now_speech_active
+                and not utterances
+            ):
+                self._armed_since_monotonic = None
+                self.daemon.on_abort("empty_transcript")
+                self.play_earcon("unclear")
+                if self.daemon.on_event is not None:
+                    self.daemon.on_event(
+                        ActionResultEvent(
+                            action_id="empty-voice",
+                            status="rejected",
+                            message="Didn't catch that — speak clearly or run `opendive doctor` to check mic",
+                            tier=ExecutionTier.TIER1,
+                            latency_ms=0.0,
+                        )
+                    )
             for utt in utterances:
+                self._armed_since_monotonic = None
                 if self.daemon.on_event is not None:
                     self.daemon.on_event(
                         TranscriptUpdateEvent(
@@ -154,15 +204,28 @@ class AudioPipelineRunner:
                 remember_foreground_window()
 
     def _dispatch_utterance(self, utt: Any) -> None:
-        outcome = self.daemon.on_utterance(
-            utt.text,
-            utt.trigger_source,
-            stt_ms=utt.stt_ms,
-        )
-        if outcome.status in {"executed", "dictated"}:
-            self.play_earcon("confirm")
-        elif outcome.status == "rejected":
-            self.play_earcon("unclear")
+        try:
+            outcome = self.daemon.on_utterance(
+                utt.text,
+                utt.trigger_source,
+                stt_ms=utt.stt_ms,
+            )
+            if outcome.status in {"executed", "dictated"}:
+                self.play_earcon("confirm")
+            elif outcome.status == "rejected":
+                self.play_earcon("unclear")
+        except Exception as exc:
+            self.daemon.on_abort("dispatch_error")
+            if self.daemon.on_event is not None:
+                self.daemon.on_event(
+                    ActionResultEvent(
+                        action_id="err-voice",
+                        status="error",
+                        message=f"Voice command error: {exc}",
+                        tier=ExecutionTier.TIER1,
+                        latency_ms=0.0,
+                    )
+                )
 
     def _emit_audio_level(self, frame: np.ndarray) -> None:
         if self.daemon.on_event is None or frame.size == 0:
@@ -195,7 +258,16 @@ class AudioPipelineRunner:
             except queue.Empty:
                 self.tts.unload_if_idle()
                 continue
-            self._executor.submit(self.process_frame_pair, near_160, far_160).result()
+            try:
+                self._executor.submit(self.process_frame_pair, near_160, far_160).result()
+            except Exception:
+                # Never allow a transient audio/STT error to kill the pump thread permanently.
+                if self.speech_branch is not None:
+                    with contextlib.suppress(Exception):
+                        self.speech_branch.reset()
+                if self.daemon.fsm.state == DaemonState.ARMED:
+                    with contextlib.suppress(Exception):
+                        self.daemon.on_abort("audio_frame_error")
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -359,7 +431,11 @@ def run_headless_loop(
             signal.signal(sig, _handle_signal)
     try:
         if audio_runner is not None:
-            audio_runner.start()
+            try:
+                audio_runner.start()
+            except Exception as exc:
+                audio_runner = None
+                print(f"[opendive] Mic failed to open ({exc}); run `opendive doctor`", file=sys.stderr)
         if commands is not None:
             for cmd in commands:
                 if shutdown.is_set():
@@ -489,15 +565,19 @@ async def run_ws_server_loop(
                         latency_ms=0.0,
                     )
                 )
-        elif (
-            isinstance(event, HudFocusChangedEvent)
-            and event.focused
-            and audio_runner_ref[0] is not None
-            and daemon.fsm.state == DaemonState.IDLE
-        ):
-            daemon._armed_trigger = TriggerSource.HOTKEY
-            _on_daemon_event(daemon.fsm.arm(TriggerSource.HOTKEY, reason="hotkey_ctrl_space"))
-            audio_runner_ref[0].play_earcon("arm")
+        elif isinstance(event, HudFocusChangedEvent) and audio_runner_ref[0] is not None:
+            ar = audio_runner_ref[0]
+            if event.focused:
+                if daemon.fsm.state == DaemonState.IDLE:
+                    daemon._armed_trigger = TriggerSource.HOTKEY
+                    ar.reset_arm_timer()
+                    _on_daemon_event(daemon.fsm.arm(TriggerSource.HOTKEY, reason="hotkey_ctrl_space"))
+                    ar.play_earcon("arm")
+                elif daemon.fsm.state == DaemonState.ARMED:
+                    daemon._armed_trigger = TriggerSource.HOTKEY
+                    ar.reset_arm_timer()
+                    if ar.speech_branch is not None:
+                        ar.speech_branch.reset()
 
     bind_port = config.overlay.ws_port if port is None else port
     server = LoopbackWsServer(
@@ -533,7 +613,20 @@ async def run_ws_server_loop(
 
     try:
         if audio_runner is not None:
-            audio_runner.start()
+            try:
+                audio_runner.start()
+            except Exception as exc:
+                audio_runner = None
+                audio_runner_ref[0] = None
+                _on_daemon_event(
+                    ActionResultEvent(
+                        action_id="startup-audio-err",
+                        status="rejected",
+                        message=f"Mic failed to open ({exc}) — typing still works; run `opendive doctor`",
+                        tier=ExecutionTier.TIER1,
+                        latency_ms=0.0,
+                    )
+                )
         _on_daemon_event(
             ModeChangedEvent(
                 mode=daemon.execution_mode,

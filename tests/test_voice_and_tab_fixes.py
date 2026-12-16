@@ -313,3 +313,127 @@ def test_visual_planner_uses_gpt_6_1_terra_via_codex_cli(monkeypatch: Any, tmp_p
     assert outcome.model == "gpt-6.1-terra"
     assert outcome.step.action == "click"
     assert captured_cmd[1] == "gpt-6.1-terra"
+
+
+def test_armed_silence_timeout_and_empty_speech_never_freeze_bar() -> None:
+    import numpy as np
+
+    from opendive_daemon.headless import HeadlessDaemon
+    from opendive_daemon.runner import AudioPipelineRunner
+    from opendive_protocol.config import OpenDiveConfig
+    from opendive_protocol.events import DaemonState, TriggerSource
+
+    cfg = OpenDiveConfig()
+    cfg = cfg.model_copy(update={"audio": cfg.audio.model_copy(update={"armed_silence_timeout_s": 0.05})})
+    events: list[object] = []
+    daemon = HeadlessDaemon(config=cfg, dry_run=True, on_event=events.append)
+
+    class _SilentBranch:
+        def __init__(self) -> None:
+            self._speech_active = False
+
+        def process_frame(self, frame: np.ndarray, state: DaemonState) -> list[object]:
+            return []
+
+        def reset(self) -> None:
+            self._speech_active = False
+
+    branch = _SilentBranch()
+    runner = AudioPipelineRunner(daemon, speech_branch=branch, enable_earcons=False)  # type: ignore[arg-type]
+    daemon.fsm.arm(TriggerSource.HOTKEY, reason="hotkey")
+    runner._armed_since_monotonic = 0.0
+    runner._last_speech_monotonic = 0.0
+    zeros = np.zeros(160, dtype=np.int16)
+    runner.process_frame_pair(zeros, zeros)
+    assert daemon.fsm.state == DaemonState.IDLE
+
+    # Empty speech finalization also returns cleanly to IDLE with feedback.
+    daemon.fsm.arm(TriggerSource.HOTKEY, reason="hotkey")
+    runner.reset_arm_timer()
+
+    class _EmptyFinalizeBranch:
+        def __init__(self) -> None:
+            self._speech_active = True
+
+        def process_frame(self, frame: np.ndarray, state: DaemonState) -> list[object]:
+            self._speech_active = False
+            return []
+
+        def reset(self) -> None:
+            self._speech_active = False
+
+    runner.speech_branch = _EmptyFinalizeBranch()  # type: ignore[assignment]
+    runner.process_frame_pair(zeros, zeros)
+    assert daemon.fsm.state == DaemonState.IDLE
+    assert any(getattr(e, "type", None) == "action_result" for e in events)
+
+
+def test_explicit_hotkey_low_choice_prob_escalates_to_vision_agent() -> None:
+    from opendive_daemon.agent_backends import AgentRunResult
+    from opendive_daemon.headless import HeadlessDaemon
+    from opendive_protocol.config import ModelThresholds
+    from opendive_protocol.events import ExecutionTier, TriggerSource
+    from opendive_protocol.systemone import ChoiceResult, ScoreResult, SystemOneResult
+    from opendive_router.systemone_client import SystemOneCallOutcome
+
+    class _UncertainRouter:
+        def route_sync(self, probe: object) -> SystemOneCallOutcome:
+            return SystemOneCallOutcome(
+                result=SystemOneResult(
+                    model="kev-4b-q4_k_m",
+                    provider="local",
+                    noul_answers={
+                        "is_directed_command": 0.95,
+                        "has_arguments": 0.10,
+                        "needs_tier2_agent": 0.60,
+                    },
+                    choice_answers={
+                        "intent": ChoiceResult(
+                            choice="other_or_unclear",
+                            confidence=0.32,
+                            probabilities={"other_or_unclear": 0.32, "multi_step_task": 0.30},
+                            top1_prob=0.32,
+                            top2_prob=0.30,
+                            margin=0.02,
+                        )
+                    },
+                    score_answers={
+                        "risk_level": ScoreResult(score=0.05, level_index=0, probabilities=[0.9, 0.05, 0.05])
+                    },
+                ),
+                provider="local",
+                model="kev-4b-q4_k_m",
+                thresholds=ModelThresholds(directed_min=0.50, choice_min=0.45, margin_min=0.15),
+                latency_ms=12.0,
+            )
+
+    called: list[str] = []
+
+    class _FakeAgent:
+        async def run_task(self, utterance: str, probe: object, **kwargs: object) -> AgentRunResult:
+            called.append(utterance)
+            return AgentRunResult(status="ok", tier=ExecutionTier.TIER2, message="found crypto video")
+
+    daemon = HeadlessDaemon(
+        systemone_client=_UncertainRouter(),  # type: ignore[arg-type]
+        agent_loop=_FakeAgent(),  # type: ignore[arg-type]
+        dry_run=True,
+    )
+    outcome = daemon.on_utterance("look up a video about crypto", TriggerSource.HOTKEY)
+    assert outcome.status == "executed"
+    assert called == ["look up a video about crypto"]
+
+
+def test_status_dashboard_renders_all_five_plain_english_sections() -> None:
+    from opendive_daemon.doctor import run_doctor
+    from opendive_daemon.doctor_ping import format_status_dashboard
+    from opendive_protocol.config import OpenDiveConfig
+
+    cfg = OpenDiveConfig()
+    report = run_doctor(
+        cfg,
+        probe_overrides={"audio_devices": [{"name": "USB Mic", "max_input_channels": 1, "is_default_input": True}]},
+    )
+    text = format_status_dashboard(cfg, report, probe_local=False)
+    for label in ("1. Voice (STT)", "2. Microphone", "3. Fast Router", "4. Vision Brain", "5. Desktop Control"):
+        assert label in text

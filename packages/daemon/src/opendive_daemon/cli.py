@@ -184,7 +184,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         import json as _json
 
         from opendive_daemon.doctor import run_doctor
-        from opendive_daemon.doctor_ping import run_doctor_ping_sync
+        from opendive_daemon.doctor_ping import (
+            build_status_snapshot,
+            format_status_dashboard,
+            run_doctor_ping_sync,
+        )
+        from opendive_daemon.user_config import resolve_default_config_path
 
         if args.fix:
             from opendive_daemon.whisper_installer import install_whisper_local
@@ -194,20 +199,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"Whisper install error: {fix_res.get('error')}", file=sys.stderr)
                 return EXIT_ERROR
 
-        cfg = load_config(args.config) if args.config is not None else OpenDiveConfig()
+        cfg_path = resolve_default_config_path(args.config)
+        cfg = load_config(cfg_path) if cfg_path is not None else OpenDiveConfig()
         report = run_doctor(cfg)
         if args.ping or args.fix:
             ping_data = run_doctor_ping_sync()
             if args.as_json:
                 merged = _json.loads(report.to_json())
+                merged["dashboard"] = build_status_snapshot(cfg, report)
                 merged["ping"] = ping_data
                 print(_json.dumps(merged, indent=2))
             else:
+                print(format_status_dashboard(cfg, report))
+                print()
                 print(report.format_text())
                 print("\nLive Runtime & Vision Ping:")
                 print(_json.dumps(ping_data, indent=2))
         else:
-            print(report.to_json() if args.as_json else report.format_text())
+            if args.as_json:
+                merged = _json.loads(report.to_json())
+                merged["dashboard"] = build_status_snapshot(cfg, report)
+                print(_json.dumps(merged, indent=2))
+            else:
+                print(format_status_dashboard(cfg, report))
+                print()
+                print(report.format_text())
         return EXIT_OK if report.ok else EXIT_ERROR
 
     if args.command == "mcp":

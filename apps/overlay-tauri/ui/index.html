@@ -36,6 +36,8 @@
       const current = hud.getState();
       if (current.commandOpen && current.isHudFocused) {
         hud.setCommand(false);
+        if (current.state === "ARMED") client.sendAbortRequest("hotkey");
+        else client.sendHudFocusChanged(false);
         return;
       }
       hud.focus();
