@@ -1,401 +1,389 @@
-/**
- * Window 2: hud-pill controller.
- *
- * Frosted glassmorphic HUD driving state glow, 12-band audio waveform,
- * streaming transcript, Tier 0 flash, Cmd/Ctrl+D inline command bar,
- * Yellow countdown veto bar, Red approve/cancel modal, Q&A answer card,
- * sensitive-app blindfold lock, action results, and abort/focus events.
- */
-
-import { OpenDiveWsClient } from "./ws_client.js";
-
-const BAND_COUNT = 12;
-const DOUBLE_ESC_WINDOW_MS = 450;
-
-const STATE_LABELS = Object.freeze({
-  IDLE: "IDLE",
-  ARMED: "ARMED",
-  ROUTING: "ROUTING",
-  AWAITING_CONFIRM: "CONFIRM",
-  EXECUTING: "EXECUTING",
-  DICTATING: "DICTATING",
-});
-
-const SOURCE_LABELS = Object.freeze({ ax: "AX", dom: "DOM", vision: "Vision", general: "General" });
-const ACTIVE_ABORT_STATES = new Set(["ARMED", "ROUTING", "AWAITING_CONFIRM", "EXECUTING", "DICTATING"]);
-
-const $ = (id) => (typeof document !== "undefined" ? document.getElementById(id) : null);
-const els = {
-  stage: $("hud-stage"),
-  stateBadge: $("state-badge"),
-  waveform: $("waveform"),
-  waveformBars: typeof document !== "undefined" ? Array.from(document.querySelectorAll("#waveform .waveform-bar")) : [],
-  transcriptText: $("transcript-text"),
-  tier0Badge: $("tier0-badge"),
-  tier0Summary: $("tier0-summary"),
-  tier0Latency: $("tier0-latency"),
-  resultChip: $("result-chip"),
-  resultMessage: $("result-message"),
-  resultMeta: $("result-meta"),
-  btnCommand: $("btn-command"),
-  btnAbort: $("btn-abort"),
-  commandBar: $("command-bar"),
-  commandInput: $("command-input"),
-  blindfoldPill: $("blindfold-pill"),
-  blindfoldApp: $("blindfold-app"),
-  blindfoldMessage: $("blindfold-message"),
-  confirmCard: $("confirm-card"),
-  confirmRiskTag: $("confirm-risk-tag"),
-  confirmTitle: $("confirm-title"),
-  confirmSummary: $("confirm-summary"),
-  confirmDetails: $("confirm-details"),
-  countdownTrack: $("countdown-track"),
-  countdownFill: $("countdown-fill"),
-  countdownLabel: $("countdown-label"),
-  btnVeto: $("btn-veto"),
-  btnCancel: $("btn-cancel"),
-  btnApprove: $("btn-approve"),
-  qaCard: $("qa-card"),
-  qaQuery: $("qa-query"),
-  qaTts: $("qa-tts"),
-  qaSource: $("qa-source"),
-  qaClose: $("qa-close"),
-  qaAnswer: $("qa-answer"),
-  qaCitations: $("qa-citations"),
-};
-
-const uiState = {
-  daemonState: "IDLE",
-  isHudFocused: typeof document !== "undefined" ? document.hasFocus() : false,
-  commandOpen: false,
-  activeConfirm: null,
-  countdownRaf: null,
-  tier0Timer: null,
-  resultTimer: null,
-  lastEscMs: 0,
-  targetBands: new Float32Array(BAND_COUNT).fill(0.16),
-  currentBands: new Float32Array(BAND_COUNT).fill(0.16),
-  isSpeech: false,
-  waveformRaf: null,
-};
-
-let client = null;
-
-function clamp01(value) {
-  return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0));
-}
-
-function resampleBands(rawBands, peak) {
-  const out = new Float32Array(BAND_COUNT);
-  if (!Array.isArray(rawBands) || rawBands.length === 0) {
-    const level = clamp01(peak);
-    for (let i = 0; i < BAND_COUNT; i += 1) {
-      const bell = Math.sin(((i + 0.5) / BAND_COUNT) * Math.PI);
-      out[i] = Math.max(0.14, level * (0.45 + 0.55 * bell));
-    }
-    return out;
-  }
-  for (let i = 0; i < BAND_COUNT; i += 1) {
-    const pos = (i / Math.max(1, BAND_COUNT - 1)) * (rawBands.length - 1);
-    const lo = Math.floor(pos);
-    const hi = Math.min(rawBands.length - 1, Math.ceil(pos));
-    const frac = pos - lo;
-    const interp = (Number(rawBands[lo]) || 0) * (1 - frac) + (Number(rawBands[hi]) || 0) * frac;
-    out[i] = Math.max(0.14, clamp01(interp * 0.85 + clamp01(peak) * 0.25));
-  }
-  return out;
-}
-
-function startWaveformLoop() {
-  if (uiState.waveformRaf !== null) return;
-  const tick = (now) => {
-    const idleFloor = uiState.daemonState === "IDLE" ? 0.14 : 0.2;
-    for (let i = 0; i < BAND_COUNT; i += 1) {
-      const breath = uiState.isSpeech ? 0 : Math.sin(now * 0.004 + i * 0.65) * 0.04;
-      const target = Math.max(idleFloor + breath, uiState.targetBands[i]);
-      const curr = uiState.currentBands[i];
-      const next = curr + (target - curr) * (target > curr ? 0.42 : 0.18);
-      uiState.currentBands[i] = next;
-      const bar = els.waveformBars[i];
-      if (bar) bar.style.transform = `scaleY(${next.toFixed(3)})`;
-      if (!uiState.isSpeech && uiState.daemonState === "IDLE") {
-        uiState.targetBands[i] = Math.max(0.14, uiState.targetBands[i] * 0.92);
-      }
-    }
-    uiState.waveformRaf = window.requestAnimationFrame(tick);
+// Shared by the Tauri window and the offline player. Only the host owns a socket.
+function createHud(stage, client, timers = window) {
+  const states = {
+    IDLE: "", ARMED: "Listening", ROUTING: "Routing", EXECUTING: "Working",
+    AWAITING_CONFIRM: "Waiting for confirmation", DICTATING: "Dictating",
   };
-  uiState.waveformRaf = window.requestAnimationFrame(tick);
-}
+  const sources = { ax: "Accessibility", dom: "DOM", vision: "Vision", general: "General" };
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const $ = id => stage.querySelector("#" + id);
 
-function renderStateChanged(event) {
-  const nextState = event.state ?? "IDLE";
-  uiState.daemonState = nextState;
-  els.stage.dataset.state = nextState;
-  els.stateBadge.textContent = STATE_LABELS[nextState] ?? nextState;
-  els.btnAbort.hidden = !ACTIVE_ABORT_STATES.has(nextState);
+  // Static markup only. All daemon content is inserted as text.
+  stage.innerHTML = `
+    <button id="btn-command" aria-label="Type a command" aria-keyshortcuts="Meta+D Control+D">
+      <span><kbd>Ctrl+Space</kbd><kbd>⌘D</kbd></span>
+    </button>
+    <div id="hud-pill" class="hud-strip" role="status" hidden>
+      <canvas id="voice-trace" aria-hidden="true"></canvas>
+      <canvas id="work-trace" aria-hidden="true"></canvas>
+      <b id="state-label"></b>
+      <span id="transcript-text"></span>
+      <code id="step-count"></code>
+      <button id="btn-abort">Stop <kbd>Esc×2</kbd></button>
+    </div>
+    <div id="result" class="hud-strip" role="status" hidden>
+      <b id="result-message"></b><time id="result-meta"></time>
+    </div>
+    <div id="context-strip" class="hud-strip" hidden><span id="context-text"></span></div>
+    <form id="command-bar" class="hud-sheet hud-row" autocomplete="off" hidden>
+      <kbd>⌘D</kbd>
+      <input id="command-input" aria-label="Command" placeholder="Type a command" spellcheck="false">
+      <button type="submit">Run <kbd>↵</kbd></button>
+      <button type="button" id="command-close" aria-label="Close command bar"><kbd>Esc</kbd></button>
+    </form>
+    <section id="confirm-card" class="hud-sheet" role="alertdialog" tabindex="-1"
+             aria-labelledby="confirm-risk confirm-title" aria-describedby="confirm-summary confirm-details" hidden>
+      <div class="confirm-copy" tabindex="0">
+        <header class="hud-row">
+          <strong id="confirm-risk"></strong><h2 id="confirm-title"></h2>
+          <time id="countdown-label"></time>
+        </header>
+        <p id="confirm-summary"></p>
+        <pre id="confirm-details"></pre>
+      </div>
+      <div class="hud-row confirm-actions">
+        <button id="btn-veto">Veto <kbd>Esc</kbd></button>
+        <button id="btn-cancel">Cancel <kbd>Esc</kbd></button>
+        <button id="btn-approve">Approve <kbd>↵</kbd></button>
+      </div>
+      <div id="countdown-track"><div id="countdown-fill"></div></div>
+    </section>
+    <article id="qa-card" class="hud-sheet" hidden>
+      <header class="hud-row">
+        <b id="qa-source"></b><span id="qa-tts">Speaking</span>
+        <button id="qa-close">Dismiss <kbd>Esc</kbd></button>
+      </header>
+      <div class="qa-body" tabindex="0">
+        <p id="qa-answer" role="status"></p>
+        <div id="qa-citations"></div>
+      </div>
+    </article>
+    <section id="blindfold" class="hud-sheet" role="status" hidden>
+      <div class="hud-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="1.5" aria-hidden="true"><path d="M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3"/></svg>
+        <b id="blindfold-app"></b>
+      </div>
+      <p id="blindfold-message"></p>
+    </section>`;
 
-  if (nextState !== "AWAITING_CONFIRM" && uiState.activeConfirm) clearConfirmCard();
-  if (nextState === "IDLE") {
-    uiState.isSpeech = false;
-    els.waveform.classList.remove("is-speech");
-    uiState.targetBands.fill(0.14);
+  const input = $("command-input");
+  const transcript = $("transcript-text");
+  const voice = $("voice-trace"), work = $("work-trace");
+  const levels = new Float32Array(48), target = new Float32Array(48);
+  let state, pending, step, resultTimer, countdownTimer, stepTimer;
+  let command, answer, paused, feedback, finished, lastEsc, text, partial;
+  let focused = document.hasFocus();
+  let canvas, frame, lastDraw;
+
+  function audio(event) {
+    const { bands, peak, is_speech } = event;
+    for (let i = 0; i < target.length; i++) {
+      const pos = i * (bands.length - 1) / (target.length - 1);
+      const lo = Math.floor(pos), f = pos - lo;
+      const band = bands.length ? bands[lo] * (1 - f) + bands[Math.ceil(pos)] * f : peak;
+      target[i] = Math.max(0, Math.min(1, band * .72 + peak * .4)) * (is_speech ? 1 : .28);
+    }
+    if (reduced.matches && canvas === voice) paint(0);
   }
-  if (event.blindfold_active) {
-    renderBlindfoldStatus({
-      active: true,
-      app_name: els.blindfoldApp.textContent || "Protected App",
-      message: event.blindfold_reason || "Screen capture & automation paused",
-    });
-  } else if (event.blindfold_active === false && !els.blindfoldPill.hidden && !event.blindfold_reason) {
-    els.blindfoldPill.hidden = true;
-  }
-}
 
-function renderAudioLevel(event) {
-  uiState.targetBands.set(resampleBands(event.bands, event.peak));
-  uiState.isSpeech = Boolean(event.is_speech || (event.vad_prob ?? 0) >= 0.6);
-  els.waveform.classList.toggle("is-speech", uiState.isSpeech);
-}
-
-function renderTranscriptUpdate(event) {
-  const text = typeof event.text === "string" ? event.text.trim() : "";
-  els.transcriptText.textContent = text || "Listening...";
-  els.transcriptText.classList.toggle("is-partial", !event.is_final);
-  els.transcriptText.classList.toggle("is-final", Boolean(event.is_final));
-  els.transcriptText.title = `${event.source ?? "voice"} • ${Math.round(event.latency_ms ?? 0)}ms`;
-}
-
-function renderTier0Flash(event) {
-  if (uiState.tier0Timer !== null) clearTimeout(uiState.tier0Timer);
-  els.tier0Badge.dataset.risk = event.risk ?? "green";
-  els.tier0Summary.textContent = event.action_summary || event.command || "Tier 0";
-  const ms = Number.isFinite(event.latency_ms) ? event.latency_ms.toFixed(1) : "0.0";
-  els.tier0Latency.textContent = `${ms}ms`;
-  els.tier0Badge.hidden = false;
-  uiState.tier0Timer = window.setTimeout(() => {
-    els.tier0Badge.hidden = true;
-    uiState.tier0Timer = null;
-  }, 2600);
-}
-
-function renderActionResult(event) {
-  if (uiState.resultTimer !== null) clearTimeout(uiState.resultTimer);
-  els.resultChip.dataset.status = event.status ?? "ok";
-  els.resultMessage.textContent = event.message || event.status || "Done";
-  els.resultMeta.textContent = `${event.tier ?? "tier1"} · ${Math.round(Number(event.latency_ms ?? 0))}ms`;
-  els.resultChip.hidden = false;
-  uiState.resultTimer = window.setTimeout(() => {
-    els.resultChip.hidden = true;
-    uiState.resultTimer = null;
-  }, 3500);
-}
-
-function clearConfirmCard() {
-  if (uiState.countdownRaf !== null) {
-    window.cancelAnimationFrame(uiState.countdownRaf);
-    uiState.countdownRaf = null;
-  }
-  uiState.activeConfirm = null;
-  els.confirmCard.hidden = true;
-  els.confirmCard.classList.remove("risk-yellow", "risk-red");
-  delete els.stage.dataset.confirmRisk;
-}
-
-function renderConfirmRequest(event) {
-  clearConfirmCard();
-  const isRed = event.risk === "red";
-  uiState.activeConfirm = event;
-  els.stage.dataset.confirmRisk = event.risk;
-  els.confirmCard.classList.add(isRed ? "risk-red" : "risk-yellow");
-  els.confirmRiskTag.textContent = isRed ? "RED CONFIRM" : "YELLOW VETO";
-  els.confirmTitle.textContent = event.title || "Confirm Action";
-  els.confirmSummary.textContent = event.summary || "";
-
-  const details = typeof event.details === "string" ? event.details.trim() : "";
-  els.confirmDetails.textContent = details;
-  els.confirmDetails.hidden = details.length === 0;
-
-  els.btnVeto.hidden = isRed;
-  els.btnApprove.hidden = !isRed;
-  els.btnCancel.hidden = !isRed;
-  els.countdownTrack.hidden = isRed;
-  els.countdownLabel.hidden = isRed;
-  els.confirmCard.hidden = false;
-
-  if (!isRed) {
-    const durationMs = Math.max(100, Number(event.countdown_ms ?? 2000));
-    const startedAt = performance.now();
-    const step = (now) => {
-      if (!uiState.activeConfirm || uiState.activeConfirm.action_id !== event.action_id) return;
-      const ratio = Math.max(0, 1 - (now - startedAt) / durationMs);
-      els.countdownFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
-      els.countdownLabel.textContent = `Auto-run in ${((durationMs * ratio) / 1000).toFixed(1)}s`;
-      uiState.countdownRaf = ratio > 0 ? window.requestAnimationFrame(step) : null;
-    };
-    els.countdownFill.style.transform = "scaleX(1)";
-    uiState.countdownRaf = window.requestAnimationFrame(step);
-  }
-}
-
-function submitConfirmDecision(decision) {
-  if (!uiState.activeConfirm) return;
-  const actionId = uiState.activeConfirm.action_id;
-  clearConfirmCard();
-  client?.sendConfirmDecision(actionId, decision);
-}
-
-function renderQaAnswer(event) {
-  els.qaQuery.textContent = event.query || "Answer";
-  els.qaAnswer.textContent = event.answer || "";
-  const source = event.source || "general";
-  els.qaSource.dataset.source = source;
-  els.qaSource.textContent = SOURCE_LABELS[source] ?? source.toUpperCase();
-  els.qaTts.hidden = !event.speaking_tts;
-
-  els.qaCitations.replaceChildren();
-  const citations = Array.isArray(event.citations) ? event.citations.filter(Boolean) : [];
-  for (const cite of citations) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "citation-chip";
-    btn.textContent = cite;
-    btn.title = `Click to copy: ${cite}`;
-    btn.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard?.writeText(cite);
-        btn.classList.add("is-copied");
-        const prev = btn.textContent;
-        btn.textContent = "Copied ✓";
-        window.setTimeout(() => {
-          btn.classList.remove("is-copied");
-          btn.textContent = prev;
-        }, 1200);
-      } catch {
-        // Ignore clipboard errors in restricted sandboxes.
+  function paint(ms) {
+    if (!canvas || document.hidden) return;
+    if (!reduced.matches) frame = requestAnimationFrame(paint);
+    if (ms && ms - lastDraw < 1000 / 60 - 1) return;
+    lastDraw = ms;
+    const ctx = canvas.getContext("2d");
+    const wave = canvas === voice;
+    const w = wave ? 48 : 16, h = wave ? 18 : 16;
+    const scale = Math.max(2, devicePixelRatio);
+    if (canvas.width !== Math.round(w * scale)) {
+      canvas.width = Math.round(w * scale);
+      canvas.height = Math.round(h * scale);
+    }
+    ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = ctx.strokeStyle = "#e8e6e3";
+    const tau = Math.PI * 2, sec = ms / 1000;
+    if (wave) {
+      for (let i = 0; i < levels.length; i++) {
+        const speed = target[i] > levels[i] ? .28 : .13;
+        levels[i] += (target[i] - levels[i]) * (reduced.matches ? 1 : speed);
       }
-    });
-    els.qaCitations.appendChild(btn);
-  }
-  els.qaCitations.hidden = citations.length === 0;
-  els.qaCard.hidden = false;
-}
-
-function renderBlindfoldStatus(event) {
-  if (!event.active) {
-    els.blindfoldPill.hidden = true;
-    return;
-  }
-  els.blindfoldApp.textContent = event.app_name || event.matched_rule || "Sensitive App";
-  els.blindfoldMessage.textContent =
-    event.message || "Sensitive application detected — capture and automation paused.";
-  els.blindfoldPill.hidden = false;
-}
-
-function setCommandBarOpen(open) {
-  uiState.commandOpen = open;
-  els.commandBar.hidden = !open;
-  if (open) {
-    els.commandInput.focus();
-    els.commandInput.select();
-  } else {
-    els.commandInput.value = "";
-  }
-}
-
-function handleKeyDown(ev) {
-  const isCmdOrCtrlD = (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "d";
-  if (isCmdOrCtrlD) {
-    if (uiState.isHudFocused || uiState.daemonState === "ARMED") {
-      ev.preventDefault();
-      setCommandBarOpen(!uiState.commandOpen);
-    }
-    return;
-  }
-
-  if (ev.key === "Escape") {
-    if (uiState.commandOpen) {
-      ev.preventDefault();
-      setCommandBarOpen(false);
-      return;
-    }
-    if (uiState.activeConfirm) {
-      ev.preventDefault();
-      submitConfirmDecision(uiState.activeConfirm.risk === "red" ? "cancel" : "veto");
-      return;
-    }
-    const now = performance.now();
-    if (now - uiState.lastEscMs <= DOUBLE_ESC_WINDOW_MS) {
-      uiState.lastEscMs = 0;
-      client?.sendAbortRequest("double_esc");
+      ctx.beginPath();
+      ctx.lineWidth = 1;
+      for (let x = 0; x <= w; x += .25) {
+        const u = x / w, i = u * (levels.length - 1), f = i % 1;
+        const level = levels[Math.floor(i)] * (1 - f) + levels[Math.ceil(i)] * f;
+        const amp = .15 + level * (6.6 * Math.exp(-(((u - .36) / .135) ** 2))
+          + 4.5 * Math.exp(-(((u - .68) / .105) ** 2)));
+        ctx.lineTo(x, 9.5 + amp * (Math.sin(8 * tau * u - 4 * sec) + .17 * Math.sin(13 * tau * u + sec)));
+      }
+      ctx.stroke();
     } else {
-      uiState.lastEscMs = now;
+      // Fit the study's 21-point figure eight into 16px without clipping its head.
+      ctx.translate(8, 8);
+      ctx.scale(16 / 21, 16 / 21);
+      for (let i = 0; i <= 110; i++) {
+        const u = i / 110, a = tau * (sec / 3 + .12 - .85 * (1 - u)), r = .28 + 1.9 * u ** 1.5;
+        ctx.beginPath();
+        ctx.arc(7.65 * Math.sin(a), 4.15 * Math.sin(2 * a), r, 0, tau);
+        ctx.fill();
+      }
     }
-    return;
   }
 
-  if (ev.key === "Enter" && !uiState.commandOpen && uiState.isHudFocused && uiState.activeConfirm?.risk === "red") {
-    ev.preventDefault();
-    submitConfirmDecision("approve");
+  function restart() {
+    cancelAnimationFrame(frame);
+    paint(0);
   }
-}
+  reduced.addEventListener("change", restart);
+  document.addEventListener("visibilitychange", restart);
 
-function handleServerEvent(event) {
-  switch (event.type) {
-    case "state_changed": renderStateChanged(event); break;
-    case "audio_level": renderAudioLevel(event); break;
-    case "transcript_update": renderTranscriptUpdate(event); break;
-    case "tier0_flash": renderTier0Flash(event); break;
-    case "confirm_request": renderConfirmRequest(event); break;
-    case "qa_answer": renderQaAnswer(event); break;
-    case "blindfold_status": renderBlindfoldStatus(event); break;
-    case "action_result": renderActionResult(event); break;
-    case "overlay_highlight":
-    case "overlay_clear":
-      break;
-    default:
-      break;
+  function render() {
+    stage.dataset.state = state;
+    const busy = state !== "IDLE" && !finished;
+    const active = busy && !paused && !pending && !feedback && !answer;
+    const listening = state === "ARMED" || state === "DICTATING";
+    $("btn-command").hidden = busy || paused || pending != null || command || answer || feedback;
+    $("blindfold").hidden = !paused;
+    $("confirm-card").hidden = !pending;
+    $("command-bar").hidden = !command;
+    $("qa-card").hidden = !answer || command || !!pending;
+    $("result").hidden = !feedback || paused || !!pending || answer || command;
+    const context = pending ? text : answer && !command ? $("qa-card").getAttribute("aria-label") : "";
+    $("context-strip").hidden = !context;
+    $("context-text").textContent = context;
+    $("hud-pill").hidden = !active;
+    $("state-label").textContent = states[state];
+    voice.hidden = !listening;
+    work.hidden = listening || state === "AWAITING_CONFIRM";
+    const trace = listening ? voice : work;
+    const next = active && !trace.hidden ? trace : null;
+    if (next !== canvas) {
+      canvas = next;
+      restart();
+    }
+    const showStep = state === "EXECUTING" && step;
+    $("step-count").hidden = !showStep;
+    $("step-count").textContent = showStep ? `${step.step_index ?? 1}/${step.total_steps ?? 1}` : "";
+    transcript.classList.toggle("partial", partial && listening);
+    transcript.textContent = (showStep && step.label) || text;
+    transcript.title = transcript.textContent;
+    transcript.scrollLeft = partial && listening ? transcript.scrollWidth : 0;
   }
-}
 
-function bindInteractions() {
-  els.btnCommand.addEventListener("click", () => setCommandBarOpen(!uiState.commandOpen));
-  els.btnAbort.addEventListener("click", () => client?.sendAbortRequest("user_click"));
-  els.btnVeto.addEventListener("click", () => submitConfirmDecision("veto"));
-  els.btnCancel.addEventListener("click", () => submitConfirmDecision("cancel"));
-  els.btnApprove.addEventListener("click", () => submitConfirmDecision("approve"));
-  els.qaClose.addEventListener("click", () => { els.qaCard.hidden = true; });
+  function clearConfirm() {
+    timers.clearTimeout(countdownTimer);
+    pending = null;
+  }
 
-  els.commandBar.addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    const text = els.commandInput.value.trim();
-    if (!text) return;
-    client?.sendTypedCommand(text, "hud_pill");
-    setCommandBarOpen(false);
+  function confirm(event) {
+    clearConfirm();
+    pending = event;
+    command = answer = feedback = false;
+    input.value = "";
+    const red = event.risk === "red";
+    $("confirm-card").dataset.risk = event.risk;
+    $("confirm-risk").textContent = red ? "Confirm" : "Auto-run";
+    // The risk heading already says “Confirm” on red requests.
+    $("confirm-title").textContent = red ? event.title.replace(/^Confirm\s+/i, "") : event.title;
+    $("confirm-summary").textContent = event.summary;
+    $("confirm-details").textContent = event.details || "";
+    $("confirm-details").hidden = !event.details;
+    $("btn-approve").hidden = $("btn-cancel").hidden = !red;
+    $("btn-veto").hidden = $("countdown-track").hidden = $("countdown-label").hidden = red;
+    stage.querySelector(".confirm-copy").scrollTop = 0;
+    if (red) return;
+    const duration = event.countdown_ms ?? 2000;
+    const end = performance.now() + duration;
+    function tick() {
+      const left = Math.max(0, end - performance.now());
+      $("countdown-label").textContent = (Math.ceil(left / 100) / 10).toFixed(1) + "s";
+      $("countdown-fill").style.transform = `scaleX(${duration ? left / duration : 0})`;
+      // The daemon owns execution. Expiry never sends an approval.
+      if (left > 0) countdownTimer = timers.setTimeout(tick, reduced.matches ? 100 : 32);
+    }
+    tick();
+  }
+
+  function decide(decision) {
+    if (!pending || paused) return;
+    if (client.sendConfirmDecision(pending.action_id, decision)) {
+      clearConfirm();
+      render();
+    }
+  }
+
+  function citation(value, index) {
+    const row = document.createElement("button");
+    row.innerHTML = `<span></span><svg width="14" height="14" viewBox="0 0 16 16"
+      fill="none" stroke="currentColor" aria-hidden="true"><path d="M5.5 5.5h8v9h-8zM3 11H1.5v-9h8V4"/></svg>`;
+    row.firstChild.textContent = String(index + 1).padStart(2, "0");
+    const label = document.createTextNode(value);
+    row.insertBefore(label, row.lastChild);
+    row.title = "Copy citation";
+    let restore;
+    row.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(value);
+        label.data = "Copied";
+        clearTimeout(restore);
+        restore = setTimeout(() => { label.data = value; }, 1100);
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+    };
+    return row;
+  }
+
+  function blindfold(active, app, message) {
+    if (active) {
+      if (!paused) reset();
+      $("blindfold-app").textContent = "Paused for " + (app || "this app");
+      $("blindfold-message").textContent = message || "Screen reading and control will resume when you switch apps.";
+    }
+    paused = active;
+  }
+
+  function reset() {
+    clearConfirm();
+    timers.clearTimeout(stepTimer);
+    timers.clearTimeout(resultTimer);
+    state = "IDLE";
+    step = null;
+    command = answer = feedback = paused = partial = finished = false;
+    lastEsc = -Infinity;
+    text = input.value = "";
+    levels.fill(0);
+    target.fill(0);
+    render();
+  }
+
+  function dispatchEvent(event) {
+    if (paused && !["state_changed", "blindfold_status"].includes(event.type)) return;
+    switch (event.type) {
+      case "blindfold_status":
+        blindfold(event.active, event.app_name, event.message);
+        break;
+      case "state_changed":
+        if (event.blindfold_active && !paused) blindfold(true, event.blindfold_reason);
+        if (event.blindfold_active === false) paused = false;
+        state = event.state;
+        finished = false;
+        lastEsc = -Infinity;
+        if (state !== "AWAITING_CONFIRM") clearConfirm();
+        if (state !== "EXECUTING") step = null;
+        if (state !== "IDLE") answer = feedback = false;
+        if (state === "IDLE" || state === "ARMED") {
+          partial = false;
+          if (state === "IDLE" || event.trigger_source !== "typed") text = "";
+          target.fill(0);
+          levels.fill(0);
+        }
+        break;
+      case "audio_level": audio(event); return;
+      case "transcript_update":
+        text = event.text;
+        partial = !event.is_final;
+        break;
+      case "overlay_highlight":
+        step = event;
+        timers.clearTimeout(stepTimer);
+        if (event.ttl_ms !== 0) stepTimer = timers.setTimeout(() => { step = null; render(); }, event.ttl_ms ?? 3000);
+        break;
+      case "overlay_clear":
+        if (event.target_id == null || event.target_id === step?.target_id) step = null;
+        break;
+      case "confirm_request":
+        confirm(event);
+        render();
+        if (focused) $("confirm-card").focus({ preventScroll: true });
+        return;
+      case "qa_answer":
+        answer = finished = true;
+        $("qa-card").setAttribute("aria-label", event.query);
+        $("qa-source").textContent = sources[event.source];
+        $("qa-tts").hidden = !event.speaking_tts;
+        $("qa-answer").textContent = event.answer;
+        $("qa-citations").replaceChildren(...(event.citations || []).map(citation));
+        stage.querySelector(".qa-body").scrollTop = 0;
+        break;
+      case "tier0_flash":
+      case "action_result":
+        if (pending && event.action_id === pending.action_id) clearConfirm();
+        if (event.type === "action_result") finished = true;
+        feedback = true;
+        $("result-message").textContent = event.action_summary || event.message || event.command || event.status;
+        $("result-meta").textContent = event.latency_ms.toFixed(1) + " ms";
+        timers.clearTimeout(resultTimer);
+        resultTimer = timers.setTimeout(() => { feedback = false; render(); }, event.type === "tier0_flash" ? 2600 : 3500);
+        break;
+      default: return;
+    }
+    render();
+  }
+
+  function setCommand(open) {
+    if (pending || paused) return;
+    command = open;
+    if (!open) input.value = "";
+    render();
+    if (open) input.focus();
+  }
+
+  function dismiss() { answer = feedback = false; render(); }
+  function resignKey() { focused = false; lastEsc = -Infinity; if (command) setCommand(false); }
+
+  $("btn-command").onclick = () => setCommand(true);
+  $("command-close").onclick = () => setCommand(false);
+  $("btn-abort").onclick = () => client.sendAbortRequest("user_click");
+  $("btn-approve").onclick = () => decide("approve");
+  $("btn-veto").onclick = () => decide("veto");
+  $("btn-cancel").onclick = () => decide("cancel");
+  $("qa-close").onclick = dismiss;
+  $("command-bar").onsubmit = event => {
+    event.preventDefault();
+    const value = input.value.trim();
+    if (value && client.sendTypedCommand(value, "hud_pill")) {
+      text = value;
+      partial = false;
+      setCommand(false);
+    }
+  };
+
+  function focus() { focused = true; }
+  window.addEventListener("focus", focus);
+  window.addEventListener("blur", resignKey);
+  window.addEventListener("keydown", event => {
+    if (event.isComposing || event.repeat || event.defaultPrevented) return;
+    if ((focused || state === "ARMED") && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d") {
+      event.preventDefault();
+      setCommand(!command);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      if (command) setCommand(false);
+      else if (pending) decide(pending.risk === "red" ? "cancel" : "veto");
+      else if (answer) dismiss();
+      else if (state !== "IDLE" && !finished) {
+        const now = performance.now();
+        if (now - lastEsc <= 450) {
+          lastEsc = -Infinity;
+          client.sendAbortRequest("double_esc");
+        } else lastEsc = now;
+      }
+    } else if (event.key === "Enter" && focused && pending?.risk === "red"
+               && !event.target.closest("button") && !event.altKey && !event.metaKey && !event.ctrlKey) {
+      event.preventDefault();
+      decide("approve");
+    }
   });
 
-  window.addEventListener("keydown", handleKeyDown);
-  window.addEventListener("focus", () => { uiState.isHudFocused = true; });
-  window.addEventListener("blur", () => { uiState.isHudFocused = false; });
-}
-
-function initHudPill() {
-  bindInteractions();
-  startWaveformLoop();
-
-  client = new OpenDiveWsClient({
-    windowRole: "hud-pill",
-    trackWindowFocus: true,
-    onEvent: (event) => handleServerEvent(event),
-    onHudResignKey: () => {
-      uiState.isHudFocused = false;
-      if (uiState.commandOpen) setCommandBarOpen(false);
-    },
-  });
-
-  window.__OPENDIVE_HUD__ = { client, dispatchEvent: handleServerEvent, getState: () => ({ ...uiState }) };
-  void client.start();
-}
-
-if (typeof document !== "undefined") {
-  initHudPill();
+  reset();
+  return { client, dispatchEvent, reset, focus, resignKey, getState: () => ({
+    daemonState: state, activeConfirm: pending, commandOpen: command, isHudFocused: focused,
+  }) };
 }

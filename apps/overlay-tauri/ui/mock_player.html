@@ -1,444 +1,233 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpenDive Overlay Mock Player — 8-State WS Protocol v1.0 Harness</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenDive · Overlay player</title>
+  <link rel="stylesheet" href="./styles/theme.css">
+  <link rel="stylesheet" href="./styles/hud-pill.css">
+  <link rel="stylesheet" href="./styles/overlay-canvas.css">
   <style>
-    :root {
-      --bg: #0c0f14;
-      --surface: #141923;
-      --surface-2: #1c2331;
-      --border: rgba(255, 255, 255, 0.11);
-      --text: #eef2f8;
-      --muted: #8b97ab;
-      --green: #34d399;
-      --blue: #60a5fa;
-      --yellow: #fbbf24;
-      --red: #f87171;
-      --purple: #a78bfa;
-      --pill-bg: rgba(18, 22, 31, 0.88);
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    }
-
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-
     body {
-      font-family: var(--sans);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) clamp(300px, 26vw, 390px);
+      grid-template-rows: minmax(0, 1fr) auto;
       background: var(--bg);
-      color: var(--text);
-      height: 100vh;
-      display: grid;
-      grid-template-rows: 1fr auto;
-      overflow: hidden;
     }
-
-    .stage-wrap {
-      position: relative;
+    .row { display: flex; align-items: center; gap: 10px; }
+    .push { margin-left: auto; }
+    .glyph { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.5; fill: none; }
+    #viewport { position: relative; min-width: 0; isolation: isolate; background: var(--bg-2); overflow: hidden; }
+    .desktop { color: var(--tx-2); height: 100%; overflow: hidden; user-select: none; }
+    .desktop code { font-size: 12px; }
+    .toolbar {
+      padding: 0 20px;
+      height: 44px;
+      gap: 16px;
+      color: var(--tx-3);
+      background: var(--bg-3);
+      border-bottom: 1px solid var(--line-2);
+    }
+    .toolbar b { color: var(--tx-2); }
+    .divider { width: 1px; height: 16px; background: var(--line-3); }
+    .review {
+      width: min(790px, 88%);
+      margin: clamp(36px, 9vh, 116px) auto 0;
       display: grid;
-      grid-template-columns: 1fr 390px;
+      gap: 22px;
+    }
+    .repo { font-size: 12.5px; color: var(--tx-3); }
+    .repo b { font-weight: 480; color: var(--tx-2); }
+    .subject { align-items: flex-start; gap: 24px; }
+    h1 { color: #c7c5c1; font-weight: 510; letter-spacing: -.033em; font-size: clamp(20px, 1.8vw, 27px); line-height: 1.23; }
+    h1 span { font-weight: 380; color: var(--tx-3); white-space: nowrap; }
+    .description { font-size: 12px; margin-top: 10px; color: var(--tx-3); }
+    .description code { color: var(--tx-2); }
+    .target {
+      display: grid;
+      place-items: center;
+      white-space: nowrap;
+      flex: none;
+      height: 34px;
+      min-width: 94px;
+      padding: 0 13px;
+      border: 1px solid var(--line-3);
+      color: #c7c5c1;
+      background: var(--bg-3);
+      font-weight: 500;
+      font-size: 12.5px;
+    }
+    #btn-send-comment { background: var(--tx); color: var(--bg); border-color: var(--tx); min-width: 130px; }
+    #btn-delete-branch { min-width: 126px; }
+    .tabs { border-bottom: 1px solid var(--line-2); gap: 26px; color: var(--tx-3); font-size: 12.5px; }
+    .tabs .row { height: 40px; gap: 8px; }
+    .tabs .row:first-child { border-bottom: 1px solid var(--tx-2); color: #c7c5c1; }
+    .tabs code { font-size: 11px; color: var(--tx-3); }
+    .editor { border: 1px solid var(--line-2); background: var(--bg-1); }
+    .format { padding: 0 14px; height: 39px; background: var(--bg-3); border-bottom: 1px solid var(--line-2); color: var(--tx-3); gap: 15px; }
+    .format b { color: var(--tx-2); font-size: 12.5px; }
+    .editor p { padding: 17px; min-height: clamp(84px, 14vh, 175px); line-height: 1.7; }
+    .reply { margin-top: 16px; gap: 20px; font-size: 12px; }
+    .reply .glyph { color: var(--tx-3); margin-right: -11px; }
+    .branch { margin-top: 22px; padding: 23px 0; border-block: 1px solid var(--line-2); gap: 14px; }
+    .branch .glyph { color: var(--tx-3); }
+    .branch p { font-size: 12px; margin-top: 3px; color: var(--tx-3); }
+    aside {
+      display: flex;
+      flex-direction: column;
       min-height: 0;
+      border-left: 1px solid var(--line-2);
+      background: var(--bg-1);
     }
-
-    /* Simulated Desktop Viewport + Click-Through Overlay Canvas */
-    .desktop-viewport {
-      position: relative;
-      overflow: hidden;
-      background:
-        radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.12), transparent 45%),
-        radial-gradient(circle at 80% 75%, rgba(167, 139, 250, 0.12), transparent 50%),
-        linear-gradient(160deg, #101622 0%, #0a0d13 100%);
-      border-right: 1px solid var(--border);
-    }
-
-    .mock-window {
-      position: absolute;
-      left: 72px;
-      top: 118px;
-      width: 680px;
-      height: 410px;
-      background: rgba(20, 25, 36, 0.92);
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      border-radius: 12px;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
-      overflow: hidden;
-    }
-
-    .mock-titlebar {
-      height: 36px;
-      background: rgba(255, 255, 255, 0.04);
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 0 14px;
-      font-size: 12px;
-      color: var(--muted);
-    }
-
-    .dot { width: 10px; height: 10px; border-radius: 50%; }
-    .dot.r { background: #ef4444; }
-    .dot.y { background: #f59e0b; }
-    .dot.g { background: #22c55e; }
-
-    .mock-body {
-      padding: 20px;
-      display: grid;
-      gap: 14px;
-      font-size: 13px;
-      color: var(--muted);
-    }
-
-    .mock-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 12px 14px;
-      border-radius: 8px;
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px solid rgba(255, 255, 255, 0.06);
-    }
-
-    .mock-btn {
-      padding: 6px 12px;
-      border-radius: 6px;
-      font-size: 12px;
-      font-weight: 600;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(255, 255, 255, 0.06);
-      color: var(--text);
-    }
-
-    .mock-btn.danger {
-      border-color: rgba(248, 113, 113, 0.45);
-      background: rgba(248, 113, 113, 0.14);
-      color: #fecaca;
-    }
-
-    /* Window 1: overlay-canvas (always click-through) */
-    #overlay-canvas {
-      position: absolute;
-      inset: 0;
+    aside header, .controls, .envelope { padding: 0 18px; flex: none; }
+    aside header { height: 52px; border-bottom: 1px solid var(--line-2); }
+    aside header img { width: 21px; }
+    aside header b { font-size: 14px; letter-spacing: -.035em; }
+    aside header span { color: var(--tx-3); font-size: 12px; }
+    .controls { height: 62px; gap: 18px; }
+    .controls button { gap: 7px; color: var(--tx-2); height: 28px; font-size: 12px; }
+    .controls .glyph { width: 14px; height: 14px; }
+    .controls button:hover, #timeline button:hover, footer button:hover { color: var(--tx); }
+    .controls code { color: var(--tx-3); font-size: 11.5px; }
+    #timeline { flex: none; padding-bottom: 18px; max-height: 36%; overflow: auto; }
+    #timeline button {
       width: 100%;
-      height: 100%;
-      pointer-events: none;
-      z-index: 10;
+      gap: 16px;
+      padding: 0 19px;
+      height: 31px;
+      color: var(--tx-2);
+      font: 11.5px var(--mono);
+      font-variant-numeric: tabular-nums;
     }
-
-    @keyframes pulseRing {
-      0%, 100% { stroke-opacity: 0.95; stroke-width: 3; }
-      50% { stroke-opacity: 0.35; stroke-width: 6; }
-    }
-
-    .hl-pulse { animation: pulseRing 1.1s ease-in-out infinite; }
-
-    /* Window 2: hud-pill (compact interactive top-center panel) */
-    #hud-pill {
-      position: absolute;
-      top: 20px;
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 20;
-      min-width: 320px;
-      max-width: 520px;
-      background: var(--pill-bg);
-      backdrop-filter: blur(18px);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      border-radius: 16px;
-      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.58);
-      padding: 12px 16px;
-      transition: border-color 140ms ease, box-shadow 140ms ease;
-    }
-
-    #hud-pill.state-ARMED { border-color: rgba(96, 165, 250, 0.7); }
-    #hud-pill.state-ROUTING { border-color: rgba(167, 139, 250, 0.7); }
-    #hud-pill.state-EXECUTING { border-color: rgba(52, 211, 153, 0.7); }
-    #hud-pill.state-AWAITING_CONFIRM { border-color: rgba(251, 191, 36, 0.8); }
-    #hud-pill.blindfold-on { border-color: rgba(248, 113, 113, 0.85); }
-
-    .pill-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    .pill-status {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 12px;
-      font-weight: 700;
-      letter-spacing: 0.05em;
-    }
-
-    .state-dot {
-      width: 9px;
-      height: 9px;
-      border-radius: 50%;
-      background: var(--muted);
-    }
-
-    .state-dot.IDLE { background: #64748b; }
-    .state-dot.ARMED { background: var(--blue); box-shadow: 0 0 10px var(--blue); }
-    .state-dot.ROUTING { background: var(--purple); box-shadow: 0 0 10px var(--purple); }
-    .state-dot.EXECUTING { background: var(--green); box-shadow: 0 0 10px var(--green); }
-    .state-dot.AWAITING_CONFIRM { background: var(--yellow); box-shadow: 0 0 10px var(--yellow); }
-    .state-dot.DICTATING { background: #38bdf8; box-shadow: 0 0 10px #38bdf8; }
-
-    .badge {
-      font-family: var(--mono);
-      font-size: 11px;
-      padding: 2px 7px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.08);
-      color: var(--muted);
-    }
-
-    .badge.green { background: rgba(52, 211, 153, 0.18); color: var(--green); }
-    .badge.yellow { background: rgba(251, 191, 36, 0.18); color: var(--yellow); }
-    .badge.red { background: rgba(248, 113, 113, 0.2); color: var(--red); }
-
-    .pill-body {
-      margin-top: 10px;
-      display: grid;
-      gap: 10px;
-      font-size: 13px;
-      line-height: 1.45;
-    }
-
-    .waveform {
-      display: flex;
-      align-items: flex-end;
-      gap: 4px;
-      height: 28px;
-      padding: 4px 2px;
-    }
-
-    .wave-bar {
+    #timeline code { color: var(--tx-4); min-width: 2ch; }
+    #timeline [aria-current="true"] { box-shadow: inset 2px 0 var(--tx); color: var(--tx); background: var(--line); }
+    #timeline [aria-current="true"] code { color: var(--tx-2); }
+    .envelope { border-block: 1px solid var(--line-2); height: 39px; font-size: 12px; }
+    .envelope code { font-size: 11px; color: var(--tx-3); }
+    #json-view {
       flex: 1;
-      border-radius: 3px;
-      background: linear-gradient(180deg, #93c5fd, #3b82f6);
-      min-height: 4px;
-      transition: height 90ms ease;
-    }
-
-    .transcript {
-      font-size: 14px;
-      color: var(--text);
-    }
-
-    .transcript.partial { color: #cbd5e1; font-style: italic; }
-
-    .card-box {
-      padding: 10px 12px;
-      border-radius: 10px;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(255, 255, 255, 0.09);
-      display: grid;
-      gap: 6px;
-    }
-
-    .card-box.yellow { border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.08); }
-    .card-box.red { border-color: rgba(248, 113, 113, 0.55); background: rgba(248, 113, 113, 0.1); }
-    .card-box.green { border-color: rgba(52, 211, 153, 0.45); background: rgba(52, 211, 153, 0.08); }
-
-    .progress-track {
-      height: 6px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.12);
-      overflow: hidden;
-    }
-
-    .progress-fill {
-      height: 100%;
-      width: 68%;
-      background: var(--yellow);
-      border-radius: 999px;
-    }
-
-    .card-actions {
-      display: flex;
-      gap: 8px;
-      margin-top: 4px;
-    }
-
-    .pill-btn {
-      font-size: 12px;
-      font-weight: 600;
-      padding: 6px 11px;
-      border-radius: 7px;
-      border: 1px solid rgba(255, 255, 255, 0.18);
-      background: rgba(255, 255, 255, 0.08);
-      color: var(--text);
-      cursor: pointer;
-    }
-
-    .pill-btn.primary { background: #dc2626; border-color: #ef4444; }
-
-    /* Inspector Panel */
-    .inspector {
-      background: var(--surface);
-      display: grid;
-      grid-template-rows: auto auto 1fr;
-      min-height: 0;
-    }
-
-    .inspector-head {
-      padding: 12px 14px;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 12px;
-      font-weight: 700;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-      color: var(--muted);
-    }
-
-    .timeline {
-      padding: 8px 10px;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      max-height: 120px;
-      overflow-y: auto;
-    }
-
-    .step-chip {
-      font-family: var(--mono);
-      font-size: 11px;
-      padding: 4px 8px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      background: var(--surface-2);
-      color: var(--muted);
-      cursor: pointer;
-    }
-
-    .step-chip.active {
-      border-color: var(--blue);
-      color: var(--text);
-      background: rgba(96, 165, 250, 0.16);
-    }
-
-    pre#json-view {
-      margin: 0;
-      padding: 12px 14px;
       overflow: auto;
-      font-family: var(--mono);
+      padding: 16px 18px;
+      background: var(--bg);
       font-size: 11.5px;
-      line-height: 1.5;
-      color: #cbd5e1;
-      background: #0d1118;
+      line-height: 1.75;
+      color: var(--tx-2);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      tab-size: 2;
     }
-
-    /* Bottom Control Bar */
-    .control-bar {
-      background: var(--surface);
-      border-top: 1px solid var(--border);
-      padding: 10px 14px;
+    #json-view span { color: #d4d1cb; }
+    footer {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      border-top: 1px solid var(--line-2);
+      background: var(--bg-1);
+    }
+    footer button {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
-      justify-content: space-between;
+      justify-content: center;
       gap: 10px;
+      height: 60px;
+      color: var(--tx-2);
+      border-right: 1px solid var(--line-2);
+      font-size: 12.5px;
     }
-
-    .scenario-list, .playback-controls {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      align-items: center;
+    footer code { font-size: 11px; color: var(--tx-4); }
+    footer button[aria-pressed="true"] { color: var(--tx); background: var(--bg-3); box-shadow: inset 0 2px var(--tx); }
+    footer [aria-pressed="true"] code { color: var(--tx-2); }
+    @media (max-height: 750px) {
+      .review { margin-top: 24px; gap: 14px; }
+      .branch { margin-top: 18px; padding: 16px 0; }
+      .editor p { min-height: 64px; padding: 12px; }
+      footer button { height: 44px; }
     }
-
-    button.ctrl {
-      font-size: 12px;
-      font-weight: 600;
-      padding: 6px 10px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--surface-2);
-      color: var(--text);
-      cursor: pointer;
+    @media (max-width: 1050px) {
+      footer { grid-template-columns: repeat(4, 1fr); }
+      footer button { height: 38px; }
+      .review { width: 92%; }
+      .subject { gap: 12px; }
+      .tabs { gap: 14px; }
     }
-
-    button.ctrl:hover { border-color: rgba(255, 255, 255, 0.3); }
-    button.ctrl.active {
-      border-color: var(--blue);
-      background: rgba(96, 165, 250, 0.2);
-      color: #dbeafe;
+    @media (max-width: 800px) {
+      body { grid-template-columns: 1fr; grid-template-rows: minmax(360px, 1fr) 210px auto; overflow: auto; }
+      aside { display: grid; grid-template-columns: 1fr 1.3fr; grid-template-rows: 42px 1fr; border-top: 1px solid var(--line-2); }
+      aside header { display: none; }
+      .envelope, .controls { height: auto; gap: 8px; padding: 0 10px; }
+      .envelope { grid-area: 1 / 2; }
+      #timeline { max-height: none; }
+      #json-view { padding: 10px; }
+      .review { margin-top: 18px; gap: 12px; }
+      .tabs, .description, .reply .glyph, .reply small, .branch p { display: none; }
+      .editor p { min-height: 46px; padding: 8px; }
+      .branch { margin-top: 5px; padding: 10px 0; }
+      footer button { gap: 4px; font-size: 11px; }
     }
   </style>
 </head>
 <body>
-  <div class="stage-wrap">
-    <div class="desktop-viewport" id="viewport">
-      <!-- Mock Desktop App Window underneath the overlay -->
-      <div class="mock-window">
-        <div class="mock-titlebar">
-          <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
-          <span id="mock-window-title">Brave Browser — Pull Requests · opendive/opendive</span>
-        </div>
-        <div class="mock-body">
-          <div class="mock-row">
-            <div><strong>#42</strong> Fix CoreAudio zero-buffer watchdog on macOS 26</div>
-            <span class="mock-btn">Open PR</span>
-          </div>
-          <div class="mock-row">
-            <div><strong>Draft Reply</strong> "LGTM — verified 0 orphans on teardown."</div>
-            <span class="mock-btn">Send Comment</span>
-          </div>
-          <div class="mock-row">
-            <div><strong>Danger Zone</strong> Delete stale staging branch <code>old-spike-s1</code></div>
-            <span class="mock-btn danger">Delete Branch</span>
-          </div>
-        </div>
+  <main id="viewport" aria-label="Desktop preview">
+    <div class="desktop" aria-hidden="true">
+      <div class="toolbar row">
+        <i data-icon="pane"></i><i data-icon="back"></i><i data-icon="next"></i>
+        <span class="divider"></span><b>Pull requests</b>
+        <i class="push" data-icon="search"></i><i data-icon="grid"></i>
       </div>
-
-      <!-- Simulated Tauri Window 1: overlay-canvas (click-through SVG layer) -->
-      <svg id="overlay-canvas" viewBox="0 0 960 600" preserveAspectRatio="none"></svg>
-
-      <!-- Simulated Tauri Window 2: hud-pill (compact interactive panel) -->
-      <div id="hud-pill" class="state-IDLE">
-        <div class="pill-header">
-          <div class="pill-status">
-            <span id="pill-dot" class="state-dot IDLE"></span>
-            <span id="pill-state">IDLE</span>
+      <div class="review">
+        <div class="repo row"><i data-icon="repo"></i> opendive <span>/</span> <b>opendive</b></div>
+        <div class="subject row">
+          <div>
+            <h1>Fix CoreAudio zero-buffer watchdog on macOS 26 <span>#42</span></h1>
+            <p class="description">Merge 2 commits into <code>main</code> from <code>audio/watchdog</code></p>
           </div>
-          <span id="pill-meta" class="badge">v1.0 · ready</span>
+          <span class="target push" id="btn-open-pr-42">Open PR</span>
         </div>
-        <div id="pill-body" class="pill-body">
-          <div style="color: var(--muted); font-size: 12px;">
-            Press <code>Ctrl+Space</code>, double-clap, or click a scenario below.
+        <div class="tabs row">
+          <span class="row"><i data-icon="chat"></i> Discussion <code>3</code></span>
+          <span class="row"><i data-icon="commit"></i> Commits <code>2</code></span>
+          <span class="row"><i data-icon="files"></i> Files changed <code>4</code></span>
+        </div>
+        <div>
+          <div class="editor">
+            <div class="format row">
+              <b>Draft reply</b><i class="push" data-icon="bold"></i><i data-icon="italic"></i>
+              <span class="divider"></span><i data-icon="link"></i><i data-icon="code"></i><i data-icon="attach"></i>
+            </div>
+            <p>Looks good. The input stays in sync after resume.</p>
           </div>
+          <div class="reply row">
+            <i data-icon="check"></i><small>Draft saved</small>
+            <span class="push">Cancel</span><span class="target" id="btn-send-comment">Send Comment</span>
+          </div>
+        </div>
+        <div class="branch row">
+          <i data-icon="branch"></i>
+          <div><code>old-spike-s1</code><p>Stale staging branch</p></div>
+          <span class="target push" id="btn-delete-branch">Delete Branch</span>
         </div>
       </div>
     </div>
-
-    <aside class="inspector">
-      <div class="inspector-head">
-        <span>WS Envelope Inspector</span>
-        <span id="inspector-counter" class="badge">0 / 0</span>
-      </div>
-      <div id="timeline" class="timeline"></div>
-      <pre id="json-view">{}</pre>
-    </aside>
-  </div>
-
-  <footer class="control-bar">
-    <div id="scenario-buttons" class="scenario-list"></div>
-    <div class="playback-controls">
-      <button id="btn-play" class="ctrl" type="button">Play</button>
-      <button id="btn-step" class="ctrl" type="button">Step</button>
-      <button id="btn-reset" class="ctrl" type="button">Reset</button>
+    <div id="overlay-root" class="overlay-root" aria-hidden="true"><svg id="overlay-svg"></svg></div>
+    <div id="hud-stage" class="hud-stage" aria-label="OpenDive"></div>
+  </main>
+  <aside aria-label="Event inspector">
+    <header class="row">
+      <img src="./icons/opendive-icon.svg" alt=""><b>OpenDive</b><span class="push">Event inspector</span>
+    </header>
+    <div class="controls row">
+      <button id="btn-play" class="row"></button>
+      <button id="btn-step" class="row"><i data-icon="step"></i>Step</button>
+      <button id="btn-reset" class="row"><i data-icon="reset"></i>Reset</button>
+      <code class="push" id="inspector-counter"></code>
     </div>
-  </footer>
-
-  <!-- Frozen 8-State Scenario Fixtures (100% validated against schemas/ws_events.schema.json) -->
+    <div id="timeline" aria-label="Events"></div>
+    <div class="envelope row"><b>Envelope</b><code class="push" id="direction"></code></div>
+    <pre id="json-view"></pre>
+  </aside>
+  <footer id="scenario-buttons" aria-label="Scenarios"></footer>
+  <script src="./js/hud_pill.js"></script>
+  <script src="./js/overlay_canvas.js"></script>
   <script id="mock-scenarios" type="application/json">
 {
   "1_idle": [
@@ -976,295 +765,163 @@
   ]
 }
   </script>
-
   <script>
     (() => {
-      const SCENARIO_LABELS = {
-        "1_idle": "1. IDLE",
-        "2_armed_waveform": "2. ARMED Waveform",
-        "3_tier0_flash": "3. Tier-0 Flash",
-        "4_overlay_highlight": "4. SVG Highlight",
-        "5_yellow_veto": "5. Yellow Veto",
-        "6_red_modal": "6. Red Modal",
-        "7_qa_card": "7. Q&A Card",
-        "8_blindfold": "8. Blindfold"
+      const $ = id => document.getElementById(id);
+      const paths = {
+        pane: "M2 4h20v16H2zM9 4v16", back: "M15 5 8 12l7 7", next: "M9 5l7 7-7 7",
+        search: "M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15 15l6 6",
+        grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+        repo: "M5 3h14v18H5zM5 16h14M9 3v7l2-2 2 2V3",
+        chat: "M3 4h18v13H9l-6 4zM7 9h10M7 13h6",
+        commit: "M2 12h6m8 0h6M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+        files: "M8 7h12v14H8zM4 17V3h12", check: "M4 12l5 5L20 6",
+        bold: "M6 4h7a4 4 0 0 1 0 8H6zM6 12h8a4 4 0 0 1 0 8H6z",
+        italic: "M10 4h10M4 20h10M15 4 9 20", code: "M7 6l-6 6 6 6M17 6l6 6-6 6M14 3l-4 18",
+        link: "M10 14l4-4M12 6l2-2a4.25 4.25 0 0 1 6 6l-4 4q-2 2-5 1M12 18l-2 2a4.25 4.25 0 0 1-6-6l4-4q2-2 5-1",
+        attach: "M19 11 10 20a5 5 0 1 1-7-7L13 3a3.5 3.5 0 1 1 5 5l-9 9a2 2 0 0 1-3-3l8-8",
+        branch: "M6 8v8M9 19q9 0 9-11M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+        play: "M6 3v18l14-9z", pause: "M7 3v18M17 3v18",
+        step: "M4 4v16l12-8zM20 4v16", reset: "M4 4v6h6M4 10a8 8 0 1 1 1 7",
       };
+      const icon = name => `<svg viewBox="0 0 24 24" class="glyph" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+      document.querySelectorAll("[data-icon]").forEach(el => {
+        el.innerHTML = icon(el.dataset.icon);
+      });
 
-      const scenarios = JSON.parse(document.getElementById("mock-scenarios").textContent);
-      const scenarioKeys = Object.keys(scenarios);
+      const scenarios = JSON.parse($("mock-scenarios").textContent);
+      const labels = ["Idle", "Listening", "Tier-0 flash", "Highlight", "Yellow veto", "Red confirm", "Answer", "Blindfold"];
+      const previews = [0, 3, 3, 2, 2, 2, 1, 1];
+      const outgoing = new Set(["typed_command", "confirm_decision", "abort_request", "hud_focus_changed"]);
+      let frames, index, playing = false, advance;
+      // Keep the inspected frame visible until Play. Playback uses real HUD and target timers.
+      const timers = {
+        setTimeout: (fn, ms) => playing ? window.setTimeout(fn, ms) : null,
+        clearTimeout: id => window.clearTimeout(id),
+      };
+      const overlay = createOverlay($("overlay-root"), timers);
+      const hud = createHud($("hud-stage"), {
+        sendTypedCommand: (text, source) => emit({ type: "typed_command", text, source }),
+        sendAbortRequest: reason => emit({ type: "abort_request", reason }),
+        sendConfirmDecision: (action_id, decision) => emit({ type: "confirm_decision", action_id, decision }),
+      }, timers);
 
-      const overlaySvg = document.getElementById("overlay-canvas");
-      const hudPill = document.getElementById("hud-pill");
-      const pillDot = document.getElementById("pill-dot");
-      const pillState = document.getElementById("pill-state");
-      const pillMeta = document.getElementById("pill-meta");
-      const pillBody = document.getElementById("pill-body");
-      const timelineEl = document.getElementById("timeline");
-      const jsonView = document.getElementById("json-view");
-      const counterEl = document.getElementById("inspector-counter");
-      const scenarioBtns = document.getElementById("scenario-buttons");
-      const btnPlay = document.getElementById("btn-play");
-      const btnStep = document.getElementById("btn-step");
-      const btnReset = document.getElementById("btn-reset");
-      const mockTitle = document.getElementById("mock-window-title");
-
-      let currentScenario = scenarioKeys[0];
-      let stepIdx = 0;
-      let timerId = null;
-      let activeHighlights = new Map();
-
-      function esc(str) {
-        return String(str).replace(/[&<>"']/g, (ch) => (
-          { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]
-        ));
-      }
-
-      function renderHighlights() {
-        const defs = `
-          <defs>
-            <marker id="od-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa" />
-            </marker>
-          </defs>
-        `;
-        const shapes = [];
-        for (const hl of activeHighlights.values()) {
-          const { x, y, width, height } = hl.bounds;
-          const color = hl.style === "box" ? "#fbbf24" : (hl.style === "pulse" ? "#f87171" : "#60a5fa");
-          const cls = hl.style === "pulse" ? "hl-pulse" : "";
-          const rx = hl.style === "ring" ? 12 : 6;
-          shapes.push(`
-            <rect x="${x - 4}" y="${y - 4}" width="${width + 8}" height="${height + 8}"
-                  rx="${rx}" fill="rgba(96,165,250,0.08)" stroke="${color}" stroke-width="3" class="${cls}" />
-            <rect x="${x - 4}" y="${y - 30}" width="${Math.max(150, hl.label.length * 7.2)}" height="22"
-                  rx="6" fill="rgba(12,15,20,0.92)" stroke="${color}" stroke-width="1" />
-            <text x="${x + 4}" y="${y - 15}" fill="#eef2f8" font-size="11" font-family="sans-serif" font-weight="600">
-              [${hl.step_index}/${hl.total_steps}] ${esc(hl.label)}
-            </text>
-          `);
-          if (hl.arrow_from) {
-            const cx = x + width / 2;
-            const cy = y - 6;
-            const mx = (hl.arrow_from.x + cx) / 2;
-            const my = Math.min(hl.arrow_from.y, cy) - 24;
-            shapes.push(`
-              <path d="M ${hl.arrow_from.x} ${hl.arrow_from.y} Q ${mx} ${my} ${cx} ${cy}"
-                    fill="none" stroke="${color}" stroke-width="2.5" stroke-dasharray="6 4"
-                    marker-end="url(#od-arrow)" />
-            `);
+      function inspect(envelope) {
+        $("direction").textContent = outgoing.has(envelope.event.type) ? "Client → daemon" : "Daemon → client";
+        const view = $("json-view");
+        view.replaceChildren();
+        for (const line of JSON.stringify(envelope, null, 2).split("\n")) {
+          const split = line.indexOf(": ");
+          if (split < 0) view.append(line);
+          else {
+            const value = document.createElement("span");
+            value.textContent = line.slice(split + 2);
+            view.append(line.slice(0, split + 2), value);
           }
+          view.append("\n");
         }
-        overlaySvg.innerHTML = defs + shapes.join("");
+        view.scrollTop = 0;
       }
 
-      function setPillState(state, blindfold = false) {
-        hudPill.className = `state-${state}${blindfold ? " blindfold-on" : ""}`;
-        pillDot.className = `state-dot ${state}`;
-        pillState.textContent = blindfold ? `${state} · BLINDFOLD` : state;
-      }
-
-      function applyEnvelope(env) {
-        const ev = env.event;
-        switch (ev.type) {
-          case "state_changed":
-            setPillState(ev.state, ev.blindfold_active);
-            pillMeta.className = `badge ${ev.blindfold_active ? "red" : ""}`;
-            pillMeta.textContent = ev.reason;
-            if (ev.state === "IDLE" && !ev.blindfold_active) {
-              pillBody.innerHTML = `<div style="color:var(--muted);font-size:12px;">Standing by (${esc(ev.previous_state)} → IDLE).</div>`;
-            }
-            break;
-          case "audio_level":
-            setPillState("ARMED", false);
-            pillMeta.className = `badge ${ev.is_speech ? "green" : ""}`;
-            pillMeta.textContent = `${ev.rms_db.toFixed(1)} dB · VAD ${(ev.vad_prob * 100).toFixed(0)}%`;
-            pillBody.innerHTML = `
-              <div class="waveform">
-                ${ev.bands.map((b) => `<div class="wave-bar" style="height:${Math.max(14, Math.round(b * 100))}%"></div>`).join("")}
-              </div>
-              <div class="transcript partial">Listening on local Moonshine small_streaming...</div>
-            `;
-            break;
-          case "transcript_update":
-            pillMeta.className = "badge";
-            pillMeta.textContent = `${ev.source} · ${ev.latency_ms.toFixed(1)} ms`;
-            pillBody.innerHTML = `
-              <div class="transcript ${ev.is_final ? "" : "partial"}">"${esc(ev.text)}"</div>
-            `;
-            break;
-          case "typed_command":
-            pillMeta.className = "badge";
-            pillMeta.textContent = `Cmd+D · ${ev.source}`;
-            pillBody.innerHTML = `<div class="card-box"><strong>Typed:</strong> <code>${esc(ev.text)}</code></div>`;
-            break;
-          case "tier0_flash":
-            pillMeta.className = "badge green";
-            pillMeta.textContent = `Tier 0 · ${ev.latency_ms.toFixed(1)} ms`;
-            pillBody.innerHTML = `
-              <div class="card-box green">
-                <div><strong>${esc(ev.action_summary)}</strong></div>
-                <div style="font-size:11px;color:var(--muted);">Offline fast-path matched "${esc(ev.command)}"</div>
-              </div>
-            `;
-            break;
-          case "overlay_highlight":
-            activeHighlights.set(ev.target_id, ev);
-            renderHighlights();
-            pillMeta.className = "badge";
-            pillMeta.textContent = `Step ${ev.step_index}/${ev.total_steps}`;
-            pillBody.innerHTML = `<div class="card-box"><strong>${esc(ev.label)}</strong><span style="font-size:11px;color:var(--muted);">Target: ${esc(ev.target_id)} (${ev.style})</span></div>`;
-            break;
-          case "overlay_clear":
-            if (ev.target_id) activeHighlights.delete(ev.target_id);
-            else activeHighlights.clear();
-            renderHighlights();
-            break;
-          case "confirm_request":
-            setPillState("AWAITING_CONFIRM", false);
-            pillMeta.className = `badge ${ev.risk}`;
-            pillMeta.textContent = ev.risk === "yellow" ? `YELLOW · ${ev.countdown_ms}ms veto` : "RED · HARD PAUSE";
-            pillBody.innerHTML = `
-              <div class="card-box ${ev.risk}">
-                <div><strong>${esc(ev.title)}</strong></div>
-                <div>${esc(ev.summary)}</div>
-                <div style="font-size:11px;color:var(--muted);">${esc(ev.details)}</div>
-                ${ev.risk === "yellow" ? `<div class="progress-track"><div class="progress-fill"></div></div>` : ""}
-                <div class="card-actions">
-                  ${ev.risk === "red" ? `<button class="pill-btn primary" type="button">Approve</button>` : ""}
-                  <button class="pill-btn" type="button">${ev.risk === "yellow" ? "Veto (Esc / Mouse)" : "Cancel"}</button>
-                </div>
-              </div>
-            `;
-            break;
-          case "qa_answer":
-            pillMeta.className = "badge green";
-            pillMeta.textContent = `Q&A · ${ev.source.toUpperCase()}${ev.speaking_tts ? " · TTS" : ""}`;
-            pillBody.innerHTML = `
-              <div class="card-box">
-                <div style="font-size:12px;color:var(--blue);font-weight:600;">${esc(ev.query)}</div>
-                <div>${esc(ev.answer)}</div>
-                <div style="font-size:11px;color:var(--muted);">${ev.citations.map((c) => `• ${esc(c)}`).join("<br/>")}</div>
-              </div>
-            `;
-            break;
-          case "blindfold_status":
-            setPillState("IDLE", ev.active);
-            mockTitle.textContent = `${ev.app_name} — ${ev.window_title}`;
-            pillMeta.className = "badge red";
-            pillMeta.textContent = `LOCKED · ${ev.app_name}`;
-            pillBody.innerHTML = `
-              <div class="card-box red">
-                <div><strong>Blindfold Active (${esc(ev.app_name)})</strong></div>
-                <div>${esc(ev.message)}</div>
-                <div style="font-size:11px;color:var(--muted);">Rule: <code>${esc(ev.matched_rule)}</code></div>
-              </div>
-            `;
-            break;
-          case "action_result":
-            pillMeta.className = `badge ${ev.status === "ok" ? "green" : (ev.status === "cancelled" ? "yellow" : "red")}`;
-            pillMeta.textContent = `${ev.tier} · ${ev.status} (${ev.latency_ms.toFixed(1)} ms)`;
-            break;
-          case "confirm_decision":
-            pillMeta.className = `badge ${ev.decision === "approve" ? "green" : "yellow"}`;
-            pillMeta.textContent = `client: ${ev.decision}`;
-            break;
-          case "abort_request":
-            pillMeta.className = "badge yellow";
-            pillMeta.textContent = `abort: ${ev.reason}`;
-            break;
-          case "hud_focus_changed":
-            pillMeta.className = "badge";
-            pillMeta.textContent = ev.focused ? "hud-pill focused" : "hud-pill blurred";
-            break;
+      function emit(event) {
+        stop();
+        inspect({ protocol_version: "1.0", seq: frames[index].seq + 1, timestamp_ms: Date.now(), event });
+        if (event.type === "abort_request" || event.type === "confirm_decision") {
+          overlay.clear();
+          hud.reset();
         }
+        return true;
       }
 
-      function renderTimeline() {
-        const events = scenarios[currentScenario];
-        timelineEl.innerHTML = events.map((env, idx) => `
-          <button class="step-chip ${idx === stepIdx ? "active" : ""}" data-idx="${idx}" type="button">
-            #${env.seq} ${env.event.type}
-          </button>
-        `).join("");
-        timelineEl.querySelectorAll(".step-chip").forEach((el) => {
-          el.addEventListener("click", () => {
-            stopPlayback();
-            replayUpTo(Number(el.dataset.idx));
-          });
-        });
-      }
-
-      function replayUpTo(targetIndex) {
-        const events = scenarios[currentScenario];
-        activeHighlights.clear();
-        renderHighlights();
-        mockTitle.textContent = "Brave Browser — Pull Requests · opendive/opendive";
-        setPillState("IDLE", false);
-        stepIdx = Math.max(0, Math.min(targetIndex, events.length - 1));
-        for (let i = 0; i <= stepIdx; i++) {
-          applyEnvelope(events[i]);
+      // The fixtures describe a fixed desktop. Align a copy to the responsive tool window.
+      function apply(event) {
+        if (event.type === "overlay_highlight") {
+          const el = $(event.target_id);
+          const box = el.getBoundingClientRect(), origin = $("viewport").getBoundingClientRect();
+          const bounds = { ...event.bounds, x: box.x - origin.x, y: box.y - origin.y,
+            width: box.width, height: box.height };
+          const arrow_from = event.arrow_from && {
+            x: Math.max(8, bounds.x + (event.arrow_from.x - event.bounds.x) * .55),
+            y: Math.max(54, bounds.y + (event.arrow_from.y - event.bounds.y) * .48),
+          };
+          event = { ...event, bounds, arrow_from };
         }
-        counterEl.textContent = `${stepIdx + 1} / ${events.length}`;
-        jsonView.textContent = JSON.stringify(events[stepIdx], null, 2);
-        renderTimeline();
-      }
-
-      function stopPlayback() {
-        if (timerId !== null) {
-          clearInterval(timerId);
-          timerId = null;
-          btnPlay.textContent = "Play";
+        if (event.type === "typed_command") {
+          hud.dispatchEvent({ type: "transcript_update", text: event.text, is_final: true });
         }
+        if (["confirm_decision", "abort_request"].includes(event.type)) {
+          overlay.clear();
+          hud.reset();
+        }
+        hud.dispatchEvent(event);
+        overlay.dispatchEvent(event);
       }
 
-      function selectScenario(key) {
-        stopPlayback();
-        currentScenario = key;
-        scenarioBtns.querySelectorAll("button").forEach((b) => {
-          b.classList.toggle("active", b.dataset.key === key);
-        });
-        replayUpTo(0);
+      function show(i, replay = true) {
+        if (replay) {
+          hud.reset();
+          overlay.dispatchEvent({ type: "blindfold_status", active: false });
+          overlay.clear();
+          for (let j = 0; j < i; j++) apply(frames[j].event);
+        }
+        index = i;
+        apply(frames[i].event);
+        inspect(frames[i]);
+        $("inspector-counter").textContent = `${index + 1}/${frames.length}`;
+        Array.from($("timeline").children).forEach((button, j) => button.setAttribute("aria-current", j === i));
       }
 
-      scenarioKeys.forEach((key) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "ctrl";
-        btn.dataset.key = key;
-        btn.textContent = SCENARIO_LABELS[key] || key;
-        btn.addEventListener("click", () => selectScenario(key));
-        scenarioBtns.appendChild(btn);
-      });
+      function stop() {
+        clearTimeout(advance);
+        playing = false;
+        $("btn-play").innerHTML = icon("play") + "Play";
+      }
 
-      btnStep.addEventListener("click", () => {
-        stopPlayback();
-        const events = scenarios[currentScenario];
-        replayUpTo((stepIdx + 1) % events.length);
-      });
-
-      btnReset.addEventListener("click", () => {
-        stopPlayback();
-        replayUpTo(0);
-      });
-
-      btnPlay.addEventListener("click", () => {
-        if (timerId !== null) {
-          stopPlayback();
+      function play(i, replay = false) {
+        playing = true;
+        $("btn-play").innerHTML = icon("pause") + "Pause";
+        show(i, replay);
+        if (i === frames.length - 1) {
+          stop();
           return;
         }
-        btnPlay.textContent = "Pause";
-        const events = scenarios[currentScenario];
-        if (stepIdx >= events.length - 1) replayUpTo(0);
-        timerId = setInterval(() => {
-          if (stepIdx < events.length - 1) {
-            replayUpTo(stepIdx + 1);
-          } else {
-            stopPlayback();
-          }
-        }, 900);
-      });
+        const delay = frames[i].event.type === "confirm_request" ? 1600 : 950;
+        advance = setTimeout(() => play(i + 1), delay);
+      }
 
-      selectScenario(scenarioKeys[0]);
+      function seek(i) { stop(); show(i); }
+
+      function select(key, n) {
+        frames = scenarios[key];
+        Array.from($("scenario-buttons").children).forEach((btn, j) => btn.setAttribute("aria-pressed", j === n));
+        $("timeline").replaceChildren(...frames.map(({ seq, event }, i) => {
+          const button = document.createElement("button");
+          button.className = "row";
+          const number = document.createElement("code");
+          number.textContent = String(seq).padStart(2, "0");
+          button.append(number, event.type);
+          button.onclick = () => seek(i);
+          return button;
+        }));
+        seek(previews[n]);
+      }
+
+      Object.keys(scenarios).forEach((key, n) => {
+        const button = document.createElement("button");
+        button.dataset.key = key;
+        button.innerHTML = `<code>0${n + 1}</code>${labels[n]}`;
+        button.onclick = () => select(key, n);
+        $("scenario-buttons").append(button);
+      });
+      $("btn-step").onclick = () => seek((index + 1) % frames.length);
+      $("btn-reset").onclick = () => seek(0);
+      $("btn-play").onclick = () => {
+        if (playing) seek(index);
+        else play(index === frames.length - 1 ? 0 : index, true);
+      };
+      window.addEventListener("resize", () => { if (overlay.getActiveCount()) seek(index); });
+      document.fonts.ready.then(() => { if (overlay.getActiveCount() && !playing) seek(index); });
+      select(Object.keys(scenarios)[0], 0);
     })();
   </script>
 </body>

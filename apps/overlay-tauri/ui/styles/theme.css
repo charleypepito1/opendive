@@ -1,132 +1,88 @@
-/* OpenDive Skydive Design Tokens & Shared Base Styles */
+@font-face {
+  font-family: Geist;
+  src: url("../fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
 
 :root {
-  /* Typography */
-  --od-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --od-font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-
-  /* Slate-Obsidian Translucent Glass Surfaces */
-  --od-surface-pill: rgba(11, 15, 25, 0.78);
-  --od-surface-card: rgba(12, 17, 29, 0.86);
-  --od-surface-elevated: rgba(18, 25, 42, 0.9);
-  --od-surface-chip: rgba(255, 255, 255, 0.065);
-  --od-surface-chip-hover: rgba(255, 255, 255, 0.12);
-
-  /* Specular Borders */
-  --od-border-hairline: rgba(255, 255, 255, 0.13);
-  --od-border-strong: rgba(255, 255, 255, 0.22);
-  --od-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.17);
-  --od-specular-soft: inset 0 1px 0 rgba(255, 255, 255, 0.11);
-
-  /* Text Hierarchy */
-  --od-text-primary: #f1f5f9;
-  --od-text-secondary: #cbd5e1;
-  --od-text-muted: #94a3b8;
-  --od-text-subtle: #64748b;
-
-  /* State Palette */
-  --od-state-idle: #94a3b8;
-  --od-state-idle-glow: rgba(148, 163, 184, 0.18);
-
-  --od-state-armed: #38bdf8;
-  --od-state-armed-glow: rgba(56, 189, 248, 0.42);
-
-  --od-state-routing: #a78bfa;
-  --od-state-routing-glow: rgba(167, 139, 250, 0.44);
-
-  --od-state-executing: #34d399;
-  --od-state-executing-glow: rgba(52, 211, 153, 0.44);
-
-  --od-state-confirm: #fbbf24;
-  --od-state-confirm-glow: rgba(251, 191, 36, 0.42);
-
-  --od-state-dictating: #2dd4bf;
-  --od-state-dictating-glow: rgba(45, 212, 191, 0.42);
-
-  /* Risk & Semantic Palette */
-  --od-green: #34d399;
-  --od-green-bg: rgba(16, 185, 129, 0.16);
-  --od-green-border: rgba(52, 211, 153, 0.36);
-
-  --od-yellow: #fbbf24;
-  --od-yellow-bg: rgba(245, 158, 11, 0.14);
-  --od-yellow-border: rgba(251, 191, 36, 0.42);
-
-  --od-red: #f87171;
-  --od-red-strong: #ef4444;
-  --od-red-bg: rgba(239, 68, 68, 0.16);
-  --od-red-border: rgba(248, 113, 113, 0.48);
-
-  --od-indigo: #818cf8;
-  --od-cyan: #38bdf8;
-
-  /* Active State Dynamic Defaults */
-  --od-accent: var(--od-state-idle);
-  --od-accent-glow: var(--od-state-idle-glow);
-
-  /* Elevation & Motion */
-  --od-shadow-pill: 0 14px 40px rgba(2, 6, 18, 0.56), 0 2px 10px rgba(2, 6, 18, 0.34);
-  --od-shadow-card: 0 20px 54px rgba(2, 6, 18, 0.64), 0 4px 16px rgba(2, 6, 18, 0.38);
-  --od-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-  --od-ease-snap: cubic-bezier(0.16, 1, 0.3, 1);
-  --od-blur-glass: blur(22px) saturate(160%);
+  --bg: #0c0c0c;
+  --bg-1: #111111;
+  --bg-2: #161616;
+  --bg-3: #1c1c1c;
+  --line: #222222;
+  --line-2: #2c2c2c;
+  --line-3: #3c3c3c;
+  --tx: #e8e6e3;
+  --tx-2: #a3a19d;
+  --tx-3: #858380;
+  --tx-4: #63615e;
+  --amber: #e0a33b;
+  --amber-bg: #14120d;
+  --amber-line: #3a3020;
+  --coral: #f0705a;
+  --red-bg: #16100f;
+  --red-line: #3d2320;
+  --font: Geist, system-ui, sans-serif;
+  --mono: "Geist Mono", ui-monospace, monospace;
+  color-scheme: dark;
+  color: var(--tx);
+  font: 13px/1.5 var(--font);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
 }
 
-*,
-*::before,
-*::after {
+*, *::before, *::after {
   box-sizing: border-box;
-  margin: 0;
-  padding: 0;
+  border-radius: 0;
 }
 
-html,
-body {
+html, body {
   width: 100%;
   height: 100%;
+  margin: 0;
+  overflow: hidden;
   background: transparent;
-  color: var(--od-text-primary);
-  font-family: var(--od-font-sans);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  overflow: hidden;
-  user-select: none;
 }
 
-button,
-input {
-  font-family: inherit;
-  color: inherit;
-}
+p, h1, h2, pre { margin: 0; }
+b, strong { font-weight: 540; }
+svg, canvas { display: block; flex: none; }
 
-button:focus-visible,
-input:focus-visible {
-  outline: 2px solid var(--od-cyan);
-  outline-offset: 2px;
-}
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
+button, input {
+  appearance: none;
+  background: none;
   border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
 }
 
-[hidden] {
-  display: none !important;
+button { cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 1px solid var(--tx); outline-offset: -2px; }
+button:disabled { cursor: default; color: var(--tx-4); }
+
+kbd, code, pre, time, .mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "liga" 0, "calt" 0;
 }
+
+kbd, time { font-size: 11.5px; color: var(--tx-3); }
+[hidden] { display: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
