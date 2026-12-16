@@ -1,0 +1,444 @@
+"""Native macOS (darwin) OSAdapter implementation for OpenDive."""
+
+from __future__ import annotations
+
+import os
+import plistlib
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
+from xml.parsers.expat import ExpatError
+
+from opendive_os.base import (
+    ActiveWindowInfo,
+    AdapterResult,
+    AppEntry,
+    MediaCommand,
+    VolumeCommand,
+    WindowCommand,
+)
+
+CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
+StdinCommandRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
+
+_ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
+_AQUA_ENV_KEYS = ("__CFBundleIdentifier", "LaunchInstanceID", "Apple_PubSub_Socket_Render", "TERM_PROGRAM")
+_FIELD_SEP = "\x1f"
+_VOLUME_STEP = 10
+
+_KNOWN_APP_ALIASES: dict[str, tuple[str, ...]] = {
+    "brave browser": ("brave",),
+    "visual studio code": ("vscode", "code", "vs code"),
+    "google chrome": ("chrome",),
+    "microsoft edge": ("edge",),
+    "microsoft word": ("word",),
+    "microsoft excel": ("excel",),
+    "microsoft powerpoint": ("powerpoint",),
+    "microsoft teams": ("teams",),
+    "system settings": ("settings", "preferences", "system preferences"),
+    "activity monitor": ("activity", "task manager"),
+    "sublime text": ("sublime",),
+    "intellij idea": ("intellij", "idea"),
+    "android studio": ("android",),
+    "docker desktop": ("docker",),
+    "iterm": ("iterm2",),
+    "iterm2": ("iterm",),
+    "1password": ("onepassword",),
+}
+
+_MEDIA_COMMANDS: dict[MediaCommand, tuple[str, str]] = {
+    MediaCommand.PLAY: ("play", "play"),
+    MediaCommand.PAUSE: ("pause", "pause"),
+    MediaCommand.TOGGLE: ("playpause", "playpause"),
+    MediaCommand.NEXT: ("next track", "next track"),
+    MediaCommand.PREVIOUS: ("previous track", "previous track"),
+    MediaCommand.STOP: ("pause", "stop"),
+}
+
+_VOLUME_SCRIPTS: dict[VolumeCommand, str] = {
+    VolumeCommand.MUTE: "set volume output muted true",
+    VolumeCommand.UNMUTE: "set volume output muted false",
+    VolumeCommand.TOGGLE_MUTE: "set volume output muted (not (output muted of (get volume settings)))",
+    VolumeCommand.UP: (
+        f"set nxt to (output volume of (get volume settings)) + {_VOLUME_STEP}\n"
+        "if nxt > 100 then set nxt to 100\nset volume output volume nxt"
+    ),
+    VolumeCommand.DOWN: (
+        f"set nxt to (output volume of (get volume settings)) - {_VOLUME_STEP}\n"
+        "if nxt < 0 then set nxt to 0\nset volume output volume nxt"
+    ),
+}
+
+_WINDOW_BOUNDS: dict[WindowCommand, tuple[str, str]] = {
+    WindowCommand.MAXIMIZE: ("{0, 25}", "{screenW, screenH - 25}"),
+    WindowCommand.TILE_LEFT: ("{0, 25}", "{round (screenW / 2), screenH - 25}"),
+    WindowCommand.TILE_RIGHT: ("{round (screenW / 2), 25}", "{round (screenW / 2), screenH - 25}"),
+}
+
+_ACTIVE_WINDOW_SCRIPT = (
+    'set appName to ""\nset winTitle to ""\nset tabUrl to ""\n'
+    'try\n  tell application "System Events"\n'
+    "    set frontProc to first application process whose frontmost is true\n"
+    "    set appName to name of frontProc\n"
+    "    try\n      set winTitle to name of front window of frontProc\n    end try\n"
+    "  end tell\nend try\n"
+    "try\n"
+    '  if appName is "Safari" then\n'
+    '    tell application "Safari" to set tabUrl to URL of current tab of front window\n'
+    '  else if appName is in {"Google Chrome", "Brave Browser", "Microsoft Edge", "Arc"} then\n'
+    "    tell application appName to set tabUrl to URL of active tab of front window\n"
+    "  end if\nend try\n"
+    f'return appName & "{_FIELD_SEP}" & winTitle & "{_FIELD_SEP}" & tabUrl'
+)
+
+
+def _err(code: str, message: str, data: dict[str, object] | None = None) -> AdapterResult:
+    return AdapterResult(ok=False, code=code, message=message, data=data or {})
+
+
+def _escape_applescript(value: str) -> str:
+    """Escape backslashes and double quotes for safe AppleScript string literals."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _validate_target(value: str, *, label: str) -> tuple[str | None, AdapterResult | None]:
+    cleaned = value.strip()
+    if not cleaned:
+        return None, _err("invalid_argument", f"{label} must not be empty")
+    if any(ch in cleaned for ch in ("\x00", "\n", "\r")):
+        return None, _err("invalid_argument", f"{label} contains forbidden control characters")
+    if cleaned.startswith("-"):
+        return None, _err("invalid_argument", f"{label} must not start with '-'")
+    return cleaned, None
+
+
+def _is_permission_error(stderr: str) -> bool:
+    lower = stderr.lower()
+    return any(
+        token in lower
+        for token in ("not allowed assistive access", "not authorized to send apple events", "-25211", "(-1743)")
+    )
+
+
+def _derive_aliases(display_name: str, bundle_stem: str, bundle_name: str | None) -> tuple[str, ...]:
+    """Build deduplicated lowercase aliases for a macOS application bundle."""
+    canonical = display_name.strip().lower()
+    candidates: list[str] = list(_KNOWN_APP_ALIASES.get(canonical, ()))
+
+    for suffix in (" browser", " desktop"):
+        if canonical.endswith(suffix):
+            trimmed = canonical[: -len(suffix)].strip()
+            if trimmed:
+                candidates.append(trimmed)
+
+    if canonical.startswith("google "):
+        trimmed = canonical[len("google ") :].strip()
+        if trimmed:
+            candidates.append(trimmed)
+
+    for extra in (bundle_stem, bundle_name):
+        if extra:
+            norm_extra = extra.strip().lower()
+            if norm_extra and norm_extra != canonical:
+                candidates.append(norm_extra)
+
+    seen: set[str] = {canonical}
+    aliases: list[str] = []
+    for candidate in candidates:
+        norm = candidate.strip().lower()
+        if norm and norm not in seen:
+            seen.add(norm)
+            aliases.append(norm)
+    return tuple(aliases)
+
+
+def _default_app_dirs() -> tuple[Path, ...]:
+    return (Path("/Applications"), Path("/System/Applications"), Path("/System/Applications/Utilities"), Path.home() / "Applications")
+
+
+def _read_bundle_plist(bundle_path: str) -> tuple[str | None, str | None, str | None]:
+    """Return ``(bundle_id, display_name, bundle_name)`` from ``Contents/Info.plist``."""
+    plist_path = os.path.join(bundle_path, "Contents", "Info.plist")
+    try:
+        with open(plist_path, "rb") as handle:
+            raw_plist = plistlib.loads(handle.read())
+    except (OSError, plistlib.InvalidFileException, ExpatError, ValueError):
+        return None, None, None
+
+    if not isinstance(raw_plist, dict):
+        return None, None, None
+
+    def _clean(key: str) -> str | None:
+        val = raw_plist.get(key)
+        return val.strip() if isinstance(val, str) and val.strip() else None
+
+    return _clean("CFBundleIdentifier"), _clean("CFBundleDisplayName"), _clean("CFBundleName")
+
+
+class MacOSAdapter:
+    """Deterministic macOS implementation of the OpenDive OSAdapter protocol."""
+
+    os_name: Literal["darwin"] = "darwin"
+
+    def __init__(
+        self,
+        runner: CommandRunner | None = None,
+        app_dirs: Sequence[Path] | None = None,
+        *,
+        stdin_runner: StdinCommandRunner | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        self._runner = runner
+        self._stdin_runner = stdin_runner
+        self._app_dirs = tuple(app_dirs) if app_dirs is not None else None
+        self._env = dict(env) if env is not None else None
+
+    def _run(
+        self,
+        argv: list[str],
+        *,
+        input_text: str | None = None,
+        timeout: float = 5.0,
+    ) -> tuple[subprocess.CompletedProcess[str] | None, AdapterResult | None]:
+        try:
+            if input_text is not None and self._stdin_runner is not None:
+                return self._stdin_runner(argv, input_text), None
+            if self._runner is not None:
+                return self._runner(argv), None
+            proc = subprocess.run(
+                argv,
+                input=input_text,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout,
+                shell=False,
+            )
+            return proc, None
+        except subprocess.TimeoutExpired:
+            return None, _err("timeout", f"Command timed out after {timeout:.1f}s: {argv[0]}")
+        except OSError as exc:
+            return None, _err("os_error", f"Failed to execute {argv[0]}: {exc}")
+
+    def _result_from_proc(
+        self,
+        proc: subprocess.CompletedProcess[str],
+        *,
+        ok_message: str,
+        data: dict[str, object] | None = None,
+    ) -> AdapterResult:
+        if proc.returncode == 0:
+            return AdapterResult(ok=True, message=ok_message, code="ok", data=data or {})
+        err_text = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+        code = "permission_denied" if _is_permission_error(err_text) else "command_failed"
+        return _err(code, err_text, data)
+
+    def _exec(
+        self,
+        argv: list[str],
+        *,
+        ok_message: str,
+        data: dict[str, object] | None = None,
+        input_text: str | None = None,
+        timeout: float = 5.0,
+    ) -> AdapterResult:
+        proc, err = self._run(argv, input_text=input_text, timeout=timeout)
+        if err is not None or proc is None:
+            return err or _err("os_error", f"Failed to execute {argv[0]}", data)
+        return self._result_from_proc(proc, ok_message=ok_message, data=data)
+
+    def detect_session_type(self) -> str:
+        """Return ``'aqua'`` for local GUI sessions or ``'ssh'`` when SSH lacks Aqua context."""
+        env = self._env if self._env is not None else os.environ
+        if env.get("SSH_CONNECTION") and not any(env.get(key) for key in _AQUA_ENV_KEYS):
+            return "ssh"
+        return "aqua"
+
+    def get_active_window(self) -> ActiveWindowInfo:
+        """Query frontmost app, window title, and optional browser URL with a 1.0s timeout."""
+        session = self.detect_session_type()
+        proc, err = self._run(["osascript", "-e", _ACTIVE_WINDOW_SCRIPT], timeout=1.0)
+        if err is not None or proc is None or proc.returncode != 0:
+            return ActiveWindowInfo(os_name=self.os_name, session_type=session)
+
+        parts = proc.stdout.rstrip("\r\n").split(_FIELD_SEP)
+        return ActiveWindowInfo(
+            os_name=self.os_name,
+            session_type=session,
+            app_name=parts[0].strip() if len(parts) >= 1 else "",
+            window_title=parts[1].strip() if len(parts) >= 2 else "",
+            url=(parts[2].strip() or None) if len(parts) >= 3 else None,
+        )
+
+    def list_installed_apps(self) -> list[AppEntry]:
+        """Scan macOS application directories and parse optional ``Info.plist`` metadata."""
+        scan_dirs = self._app_dirs if self._app_dirs is not None else _default_app_dirs()
+        seen_paths: set[str] = set()
+        entries: list[AppEntry] = []
+
+        for directory in scan_dirs:
+            try:
+                iterator = os.scandir(directory)
+            except OSError:
+                continue
+            with iterator:
+                for dir_entry in iterator:
+                    if not dir_entry.name.endswith(".app") or dir_entry.path in seen_paths:
+                        continue
+                    seen_paths.add(dir_entry.path)
+                    stem = dir_entry.name[:-4]
+                    bundle_id, display_name, bundle_name = _read_bundle_plist(dir_entry.path)
+                    name = display_name or stem
+                    entries.append(AppEntry(name=name, path=dir_entry.path, bundle_id=bundle_id, aliases=_derive_aliases(name, stem, bundle_name)))
+
+        entries.sort(key=lambda item: (item.name.lower(), item.path))
+        return entries
+
+    def open_app(self, app_name_or_path: str) -> AdapterResult:
+        """Open a macOS app by name (``open -a``) or bundle path (``open <path>``)."""
+        cleaned, err = _validate_target(app_name_or_path, label="Application target")
+        if err is not None or cleaned is None:
+            return err or _err("invalid_argument", "Invalid target")
+        argv = ["open", cleaned] if ("/" in cleaned or cleaned.startswith("~")) else ["open", "-a", cleaned]
+        return self._exec(argv, ok_message=f"Opened {cleaned}", data={"target": cleaned})
+
+    def focus_app(self, app_name: str) -> AdapterResult:
+        """Bring an application to the foreground safely via ``open -a``."""
+        cleaned, err = _validate_target(app_name, label="Application name")
+        if err is not None or cleaned is None:
+            return err or _err("invalid_argument", "Invalid app name")
+        argv = ["open", cleaned] if "/" in cleaned else ["open", "-a", cleaned]
+        return self._exec(argv, ok_message=f"Focused {cleaned}", data={"app_name": cleaned})
+
+    def open_url(self, url: str) -> AdapterResult:
+        """Validate ``http``/``https`` URL scheme strictly and open via macOS ``open``."""
+        cleaned, err = _validate_target(url, label="URL")
+        if err is not None or cleaned is None:
+            return err or _err("invalid_argument", "Invalid URL")
+
+        parsed = urlsplit(cleaned)
+        scheme = parsed.scheme.lower()
+        if scheme not in _ALLOWED_URL_SCHEMES:
+            return _err(
+                "invalid_url_scheme",
+                f"Unsupported URL scheme {scheme or '<missing>'!r}; only http and https are allowed",
+            )
+        if not parsed.netloc:
+            return _err("invalid_url", "URL must include a non-empty host")
+        return self._exec(["open", cleaned], ok_message=f"Opened URL {cleaned}", data={"url": cleaned})
+
+    def media_control(self, command: MediaCommand) -> AdapterResult:
+        """Control playback in Spotify or Apple Music deterministically via AppleScript."""
+        spotify_cmd, music_cmd = _MEDIA_COMMANDS[command]
+        script = (
+            'if application "Spotify" is running then\n'
+            f'    tell application "Spotify" to {spotify_cmd}\n'
+            '    return "Spotify"\n'
+            'else if application "Music" is running then\n'
+            f'    tell application "Music" to {music_cmd}\n'
+            '    return "Music"\n'
+            'else\n    return "none"\nend if'
+        )
+        proc, run_err = self._run(["osascript", "-e", script])
+        if run_err is not None or proc is None:
+            return run_err or _err("os_error", "Media control failed")
+        if proc.returncode == 0 and proc.stdout.strip().lower() == "none":
+            return _err("no_media_player", "No supported media player (Spotify or Music) is currently running", {"command": command.value})
+        player = proc.stdout.strip() or "system"
+        return self._result_from_proc(proc, ok_message=f"Media command '{command.value}' sent to {player}", data={"command": command.value, "player": player})
+
+    def volume_control(self, command: VolumeCommand, level: int | None = None) -> AdapterResult:
+        """Control macOS output mute and volume level via ``osascript``."""
+        data: dict[str, object] = {"command": command.value}
+        if command is VolumeCommand.SET:
+            if level is None:
+                return _err("invalid_argument", "Volume level (0..100) is required for SET")
+            clamped = max(0, min(100, int(level)))
+            data["level"] = clamped
+            script = f"set volume output volume {clamped}"
+        elif command in _VOLUME_SCRIPTS:
+            script = _VOLUME_SCRIPTS[command]
+        else:
+            return _err("unsupported_command", f"Unsupported volume command: {command}")
+
+        return self._exec(["osascript", "-e", script], ok_message=f"Volume command '{command.value}' executed", data=data)
+
+    def window_manage(self, command: WindowCommand, target: str | None = None) -> AdapterResult:
+        """Manage the frontmost or targeted application window via System Events."""
+        cleaned_target: str | None = None
+        if target is not None and target.strip():
+            cleaned_target, err = _validate_target(target, label="Window target")
+            if err is not None:
+                return err
+
+        if command is WindowCommand.FOCUS:
+            if cleaned_target is None:
+                return _err("invalid_argument", "Target application is required for FOCUS")
+            return self.focus_app(cleaned_target)
+
+        proc_expr = (
+            f'application process "{_escape_applescript(cleaned_target)}"'
+            if cleaned_target is not None
+            else "first application process whose frontmost is true"
+        )
+
+        if command is WindowCommand.MINIMIZE:
+            script = (
+                f'tell application "System Events" to tell ({proc_expr}) '
+                'to set value of attribute "AXMinimized" of window 1 to true'
+            )
+        elif command is WindowCommand.CLOSE:
+            script = (
+                f'tell application "System Events" to tell ({proc_expr}) '
+                'to click (first button of window 1 whose subrole is "AXCloseButton")'
+            )
+        elif command in _WINDOW_BOUNDS:
+            pos_expr, size_expr = _WINDOW_BOUNDS[command]
+            script = (
+                'tell application "Finder" to set desktopBounds to bounds of window of desktop\n'
+                "set screenW to item 3 of desktopBounds\nset screenH to item 4 of desktopBounds\n"
+                f'tell application "System Events"\n  tell ({proc_expr})\n'
+                f"    set position of window 1 to {pos_expr}\n"
+                f"    set size of window 1 to {size_expr}\n"
+                "  end tell\nend tell"
+            )
+        else:
+            return _err("unsupported_command", f"Unsupported window command: {command}")
+
+        return self._exec(
+            ["osascript", "-e", script],
+            ok_message=f"Window command '{command.value}' executed",
+            data={"command": command.value, "target": cleaned_target},
+        )
+
+    def clipboard_read(self) -> AdapterResult:
+        """Read UTF-8 text from the macOS pasteboard via ``pbpaste``."""
+        proc, run_err = self._run(["pbpaste"])
+        if run_err is not None or proc is None:
+            return run_err or _err("os_error", "pbpaste failed")
+        return self._result_from_proc(proc, ok_message="Clipboard read", data={"text": proc.stdout})
+
+    def clipboard_write(self, text: str) -> AdapterResult:
+        """Write UTF-8 text to the macOS pasteboard via ``pbcopy`` stdin."""
+        return self._exec(["pbcopy"], ok_message="Clipboard updated", data={"length": len(text)}, input_text=text)
+
+    def inject_text(self, text: str) -> AdapterResult:
+        """Paste text safely into the active app while preserving prior clipboard contents."""
+        if not text:
+            return AdapterResult(ok=True, message="No text to inject", data={"length": 0})
+
+        prior = self.clipboard_read()
+        previous_text = str(prior.data.get("text", "")) if prior.ok else None
+
+        write_res = self.clipboard_write(text)
+        if not write_res.ok:
+            return write_res
+
+        paste_script = 'tell application "System Events" to keystroke "v" using command down'
+        try:
+            return self._exec(["osascript", "-e", paste_script], ok_message="Text injected", data={"length": len(text)})
+        finally:
+            if previous_text is not None:
+                self.clipboard_write(previous_text)
