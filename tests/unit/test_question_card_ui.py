@@ -258,3 +258,6 @@ def test_index_html_defines_pop_out_question_card_styles() -> None:
         ".qa-question-hint",
     ):
         assert selector in html, f"Missing required question card CSS selector: {selector}"
+    # Bone Plate design invariant: zero cyan/blue tokens in the HUD Question Card.
+    for forbidden in ("#38bdf8", "#7dd3fc", "56, 189, 248", "#0f1722"):
+        assert forbidden not in html.lower(), f"Forbidden blue token {forbidden!r} found in index.html"
