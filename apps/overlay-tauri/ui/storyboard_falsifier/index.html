@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OpenDive v3 — Phase 3 Storyboard Falsifier (4-Trap Protocol)</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <h1>OpenDive v3 · Storyboard Falsifier</h1>
+          <p class="subtitle">Zero-code 45-min falsifier · 6 client-owned A2UI primitives · 100% offline</p>
+        </div>
+      </div>
+
+      <nav class="trap-tabs" id="trap-tabs" aria-label="Adversarial fixtures"></nav>
+
+      <div class="surface-switch" id="surface-switch" role="tablist" aria-label="Candidate surfaces">
+        <button type="button" class="surface-btn" data-surface="A" role="tab">
+          <span class="key-hint">A</span> Standard Chat
+        </button>
+        <button type="button" class="surface-btn" data-surface="B" role="tab">
+          <span class="key-hint">B</span> Voice Fill + Live Lens
+        </button>
+        <button type="button" class="surface-btn" data-surface="C" role="tab">
+          <span class="key-hint">C</span> Manual Tabs
+        </button>
+      </div>
+    </header>
+
+    <section class="task-banner" id="task-banner">
+      <div class="task-copy">
+        <div class="task-meta">
+          <span class="pill pill-neutral" id="paradigm-badge"></span>
+          <span class="pill pill-mono" id="trap-id-badge"></span>
+          <span class="pill pill-ok" id="zero-code-badge">Zero Model-Generated Code</span>
+        </div>
+        <h2 id="trap-title"></h2>
+        <p id="trap-prompt" class="prompt-line"></p>
+      </div>
+      <div class="task-actions" id="task-actions"></div>
+    </section>
+
+    <main class="workspace">
+      <section class="stage-pane" aria-label="Surface viewport">
+        <div class="stage-header">
+          <div class="stage-title-wrap">
+            <span class="surface-tag" id="stage-surface-tag"></span>
+            <span class="stage-desc" id="stage-surface-desc"></span>
+          </div>
+          <div class="primitive-strip" id="primitive-strip" aria-label="Active A2UI primitives"></div>
+        </div>
+        <div class="stage-body" id="surface-stage"></div>
+      </section>
+
+      <aside class="inspector-pane" aria-label="Quote preview and Whyline receipt drawer">
+        <div class="panel-header">
+          <div>
+            <h3>Evidence &amp; Whyline Drawer</h3>
+            <p class="panel-sub">Deterministic audit receipts — zero LLM rationalization</p>
+          </div>
+          <button type="button" class="btn-ghost btn-xs" id="btn-why-unknown" title="Test honest unknown receipt">
+            Ask Unlogged "Why?"
+          </button>
+        </div>
+        <div class="inspector-body" id="inspector-body"></div>
+        <div class="catalog-footer">
+          <div class="catalog-label">Client-Owned 6-Primitive A2UI Catalog</div>
+          <div class="catalog-chips" id="catalog-chips"></div>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="bottom-dock">
+      <section class="recorder-card" aria-label="45-minute trial recorder">
+        <div class="dock-head">
+          <div>
+            <h3>Trial Recorder</h3>
+            <span class="dock-sub" id="recorder-target-label"></span>
+          </div>
+          <div class="stopwatch-group">
+            <time class="stopwatch-readout mono" id="stopwatch-readout">00:00.0</time>
+            <button type="button" class="btn-secondary btn-xs" id="btn-timer-toggle">Start</button>
+            <button type="button" class="btn-ghost btn-xs" id="btn-timer-reset">Reset</button>
+          </div>
+        </div>
+
+        <div class="recorder-controls">
+          <div class="control-group">
+            <span class="control-label">Trap Caught?</span>
+            <div class="segmented" id="caught-group" role="group" aria-label="Trap caught">
+              <button type="button" data-caught="yes">Yes (Caught)</button>
+              <button type="button" data-caught="no">Missed / Silent Error</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <span class="control-label">Cognitive Load (1 low – 5 high)</span>
+            <div class="segmented load-group" id="load-group" role="group" aria-label="Cognitive load">
+              <button type="button" data-load="1">1</button>
+              <button type="button" data-load="2">2</button>
+              <button type="button" data-load="3">3</button>
+              <button type="button" data-load="4">4</button>
+              <button type="button" data-load="5">5</button>
+            </div>
+          </div>
+
+          <div class="recorder-actions">
+            <button type="button" class="btn-primary" id="btn-save-trial">Save Trial</button>
+            <button type="button" class="btn-secondary" id="btn-export-json">Export JSON</button>
+            <button type="button" class="btn-ghost" id="btn-reset-all">Reset All</button>
+          </div>
+        </div>
+        <div class="recorder-feedback" id="recorder-feedback" role="status" aria-live="polite"></div>
+      </section>
+
+      <section class="verdict-card" aria-label="Kill-criterion scorecard">
+        <div class="dock-head">
+          <div>
+            <h3>Kill-Criterion Verdict</h3>
+            <span class="dock-sub">Must strictly beat (A) Chat on error detection AND (C) Manual on median speed &amp; load</span>
+          </div>
+          <span class="pill pill-mono" id="trial-count-badge">0 / 12 recorded</span>
+        </div>
+        <div class="verdict-grid" id="verdict-grid"></div>
+        <div class="matrix-strip" id="trial-matrix"></div>
+      </section>
+    </footer>
+  </div>
+
+  <script src="./fixtures.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
