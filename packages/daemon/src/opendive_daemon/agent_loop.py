@@ -18,6 +18,7 @@ from opendive_daemon.agent_backends import (
 )
 from opendive_daemon.app_notes import AppNotesStore
 from opendive_daemon.browser_bridge import BrowserBridgeServer
+from opendive_daemon.speculative_capture import SpeculativeCaptureBuffer, capture_via_win_rpc
 from opendive_daemon.telemetry import LatencyLogger
 from opendive_daemon.verification import OutcomeLedger, WhylineLog
 from opendive_daemon.visual_executor import run_visual_task
@@ -29,7 +30,7 @@ from opendive_mcp.planner_llm import PlannerLlmClient, PlannerLlmError
 from opendive_mcp.playwright_client import PlaywrightClient
 from opendive_mcp.qa_steer import MidTaskSteerer, ScreenQaEngine
 from opendive_mcp.vision_helpers import ChangeGate
-from opendive_mcp.vision_tier3 import FrontierBurstBudget
+from opendive_mcp.vision_tier3 import FrontierBurstBudget, capture_active_window_ram
 from opendive_mcp.visual_planner import VisualPlannerClient, resolve_vision_planner_endpoint
 from opendive_os.base import OSAdapter
 from opendive_os.win_native_rpc import UiaNode, WinNativeRpcClient
@@ -106,6 +107,7 @@ class LiveAgentLoop:
         self.on_event, self.max_steps = on_event, max(1, int(max_steps))
         self.last_observed_bounds: list[ScreenRect] = []
         self._ocu_started, self._pw_started = False, False
+        self.speculative_capture = SpeculativeCaptureBuffer()
 
     def _emit(self, event: Any) -> None:
         if self.on_event is not None:
@@ -133,8 +135,7 @@ class LiveAgentLoop:
         client = OcuClient(self.config.mcp)
         try:
             await client.start()
-            self._ocu = client
-            self._ocu_started = True
+            self._ocu, self._ocu_started = client, True
             return client
         except Exception:
             return None
@@ -151,22 +152,33 @@ class LiveAgentLoop:
         client = PlaywrightClient(self.config.mcp)
         try:
             await client.start()
-            self._playwright = client
-            self._pw_started = True
+            self._playwright, self._pw_started = client, True
             return client
         except Exception:
             return None
 
+    def start_speculative_capture(self, probe: ContextProbe | None = None) -> bool:
+        """Prefetch an annotated frame in RAM on trigger onset unless vision is off or blindfolded."""
+        if not self.config.vision.enabled:
+            return False
+        if probe is not None and check_blindfold(probe, blindfold_config_from_safety(self.config.safety)).blocked:
+            self.speculative_capture.clear()
+            return False
+        self.speculative_capture.start_prefetch(
+            lambda: capture_via_win_rpc(self.win_native_rpc, self.config) or capture_active_window_ram(None),
+            self.config, app_name=probe.active_app if probe is not None else "",
+        )
+        return True
+
     async def warm_start_vision(self) -> bool:
         """Pre-warm persistent ``codex app-server`` in background while user speaks."""
         ep = resolve_vision_planner_endpoint(self.config, probe_local=False)
-        if ep is not None and ep.wire_format == "codex_cli":
-            return await warm_start_codex_client(ep.url)
-        return False
+        return await warm_start_codex_client(ep.url) if (ep is not None and ep.wire_format == "codex_cli") else False
 
     async def close(self) -> None:
-        if self._visual_planner is not None:
-            with contextlib.suppress(Exception):
+        self.speculative_capture.clear()
+        with contextlib.suppress(Exception):
+            if self._visual_planner is not None:
                 await self._visual_planner.close()
         with contextlib.suppress(Exception):
             await close_all_codex_clients()
@@ -184,9 +196,7 @@ class LiveAgentLoop:
         if not scoped_ok:
             return scoped_reason
         bf = check_blindfold(probe, blindfold_config_from_safety(self.config.safety))
-        if bf.blocked:
-            return f"sensitive_app_blindfold: {bf.reason}"
-        return None
+        return f"sensitive_app_blindfold: {bf.reason}" if bf.blocked else None
 
     async def observe(
         self, probe: ContextProbe, *, prefer_browser: bool = False, mode: ExecutionMode | None = None
@@ -281,13 +291,11 @@ class LiveAgentLoop:
 
     def is_near_observed_bounds(self, x: float, y: float, *, tolerance_px: float = 48.0) -> bool:
         """Validate raw (x, y) coordinates lie near an element returned by a recent observe."""
-        for rect in self.last_observed_bounds:
-            if (
-                rect.x - tolerance_px <= x <= rect.x + rect.width + tolerance_px
-                and rect.y - tolerance_px <= y <= rect.y + rect.height + tolerance_px
-            ):
-                return True
-        return False
+        return any(
+            r.x - tolerance_px <= x <= r.x + r.width + tolerance_px
+            and r.y - tolerance_px <= y <= r.y + r.height + tolerance_px
+            for r in self.last_observed_bounds
+        )
 
     async def run_qa(
         self, utterance: str, probe: ContextProbe, *, guide_highlight: bool = False
@@ -345,7 +353,7 @@ class LiveAgentLoop:
                 change_gate=self.change_gate, telemetry=self.telemetry, emit=self._emit,
                 abort_check=abort_check, human_approved=human_approved,
                 outcome_ledger=self.outcome_ledger, whyline_log=self.whyline_log,
-                win_native_rpc=self.win_native_rpc,
+                win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture,
             )
 
         planner = self._ensure_planner()

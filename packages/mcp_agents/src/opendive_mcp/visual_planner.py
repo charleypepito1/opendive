@@ -77,6 +77,7 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "Guidelines:\n"
     "- Check 'Completed steps so far' (including '[VERIFIED: major screen/page transition]', '[LOCAL UI CHANGE]', and '[NO visual change]') BEFORE picking another action.\n"
     "- Clicking a link, video timestamp/chapter, or nav button often jumps/scrolls the page away from the list you clicked (e.g. YouTube jumps back to the video player). If '[VERIFIED: major screen/page transition]' appears for your target click and the goal is now satisfied, emit action='done' immediately—do NOT scroll back to re-click it.\n"
+    "- If you already clicked a site's Home logo/link and the current screen shows that site's home feed — OR the user switched to a different app window mid-task — emit action='done' instead of clicking again.\n"
     "- Strict visual truth for action='done': for closing a window, opening a dialog, or switching views, ONLY emit action='done' when the current screenshot clearly shows the window is GONE / target is open. A '[LOCAL UI CHANGE]' note alone can mean a misclick only focused the window—if the window is still open, retry (or press cmd+w on macOS / ctrl+w on Windows/Linux) instead of falsely claiming done.\n"
     "- Only retry a click if history says '[NO visual change]' or '[LOCAL UI CHANGE]' without satisfying the goal, OR you clearly see on screen that the wrong item/timestamp opened.\n"
     "- Use OS-native shortcuts matching OS: on macOS use cmd+w (close focused window), cmd+t (new tab), cmd+c (copy); on Windows/Linux use ctrl+w, ctrl+t, ctrl+c.\n"

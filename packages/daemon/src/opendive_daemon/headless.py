@@ -72,23 +72,13 @@ class HeadlessDaemon:
         input_guard: PhysicalOverrideGuard | None = None, control_plane: ControlPlane | None = None,
         context_binder: ContextBinder | None = None,
     ) -> None:
-        self.config = config or OpenDiveConfig()
-        self.macros = macros or MacrosFile()
-        self.adapter = adapter
-        self.systemone_client = systemone_client
-        self.speech_branch = speech_branch
+        self.config, self.macros, self.adapter = config or OpenDiveConfig(), macros or MacrosFile(), adapter
+        self.systemone_client, self.speech_branch = systemone_client, speech_branch
         self.latency_logger = latency_logger or LatencyLogger(None)
-        self.execution_mode = (
-            execution_mode if execution_mode is not None
-            else (ExecutionMode.DRY_RUN if dry_run else self.config.safety.execution_mode)
-        )
-        self.dry_run = dry_run or self.execution_mode == ExecutionMode.DRY_RUN
-        self.apps: list[AppEntry] = list(apps)
-        self.on_event = on_event
-        self.agent_loop = agent_loop
-        self.input_guard = input_guard
-        self.control_plane = control_plane or ControlPlane()
-        self.context_binder = context_binder or ContextBinder()
+        self.execution_mode = execution_mode if execution_mode is not None else (ExecutionMode.DRY_RUN if dry_run else self.config.safety.execution_mode)
+        self.dry_run, self.apps, self.on_event = dry_run or self.execution_mode == ExecutionMode.DRY_RUN, list(apps), on_event
+        self.agent_loop, self.input_guard = agent_loop, input_guard
+        self.control_plane, self.context_binder = control_plane or ControlPlane(), context_binder or ContextBinder()
         self.fsm = DaemonStateMachine()
         self.pending_confirmation: PendingConfirmation | None = None
         self._pending_gated_step: Any | None = None
@@ -133,7 +123,15 @@ class HeadlessDaemon:
         self, source: TriggerSource, pointer: tuple[float, float] | None = None
     ) -> TriggerContextRef:
         """Capture target app/window/URL & optional pointer coordinates at trigger onset."""
-        return self.context_binder.capture_at_trigger(self.adapter, source, pointer=pointer)
+        ref = self.context_binder.capture_at_trigger(self.adapter, source, pointer=pointer)
+        if not self.dry_run and self.agent_loop is not None and source in {TriggerSource.HOTKEY, TriggerSource.CLAP, TriggerSource.VOICE}:
+            with contextlib.suppress(Exception):
+                probe = ContextProbe(
+                    utterance="", trigger_source=source, os=ref.os_name, session_type=ref.session_type,
+                    active_app=ref.app_name, active_window_title=ref.window_title, active_url=ref.active_url,
+                )
+                self.agent_loop.start_speculative_capture(probe)
+        return ref
 
     def _build_probe(self, utterance: str, trigger_source: TriggerSource) -> ContextProbe:
         ref = self.context_binder.consume_for_probe(utterance)
@@ -201,6 +199,8 @@ class HeadlessDaemon:
 
     def on_abort(self, reason: str = "abort") -> StateChangedEvent | None:
         """Abort any active non-IDLE state immediately back to ``IDLE``."""
+        if self.agent_loop is not None and hasattr(self.agent_loop, "speculative_capture"):
+            self.agent_loop.speculative_capture.clear()
         if self.fsm.state == DaemonState.IDLE:
             return None
         self.pending_confirmation = None

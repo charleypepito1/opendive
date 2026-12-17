@@ -58,15 +58,17 @@ def find_apple_speech_binary(override: Path | str | None = None) -> Path | None:
 class AppleSpeechTranscriber:
     """Persistent macOS ``SFSpeechRecognizer`` streaming transcriber with graceful fallback."""
 
+    prefer_stream_finalize: bool = True
+
     def __init__(
         self, *, binary_path: Path | str | None = None, language: str = "en-US",
         sample_rate: int = SAMPLE_RATE, fallback: Any | None = None,
-        ready_timeout_s: float = 3.0, finalize_timeout_s: float = 2.5,
+        ready_timeout_s: float = 3.0, finalize_timeout_s: float = 1.1,
     ) -> None:
         self.binary_path = Path(binary_path) if binary_path is not None else find_apple_speech_binary()
         self.locale = self.language = normalize_apple_speech_locale(language)
         self.sample_rate, self.fallback = sample_rate, fallback
-        self._ready_timeout_s, self._finalize_timeout_s = max(0.3, float(ready_timeout_s)), max(0.3, float(finalize_timeout_s))
+        self._ready_timeout_s, self._finalize_timeout_s = max(0.3, float(ready_timeout_s)), max(0.1, float(finalize_timeout_s))
         self.authorized = self.on_device = self._stream_active = self._stream_tried = False
         self.last_debug = self._partial_text = ""
         self._keyterms: list[str] = []
@@ -81,9 +83,9 @@ class AppleSpeechTranscriber:
         return self.binary_path is not None and self.binary_path.is_file()
 
     def _reset_stream(self) -> tuple[list[np.ndarray], bool]:
-        chunks, self._chunks = self._chunks, []
-        was_active, self._stream_active, self._stream_tried = self._stream_active, False, False
         with self._state_lock:
+            chunks, self._chunks = self._chunks, []
+            was_active, self._stream_active, self._stream_tried = self._stream_active, False, False
             self._partial_text = ""
         return chunks, was_active
 
@@ -156,11 +158,12 @@ class AppleSpeechTranscriber:
         b64 = base64.b64encode((np.clip(arr, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()).decode("ascii")
         return self._send_cmd({"cmd": "audio", "pcm16_b64": b64, "sample_rate": int(sample_rate)})
 
-    def _request_final(self) -> tuple[str, float, bool]:
+    def _request_final(self, timeout_s: float | None = None) -> tuple[str, float, bool]:
+        timeout = self._finalize_timeout_s if timeout_s is None else max(0.05, float(timeout_s))
         req_id, ev, box = uuid.uuid4().hex[:12], threading.Event(), []
         with self._state_lock:
             self._pending_finals[req_id] = (ev, box)
-        if not self._send_cmd({"cmd": "finalize", "id": req_id}) or not ev.wait(timeout=self._finalize_timeout_s) or not box:
+        if not self._send_cmd({"cmd": "finalize", "id": req_id}) or not ev.wait(timeout=timeout) or not box:
             with self._state_lock:
                 self._pending_finals.pop(req_id, None)
             return ("", 0.0, False)
@@ -177,18 +180,28 @@ class AppleSpeechTranscriber:
 
     def start_stream(self) -> None:
         self._reset_stream()
-        self._stream_tried = True
-        self._stream_active = self.ensure_started() and self.authorized and self._send_cmd({"cmd": "start", "locale": self.locale})
+        with self._state_lock:
+            self._stream_tried = True
+        active = self.ensure_started() and self.authorized and self._send_cmd({"cmd": "start", "locale": self.locale})
+        with self._state_lock:
+            self._stream_active = active
 
     def add_audio(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
         if (arr := chunk_to_float32(chunk)).size == 0:
             return
-        self._chunks.append(arr.copy())
-        if not self._stream_tried:
-            self._stream_tried = True
-            self._stream_active = self.ensure_started() and self.authorized and self._send_cmd({"cmd": "start", "locale": self.locale})
-        if self._stream_active and not self._send_pcm_chunk(arr, self.sample_rate if sample_rate is None else sample_rate):
-            self._stream_active = False
+        with self._state_lock:
+            self._chunks.append(arr.copy())
+            need_start = not self._stream_tried
+            if need_start:
+                self._stream_tried = True
+            active = self._stream_active
+        if need_start:
+            active = self.ensure_started() and self.authorized and self._send_cmd({"cmd": "start", "locale": self.locale})
+            with self._state_lock:
+                self._stream_active = active
+        if active and not self._send_pcm_chunk(arr, self.sample_rate if sample_rate is None else sample_rate):
+            with self._state_lock:
+                self._stream_active = False
 
     def _validate_audio(self, audio: np.ndarray) -> str | None:
         if audio.size < int(self.sample_rate * 0.12):
@@ -208,7 +221,9 @@ class AppleSpeechTranscriber:
         self.last_debug = f"fallback:{getattr(self.fallback, 'last_debug', '')}"
         return (str(text), float(ms))
 
-    def _filter_or_fallback(self, raw: str, ok: bool, audio: np.ndarray, started: float) -> tuple[str, float]:
+    def _filter_or_fallback(
+        self, raw: str, ok: bool, audio: np.ndarray, started: float, *, saved_partial: str = ""
+    ) -> tuple[str, float]:
         ms, text = (time.perf_counter() - started) * 1000.0, " ".join(raw.split())
         if ok and text:
             if NOISE_ONLY_RE.match(text):
@@ -216,10 +231,16 @@ class AppleSpeechTranscriber:
                 return ("", ms)
             self.last_debug = f"ok apple_speech locale={self.locale} on_device={self.on_device} ms={ms:.0f} text={text!r}"
             return (text, ms)
+        partial = " ".join(saved_partial.split())
+        if partial and not NOISE_ONLY_RE.match(partial):
+            self.last_debug = f"ok apple_speech_partial locale={self.locale} on_device={self.on_device} ms={ms:.0f} text={partial!r}"
+            return (partial, ms)
         return self._run_fallback(audio, started)
 
     def finalize_stream(self) -> tuple[str, float]:
-        started, (chunks, was_active) = time.perf_counter(), self._reset_stream()
+        started = time.perf_counter()
+        saved_partial = " ".join(self.get_partial_text().split())
+        chunks, was_active = self._reset_stream()
         audio = np.concatenate(chunks) if chunks else np.empty(0, dtype=np.float32)
         reason = "empty_buffer" if not chunks else self._validate_audio(audio)
         if reason is not None:
@@ -228,9 +249,11 @@ class AppleSpeechTranscriber:
             self.last_debug = reason
             return ("", 0.0 if not chunks else (time.perf_counter() - started) * 1000.0)
         if was_active and self.authorized:
+            has_usable_partial = bool(saved_partial) and not NOISE_ONLY_RE.match(saved_partial)
+            timeout = min(self._finalize_timeout_s, 0.9) if has_usable_partial else self._finalize_timeout_s
             with self._rpc_lock:
-                raw, _ms, ok = self._request_final()
-            return self._filter_or_fallback(raw, ok, audio, started)
+                raw, _ms, ok = self._request_final(timeout_s=timeout)
+            return self._filter_or_fallback(raw, ok, audio, started, saved_partial=saved_partial)
         return self._run_fallback(audio, started)
 
     def transcribe_samples(self, samples: np.ndarray) -> tuple[str, float]:

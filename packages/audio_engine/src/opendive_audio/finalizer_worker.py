@@ -73,6 +73,10 @@ def build_detached_finalize_fn(
     """Detach audio from ``transcriber`` when supported so background inference never races."""
     if transcriber is None:
         return lambda: ("", 0.0)
+    if getattr(transcriber, "prefer_stream_finalize", False) and callable(
+        getattr(transcriber, "finalize_stream", None)
+    ):
+        return transcriber.finalize_stream
     transcribe_samples: Any = getattr(transcriber, "transcribe_samples", None)
     if callable(transcribe_samples) and chunks:
         audio = np.concatenate(list(chunks))

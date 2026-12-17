@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
-import io
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -14,6 +13,7 @@ from uuid import uuid4
 from PIL import Image
 
 from opendive_daemon.agent_backends import AgentRunResult, ObservationSnapshot
+from opendive_daemon.speculative_capture import SpeculativeCaptureBuffer, capture_via_win_rpc
 from opendive_daemon.telemetry import LatencyLogger
 from opendive_daemon.verification import (
     OutcomeCode,
@@ -131,6 +131,7 @@ class VisualActionExecutor:
         capture_fn: Callable[[ScreenRect | None], CapturedWindow] | None = None,
         action_runner: Callable[..., tuple[bool, str]] | None = None,
         win_native_rpc: WinNativeRpcClient | None = None,
+        speculative_capture: SpeculativeCaptureBuffer | None = None,
         max_recrop_retries: int = 1, roi_size: int = DEFAULT_ROI_SIZE,
         batch_delay_s: float = 0.08, step_delay_s: float = 0.18,
     ) -> None:
@@ -139,6 +140,7 @@ class VisualActionExecutor:
         self.outcome_ledger = outcome_ledger if outcome_ledger is not None else OutcomeLedger()
         self.whyline_log = whyline_log if whyline_log is not None else WhylineLog()
         self.epoch_guard, self.gate_check, self.win_native_rpc = epoch_guard, gate_check, win_native_rpc
+        self.speculative_capture = speculative_capture
         self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _execute_visual_action
         self.max_recrop_retries, self.roi_size = max(0, int(max_recrop_retries)), max(16, int(roi_size))
         self.batch_delay_s, self.step_delay_s = max(0.0, float(batch_delay_s)), max(0.0, float(step_delay_s))
@@ -149,20 +151,7 @@ class VisualActionExecutor:
             self._supports_content_bounds = "content_bounds" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
     def _try_rpc_capture(self) -> CapturedWindow | None:
-        if self.win_native_rpc is None:
-            return None
-        with contextlib.suppress(Exception):
-            res = self.win_native_rpc.capture_window(max_dim=self.config.vision.jpeg_max_edge, jpeg_quality=self.config.vision.jpeg_quality / 100.0)
-            if not res.ok or not res.jpeg_bytes:
-                return None
-            with Image.open(io.BytesIO(res.jpeg_bytes)) as loaded:
-                rgb_img = loaded.convert("RGB")
-            scale, b = max(0.1, float(res.dpi_scale or 1.0)), res.bounds
-            if b is not None and b.width > 0 and rgb_img.width > b.width and abs(scale - 1.0) < 0.05:
-                scale = round(rgb_img.width / float(b.width), 3)
-            bounds = ScreenRect(x=float(b.x), y=float(b.y), width=float(b.width), height=float(b.height), display_scale=scale) if b is not None and b.width > 0 and b.height > 0 else ScreenRect(x=0.0, y=0.0, width=float(res.width or rgb_img.width), height=float(res.height or rgb_img.height), display_scale=scale)
-            return CapturedWindow(image=rgb_img, window_bounds=bounds, backend="rust_wgc")
-        return None
+        return capture_via_win_rpc(self.win_native_rpc, self.config)
 
     def _capture_screen(self) -> tuple[CapturedWindow, Image.Image]:
         captured = self._try_rpc_capture() or self._capture_fn(None)
@@ -321,10 +310,16 @@ class VisualActionExecutor:
                     return veto
                 t_step = time.perf_counter()
                 self._emit(StatusUpdateEvent(phase="seeing", detail=f"Seeing {probe.active_app or 'screen'}…", step_index=step_idx, total_steps=max_steps))
-                captured, base_img = self._capture_screen()
-                self.change_gate.check(base_img, window_bounds=captured.window_bounds)
-                padded, transform = letterbox_pad_image(base_img, canvas_size=self.config.vision.letterbox_size, window_bounds=captured.window_bounds)
-                frame_bytes, image_mime = self._encode_frame(annotate_letterbox_for_vlm(padded, transform))
+                prefetched = self.speculative_capture.consume_fresh() if (step_idx == 1 and self.speculative_capture is not None) else None
+                if prefetched is not None:
+                    captured, base_img, transform = prefetched.captured, prefetched.base_img, prefetched.transform
+                    frame_bytes, image_mime = prefetched.frame_bytes, prefetched.image_mime
+                    self.change_gate.check(base_img, window_bounds=captured.window_bounds)
+                else:
+                    captured, base_img = self._capture_screen()
+                    self.change_gate.check(base_img, window_bounds=captured.window_bounds)
+                    padded, transform = letterbox_pad_image(base_img, canvas_size=self.config.vision.letterbox_size, window_bounds=captured.window_bounds)
+                    frame_bytes, image_mime = self._encode_frame(annotate_letterbox_for_vlm(padded, transform))
                 obs_ms, t_inf0 = (time.perf_counter() - t_step) * 1000.0, time.perf_counter()
                 try:
                     outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=history, active_app=probe.active_app, image_mime=image_mime, transform=transform)
@@ -332,7 +327,7 @@ class VisualActionExecutor:
                     return AgentRunResult(status="error", message=scrub_secrets(f"Visual planner failed: {exc}"), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 inf_ms = (time.perf_counter() - t_inf0) * 1000.0
                 batch = outcome.steps if outcome.steps else (outcome.step,)
-                recrop_used, cur_img = 0, base_img
+                recrop_used, cur_img, post_click_settle = 0, base_img, False
 
                 for b_idx, raw_step in enumerate(batch):
                     step, active_transform = raw_step, transform
@@ -416,10 +411,12 @@ class VisualActionExecutor:
                                 return early
                             if rec_hit:
                                 prev_step_was_major_click, last_verified_label = True, rec_lbl
+                        if step.action in _RECROP_CLICK_ACTIONS:
+                            post_click_settle = True
                     elif b_idx + 1 < len(batch) and self.batch_delay_s > 0:
                         await asyncio.sleep(self.batch_delay_s)
                 if self.step_delay_s > 0:
-                    await asyncio.sleep(self.step_delay_s)
+                    await asyncio.sleep(max(self.step_delay_s, 0.42) if post_click_settle else self.step_delay_s)
 
             self.outcome_ledger.record(OutcomeCode.UNKNOWN, task_id=resolved_task_id, epoch=epoch, step_index=max_steps, component="visual_executor", detail="max_steps_exhausted")
             exhausted_receipt = self.whyline_log.record(task_id=resolved_task_id, epoch=epoch, step_index=max_steps, component="visual_executor", outcome=OutcomeCode.UNKNOWN, reason_code=WhylineReasonCode.MAX_STEPS_EXHAUSTED, evidence_fields={"max_steps": max_steps, "steps_taken": max_steps})
@@ -435,13 +432,16 @@ async def run_visual_task(
     abort_check: Callable[[], bool] | None = None, human_approved: bool = False,
     outcome_ledger: OutcomeLedger | None = None, whyline_log: WhylineLog | None = None,
     epoch_guard: Callable[[], bool] | None = None, gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None,
-    win_native_rpc: WinNativeRpcClient | None = None, task_id: str | None = None, epoch: int = 0,
+    win_native_rpc: WinNativeRpcClient | None = None,
+    speculative_capture: SpeculativeCaptureBuffer | None = None,
+    task_id: str | None = None, epoch: int = 0,
 ) -> AgentRunResult:
     """Run a universal screenshot+AX multi-step loop across any desktop or browser app."""
     return await VisualActionExecutor(
         visual_planner=visual_planner, config=config, adapter=adapter, change_gate=change_gate,
         telemetry=telemetry, emit=emit, outcome_ledger=outcome_ledger, whyline_log=whyline_log,
         epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc,
+        speculative_capture=speculative_capture,
     ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch)
 
 
