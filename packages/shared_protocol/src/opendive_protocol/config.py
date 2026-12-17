@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any, Literal
@@ -12,6 +13,7 @@ from opendive_protocol.actions import MacrosFile
 from opendive_protocol.events import ExecutionMode, StrictProtocolModel
 
 ProfileName = Literal["free_hybrid", "paid_hybrid", "local_8gb", "local_16gb"]
+MicPrivacyMode = Literal["mic_only_on_trigger", "standby_gated"]
 RouterProviderName = Literal[
     "cloudflare",
     "typesafe",
@@ -82,6 +84,7 @@ class AudioConfig(StrictProtocolModel):
     wakeword_model_path: str | None = None
     armed_silence_timeout_s: float = Field(default=8.0, gt=0.0)
     stt_language: str | None = None
+    mic_privacy_mode: MicPrivacyMode = "mic_only_on_trigger"
 
 
 class ClapConfig(StrictProtocolModel):
@@ -160,6 +163,7 @@ class McpConfig(StrictProtocolModel):
     browser_mode: Literal["managed", "extension", "cdp"] = "managed"
     browser_bridge_enabled: bool = True
     browser_bridge_port: int = Field(default=18766, ge=0, le=65535)
+    browser_bridge_allowed_extension_ids: list[str] = Field(default_factory=list)
     cdp_endpoint: str | None = None
     ocu_disable_app_agent_proxy: bool = True
     ocu_visual_cursor: bool = False
@@ -185,12 +189,18 @@ class VisionConfig(StrictProtocolModel):
     frontier_burst_strikes: int = Field(default=2, ge=1, le=5)
 
 
+def default_global_hotkey(platform: str | None = None) -> str:
+    """Return OS-aware default global hotkey avoiding macOS Ctrl+Space input-source collision."""
+    plat = sys.platform if platform is None else platform
+    return "Option+Space" if plat == "darwin" else "Ctrl+Space"
+
+
 class OverlayConfig(StrictProtocolModel):
     """Tauri v2 loopback IPC and panel behavior configuration."""
 
     ws_host: Literal["127.0.0.1"] = "127.0.0.1"
     ws_port: int = Field(default=0, ge=0, le=65535)
-    global_hotkey: str = "Ctrl+Space"
+    global_hotkey: str = Field(default_factory=default_global_hotkey)
     type_toggle_hotkey: str = "Cmd+D"
     enable_nspanel: bool = True
     highlight_ttl_ms: int = Field(default=3000, ge=200)

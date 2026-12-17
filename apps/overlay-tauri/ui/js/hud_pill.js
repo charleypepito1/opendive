@@ -10,11 +10,12 @@ function createHud(stage, client, timers = window) {
 
   const isMac = /mac/i.test(navigator.platform || navigator.userAgent || "");
   const modKey = isMac ? "⌘D" : "Ctrl+D";
+  const globalHotkeyHint = isMac ? "⌥Space" : "Ctrl+Space";
 
   // Static markup only. All daemon content is inserted as text.
   stage.innerHTML = `
     <button id="btn-command" aria-label="Type a command" aria-keyshortcuts="Meta+D Control+D">
-      <span><kbd>Ctrl+Space</kbd><kbd>${modKey}</kbd></span>
+      <span><kbd>${globalHotkeyHint}</kbd><kbd>${modKey}</kbd></span>
     </button>
     <div id="hud-pill" class="hud-strip" role="status" hidden>
       <canvas id="voice-trace" aria-hidden="true"></canvas>
@@ -46,9 +47,9 @@ function createHud(stage, client, timers = window) {
         <pre id="confirm-details"></pre>
       </div>
       <div class="hud-row confirm-actions">
-        <button id="btn-veto">Veto <kbd>Esc</kbd></button>
-        <button id="btn-cancel">Cancel <kbd>Esc</kbd></button>
-        <button id="btn-approve">Approve <kbd>↵</kbd></button>
+        <button type="button" id="btn-veto">Veto <kbd>Esc</kbd></button>
+        <button type="button" id="btn-cancel">Cancel <kbd>Esc</kbd></button>
+        <button type="button" id="btn-approve">Approve</button>
       </div>
       <div id="countdown-track"><div id="countdown-fill"></div></div>
     </section>
@@ -205,7 +206,6 @@ function createHud(stage, client, timers = window) {
     clearConfirm();
     pending = event;
     command = answer = feedback = false;
-    input.value = "";
     const red = event.risk === "red";
     $("confirm-card").dataset.risk = event.risk;
     $("confirm-risk").textContent = red ? "Confirm" : "Auto-run";
@@ -354,10 +354,10 @@ function createHud(stage, client, timers = window) {
     render();
   }
 
-  function setCommand(open) {
+  function setCommand(open, { clear = false } = {}) {
     if (pending || paused) return;
     command = open;
-    if (!open) input.value = "";
+    if (!open && clear) input.value = "";
     const inv = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
     if (typeof inv === "function") Promise.resolve(inv("set_hud_focus", { focused: Boolean(open) })).catch(() => {});
     render();
@@ -367,9 +367,9 @@ function createHud(stage, client, timers = window) {
   function dismiss() { answer = feedback = false; render(); }
   function resignKey() { focused = false; lastEsc = -Infinity; if (command) setCommand(false); }
 
+  // Clicking "Type a command" opens the text input without arming the microphone.
   $("btn-command").onclick = () => {
     setCommand(true);
-    client.sendHudFocusChanged(true);
   };
   $("btn-mode").onclick = () => {
     const order = allowDrive ? ["dry_run", "background", "guide", "drive"] : ["dry_run", "background", "guide"];
@@ -377,7 +377,7 @@ function createHud(stage, client, timers = window) {
     if (typeof client.sendSetMode === "function") client.sendSetMode(next, scopedApp);
   };
   $("command-close").onclick = () => {
-    setCommand(false);
+    setCommand(false, { clear: true });
     if (state === "ARMED") client.sendAbortRequest("user_click");
   };
   $("btn-abort").onclick = () => client.sendAbortRequest("user_click");
@@ -391,7 +391,7 @@ function createHud(stage, client, timers = window) {
     if (!value) return;
     if (client.sendTypedCommand(value, "hud_pill")) {
       text = value; partial = false; phaseLabel = "Thinking"; state = "ROUTING"; finished = false;
-      setCommand(false);
+      setCommand(false, { clear: true });
     } else {
       setCommand(false); feedback = true;
       $("result-message").textContent = "Daemon not connected — open Tray → Setup & Models";
@@ -412,7 +412,7 @@ function createHud(stage, client, timers = window) {
     } else if (event.key === "Escape") {
       event.preventDefault();
       if (command) {
-        setCommand(false);
+        setCommand(false, { clear: true });
         if (state === "ARMED") client.sendAbortRequest("hotkey");
       } else if (pending) decide(pending.risk === "red" ? "cancel" : "veto");
       else if (answer) dismiss();
@@ -425,11 +425,9 @@ function createHud(stage, client, timers = window) {
           client.sendAbortRequest("double_esc");
         } else lastEsc = now;
       }
-    } else if (event.key === "Enter" && focused && pending?.risk === "red"
-               && !event.target.closest("button") && !event.altKey && !event.metaKey && !event.ctrlKey) {
-      event.preventDefault();
-      decide("approve");
     }
+    // RED confirmations can ONLY be approved by clicking #btn-approve or pressing Enter/Space
+    // while #btn-approve itself has keyboard focus (handled natively by the button element).
   });
 
   reset();

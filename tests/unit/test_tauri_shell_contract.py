@@ -188,10 +188,12 @@ def test_lib_rs_hotkeys_clickthrough_and_commands() -> None:
     # Always click-through on overlay-canvas
     assert "set_ignore_cursor_events(true)" in src
 
-    # OS-global hotkey is strictly Ctrl+Space (never Cmd+D / Ctrl+D)
+    # OS-global hotkey defaults to Option+Space (macOS) / Ctrl+Space (Win/Linux)
+    # and reads [overlay].global_hotkey (never hardcoded Cmd+D / Ctrl+D)
     assert "Modifiers::CONTROL" in src
+    assert "Modifiers::ALT" in src
     assert "Code::Space" in src
-    assert "Code::KeyD" not in src
+    assert "extract_overlay_global_hotkey" in src
     assert not re.search(r"Shortcut::new\([^)]*KeyD", src)
     assert not re.search(r"Shortcut::new\([^)]*SUPER", src)
 

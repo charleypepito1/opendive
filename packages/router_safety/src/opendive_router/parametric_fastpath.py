@@ -359,11 +359,8 @@ def match_parametric(
             margin=1.0,
         )
 
-    if should_escalate(utterance):
-        return None
-
-    # 1. Volume level pattern (`set volume to <0..100>%`).
-    vol_match = SET_VOLUME_RE.match(cleaned)
+    # 1. Volume level pattern (`set volume to <0..100>%`, including polite prefixes).
+    vol_match = SET_VOLUME_RE.match(normalized)
     if vol_match is not None:
         raw_level = int(vol_match.group(1))
         level = max(0, min(100, raw_level))
@@ -387,6 +384,9 @@ def match_parametric(
             confidence=1.0,
             margin=1.0,
         )
+
+    if should_escalate(utterance):
+        return None
 
     # 2. User-defined `open_url_template` macros.
     if macros is not None:

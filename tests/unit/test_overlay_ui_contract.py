@@ -121,7 +121,7 @@ def test_all_schema_server_and_client_events_are_handled_in_ui_js() -> None:
     assert "hud-resign-key" in ws_js
 
 
-@pytest.mark.parametrize("js_name", ["ws_client.js", "hud_pill.js", "overlay_canvas.js"])
+@pytest.mark.parametrize("js_name", ["ws_client.js", "hud_pill.js", "overlay_canvas.js", "setup.js"])
 def test_js_files_pass_node_syntax_check(js_name: str) -> None:
     js_path = JS_DIR / js_name
     result = subprocess.run(

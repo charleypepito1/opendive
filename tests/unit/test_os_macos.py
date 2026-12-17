@@ -13,6 +13,7 @@ import pytest
 from opendive_os import get_os_adapter
 from opendive_os.app_index import AppIndex
 from opendive_os.base import (
+    AdapterResult,
     MediaCommand,
     OSAdapter,
     VolumeCommand,
@@ -289,9 +290,10 @@ def test_window_manage_commands_escaping_and_permission_denied() -> None:
     assert res_denied.code == "permission_denied"
 
 
-def test_clipboard_and_inject_text_preserve_prior_clipboard() -> None:
+def test_clipboard_and_inject_text_never_clobber_clipboard() -> None:
     clipboard_state = {"text": "original clipboard"}
     events: list[tuple[str, object]] = []
+    injected: list[str] = []
 
     def fake_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
         events.append(("run", argv[0]))
@@ -304,7 +306,11 @@ def test_clipboard_and_inject_text_preserve_prior_clipboard() -> None:
         clipboard_state["text"] = data
         return _ok(argv)
 
-    adapter = MacOSAdapter(runner=fake_runner, stdin_runner=fake_stdin_runner)
+    def fake_injector(text: str) -> AdapterResult:
+        injected.append(text)
+        return AdapterResult(ok=True, message="Text injected", data={"length": len(text), "tier": "3a_ax"})
+
+    adapter = MacOSAdapter(runner=fake_runner, stdin_runner=fake_stdin_runner, text_injector=fake_injector)
 
     assert adapter.clipboard_read().data["text"] == "original clipboard"
     assert adapter.clipboard_write("hello 🌍").ok is True
@@ -313,28 +319,25 @@ def test_clipboard_and_inject_text_preserve_prior_clipboard() -> None:
     events.clear()
     assert adapter.inject_text("").ok is True
     assert events == []
+    assert injected == []
 
     res = adapter.inject_text("typed text")
     assert res.ok is True
+    assert injected == ["typed text"]
+    # Clipboard MUST remain completely untouched (zero pbpaste/pbcopy/osascript calls).
     assert clipboard_state["text"] == "hello 🌍"
-    assert events == [
-        ("run", "pbpaste"),
-        ("stdin", "typed text"),
-        ("run", "osascript"),
-        ("stdin", "hello 🌍"),
-    ]
+    assert events == []
 
-    # Even if System Events paste fails, prior clipboard is restored.
-    def failing_paste(argv: list[str]) -> subprocess.CompletedProcess[str]:
-        if argv == ["pbpaste"]:
-            return _ok(argv, stdout=clipboard_state["text"])
-        return _fail(argv, "not allowed assistive access")
-
-    failing_adapter = MacOSAdapter(runner=failing_paste, stdin_runner=fake_stdin_runner)
+    failing_adapter = MacOSAdapter(
+        runner=fake_runner,
+        stdin_runner=fake_stdin_runner,
+        text_injector=lambda _text: AdapterResult(ok=False, code="permission_denied", message="Accessibility required"),
+    )
     fail_res = failing_adapter.inject_text("will fail")
     assert fail_res.ok is False
     assert fail_res.code == "permission_denied"
     assert clipboard_state["text"] == "hello 🌍"
+    assert events == []
 
 
 def test_get_active_window_parses_fields_and_never_raises_on_errors() -> None:

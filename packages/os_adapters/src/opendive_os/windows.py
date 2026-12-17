@@ -21,6 +21,7 @@ from opendive_os.base import (
     VolumeCommand,
     WindowCommand,
 )
+from opendive_os.windows_input import UipiPermissionError, send_unicode_text_win32
 
 ERROR_ACCESS_DENIED = 5
 ERROR_ELEVATION_REQUIRED = 740
@@ -31,27 +32,16 @@ _VOLUME_STEP_PCT = 5
 _ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
 
 _MEDIA_VK_MAP: dict[MediaCommand, int] = {
-    MediaCommand.PLAY: VK_MEDIA_PLAY_PAUSE,
-    MediaCommand.PAUSE: VK_MEDIA_PLAY_PAUSE,
-    MediaCommand.TOGGLE: VK_MEDIA_PLAY_PAUSE,
-    MediaCommand.NEXT: VK_MEDIA_NEXT_TRACK,
-    MediaCommand.PREVIOUS: VK_MEDIA_PREV_TRACK,
-    MediaCommand.STOP: VK_MEDIA_STOP,
+    MediaCommand.PLAY: VK_MEDIA_PLAY_PAUSE, MediaCommand.PAUSE: VK_MEDIA_PLAY_PAUSE,
+    MediaCommand.TOGGLE: VK_MEDIA_PLAY_PAUSE, MediaCommand.NEXT: VK_MEDIA_NEXT_TRACK,
+    MediaCommand.PREVIOUS: VK_MEDIA_PREV_TRACK, MediaCommand.STOP: VK_MEDIA_STOP,
 }
 _NIRCMD_VOL_ARGS: dict[VolumeCommand, tuple[str, ...]] = {
-    VolumeCommand.MUTE: ("mutesysvolume", "1"),
-    VolumeCommand.UNMUTE: ("mutesysvolume", "0"),
-    VolumeCommand.TOGGLE_MUTE: ("mutesysvolume", "2"),
-    VolumeCommand.UP: ("changesysvolume", "3277"),
+    VolumeCommand.MUTE: ("mutesysvolume", "1"), VolumeCommand.UNMUTE: ("mutesysvolume", "0"),
+    VolumeCommand.TOGGLE_MUTE: ("mutesysvolume", "2"), VolumeCommand.UP: ("changesysvolume", "3277"),
     VolumeCommand.DOWN: ("changesysvolume", "-3277"),
 }
-_PS_VOL_SENDKEYS: dict[VolumeCommand, int] = {
-    VolumeCommand.MUTE: 173,
-    VolumeCommand.UNMUTE: 173,
-    VolumeCommand.TOGGLE_MUTE: 173,
-    VolumeCommand.UP: 175,
-    VolumeCommand.DOWN: 174,
-}
+_PS_VOL_SENDKEYS: dict[VolumeCommand, int] = {VolumeCommand.MUTE: 173, VolumeCommand.UNMUTE: 173, VolumeCommand.TOGGLE_MUTE: 173, VolumeCommand.UP: 175, VolumeCommand.DOWN: 174}
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,7 +103,10 @@ def is_elevation_error(exc: BaseException) -> bool:
 
 def _uipi_or_error(action: str, exc: BaseException, fallback_code: str) -> AdapterResult:
     if is_elevation_error(exc):
-        return AdapterResult(ok=False, code="elevation_required", message=f"Elevated (UIPI/UAC) privileges required for {action}: {exc}", data={"action": action, "winerror": getattr(exc, "winerror", None)})
+        data: dict[str, object] = {"action": action, "winerror": getattr(exc, "winerror", None), "reason_code": "no_permission"}
+        if isinstance(exc, UipiPermissionError):
+            data.update({"caller_il": exc.caller_il, "target_il": exc.target_il, "target_pid": exc.target_pid})
+        return AdapterResult(ok=False, code="elevation_required", message=f"Elevated (UIPI/UAC) privileges required for {action}: {exc}", data=data)
     return AdapterResult(ok=False, code=fallback_code, message=f"{action} failed: {exc}")
 
 
@@ -198,7 +191,7 @@ class _LazyWin32Backend:
         return True
 
     def send_unicode_text(self, text: str) -> bool:
-        raise RuntimeError("Win32 SendInput requires Windows UIA backend")
+        return send_unicode_text_win32(text)
 
     def clipboard_get_text(self) -> str | None:
         return None

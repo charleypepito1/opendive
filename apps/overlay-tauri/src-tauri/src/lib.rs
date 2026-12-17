@@ -6,8 +6,9 @@
 //! - Window 2 (`hud-pill`): compact top-center interactive floating HUD pill.
 //! - macOS 26 Fullscreen Spaces via `tauri-nspanel` v2.1 (`panel_macos.rs`).
 //! - Zero-orphan Python daemon sidecar with open stdin pipe (`sidecar.rs`).
-//! - OS-global hotkey `Ctrl+Space` ONLY (`Cmd+D`/`Ctrl+D` stays scoped strictly
-//!   to `hud-pill` frontend focus and is NEVER registered globally).
+//! - Configurable OS-aware global hotkey (`Option+Space` on macOS, `Ctrl+Space` on
+//!   Windows/Linux by default via `[overlay].global_hotkey`; `Cmd+D`/`Ctrl+D` stays
+//!   scoped strictly to `hud-pill` frontend focus and is NEVER registered globally).
 
 pub mod panel_macos;
 pub mod panel_win;
@@ -16,6 +17,8 @@ pub mod sidecar;
 pub mod tray;
 
 use std::env;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -31,13 +34,16 @@ use crate::panel_macos::{
 };
 use crate::sidecar::{DaemonSidecar, SidecarState};
 
-/// Only OS-global shortcut registered by OpenDive (never hijack `Cmd+D` / `Ctrl+D`).
+/// OS-aware default global shortcut label (avoids macOS bilingual `Ctrl+Space` collision).
+#[cfg(target_os = "macos")]
+pub const GLOBAL_HOTKEY_LABEL: &str = "Option+Space";
+#[cfg(not(target_os = "macos"))]
 pub const GLOBAL_HOTKEY_LABEL: &str = "Ctrl+Space";
 
-/// Tauri event emitted to `hud-pill` when the user presses global `Ctrl+Space`.
+/// Tauri event emitted to `hud-pill` when the user presses the configured global hotkey.
 pub const GLOBAL_HOTKEY_EVENT: &str = "hotkey-ctrl-space";
 
-/// Tauri event emitted to `hud-pill` when the user releases global `Ctrl+Space` (tap vs PTT hold).
+/// Tauri event emitted to `hud-pill` when the user releases the configured global hotkey (tap vs PTT hold).
 pub const GLOBAL_HOTKEY_RELEASE_EVENT: &str = "hotkey-ctrl-space-release";
 
 const PTT_HOLD_THRESHOLD_MS: u128 = 250;
@@ -123,16 +129,22 @@ pub mod commands {
     }
 
     /// Restart the daemon sidecar with newly installed models/config, close Setup, and show HUD.
+    /// Fails honestly without closing Setup or emitting `sidecar-restarted` if sidecar restart fails.
     #[tauri::command]
     pub async fn finish_setup_and_launch(app: AppHandle) -> Result<(), String> {
         let restart_app = app.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || {
+        let restart_res = tauri::async_runtime::spawn_blocking(move || {
             let state = restart_app.state::<SidecarState>();
-            if let Err(err) = state.restart() {
-                eprintln!("[opendive-overlay] sidecar restart warning: {}", err);
-            }
+            state.restart()
         })
-        .await;
+        .await
+        .map_err(|err| format!("failed to join sidecar restart task: {}", err))?;
+
+        if let Err(err) = restart_res {
+            eprintln!("[opendive-overlay] sidecar restart failed: {}", err);
+            return Err(format!("OpenDive daemon failed to restart: {}", err));
+        }
+
         let _ = app.emit_to(HUD_PILL_LABEL, "sidecar-restarted", ());
         let _ = app.emit_to(OVERLAY_CANVAS_LABEL, "sidecar-restarted", ());
         if let Some(win) = app.get_webview_window(SETUP_WINDOW_LABEL) {
@@ -183,14 +195,153 @@ fn configure_window_geometry(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn register_global_ctrl_space(app: &AppHandle) -> Result<(), String> {
-    // SPEC §3.4 / §3.6: register ONLY Ctrl+Space as an OS-global shortcut.
-    // Auto-detect Tap (<250 ms = toggle + "thank you") vs Hold (>=250 ms = Push-to-Talk)
+fn default_global_shortcut() -> Shortcut {
+    #[cfg(target_os = "macos")]
+    {
+        Shortcut::new(Some(Modifiers::ALT), Code::Space)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Shortcut::new(Some(Modifiers::CONTROL), Code::Space)
+    }
+}
+
+fn resolve_config_toml_path() -> Option<PathBuf> {
+    if let Ok(explicit) = env::var("OPENDIVE_CONFIG") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed).join("opendive").join("config.toml"));
+        }
+    }
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(|home| PathBuf::from(home).join(".config").join("opendive").join("config.toml"))
+}
+
+pub fn extract_overlay_global_hotkey(toml_text: &str) -> Option<String> {
+    let mut in_overlay = false;
+    for raw_line in toml_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            if let Some(end) = line.find(']') {
+                in_overlay = line[1..end].trim() == "overlay";
+            }
+            continue;
+        }
+        if !in_overlay {
+            continue;
+        }
+        let Some((key, raw_val)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "global_hotkey" {
+            continue;
+        }
+        let val = raw_val.trim();
+        let quote = val.chars().next()?;
+        if quote == '"' || quote == '\'' {
+            let rest = &val[1..];
+            let end = rest.find(quote)?;
+            let parsed = rest[..end].trim();
+            if !parsed.is_empty() {
+                return Some(parsed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_key_code(token: &str) -> Option<Code> {
+    match token {
+        "space" => Some(Code::Space),
+        "tab" => Some(Code::Tab),
+        "enter" | "return" => Some(Code::Enter),
+        "escape" | "esc" => Some(Code::Escape),
+        "backspace" => Some(Code::Backspace),
+        "backquote" | "grave" | "`" => Some(Code::Backquote),
+        "a" => Some(Code::KeyA), "b" => Some(Code::KeyB), "c" => Some(Code::KeyC),
+        "d" => Some(Code::KeyD), "e" => Some(Code::KeyE), "f" => Some(Code::KeyF),
+        "g" => Some(Code::KeyG), "h" => Some(Code::KeyH), "i" => Some(Code::KeyI),
+        "j" => Some(Code::KeyJ), "k" => Some(Code::KeyK), "l" => Some(Code::KeyL),
+        "m" => Some(Code::KeyM), "n" => Some(Code::KeyN), "o" => Some(Code::KeyO),
+        "p" => Some(Code::KeyP), "q" => Some(Code::KeyQ), "r" => Some(Code::KeyR),
+        "s" => Some(Code::KeyS), "t" => Some(Code::KeyT), "u" => Some(Code::KeyU),
+        "v" => Some(Code::KeyV), "w" => Some(Code::KeyW), "x" => Some(Code::KeyX),
+        "y" => Some(Code::KeyY), "z" => Some(Code::KeyZ),
+        "0" => Some(Code::Digit0), "1" => Some(Code::Digit1), "2" => Some(Code::Digit2),
+        "3" => Some(Code::Digit3), "4" => Some(Code::Digit4), "5" => Some(Code::Digit5),
+        "6" => Some(Code::Digit6), "7" => Some(Code::Digit7), "8" => Some(Code::Digit8),
+        "9" => Some(Code::Digit9),
+        "f1" => Some(Code::F1), "f2" => Some(Code::F2), "f3" => Some(Code::F3),
+        "f4" => Some(Code::F4), "f5" => Some(Code::F5), "f6" => Some(Code::F6),
+        "f7" => Some(Code::F7), "f8" => Some(Code::F8), "f9" => Some(Code::F9),
+        "f10" => Some(Code::F10), "f11" => Some(Code::F11), "f12" => Some(Code::F12),
+        _ => None,
+    }
+}
+
+/// Parse a hotkey label like `"Option+Space"`, `"Alt+Space"`, or `"Ctrl+Shift+K"`.
+pub fn parse_global_hotkey(raw: &str) -> Option<Shortcut> {
+    let mut mods = Modifiers::empty();
+    let mut key_code: Option<Code> = None;
+    for part in raw.split('+') {
+        let token = part.trim().to_ascii_lowercase();
+        if token.is_empty() {
+            return None;
+        }
+        match token.as_str() {
+            "ctrl" | "control" => mods |= Modifiers::CONTROL,
+            "alt" | "option" | "opt" => mods |= Modifiers::ALT,
+            "shift" => mods |= Modifiers::SHIFT,
+            "cmd" | "command" | "meta" | "super" | "win" => mods |= Modifiers::SUPER,
+            other => {
+                if key_code.is_some() {
+                    return None;
+                }
+                key_code = Some(parse_key_code(other)?);
+            }
+        }
+    }
+    if mods.is_empty() {
+        return None;
+    }
+    key_code.map(|code| Shortcut::new(Some(mods), code))
+}
+
+fn resolve_global_hotkey() -> (String, Shortcut) {
+    if let Some(cfg_path) = resolve_config_toml_path() {
+        if let Ok(text) = fs::read_to_string(&cfg_path) {
+            if let Some(configured) = extract_overlay_global_hotkey(&text) {
+                if let Some(shortcut) = parse_global_hotkey(&configured) {
+                    return (configured, shortcut);
+                }
+                eprintln!(
+                    "[opendive-overlay] invalid [overlay].global_hotkey '{}'; falling back to {}",
+                    configured, GLOBAL_HOTKEY_LABEL
+                );
+            }
+        }
+    }
+    (GLOBAL_HOTKEY_LABEL.to_string(), default_global_shortcut())
+}
+
+fn register_global_hotkey(app: &AppHandle) -> Result<(), String> {
+    // Register configured [overlay].global_hotkey (OS default: Option+Space on macOS,
+    // Ctrl+Space on Windows/Linux). Auto-detect Tap (<250 ms) vs Hold (>=250 ms PTT)
     // WITHOUT stealing foreground focus from Chrome or the active desktop app.
-    let ctrl_space = Shortcut::new(Some(Modifiers::CONTROL), Code::Space);
+    let (hotkey_label, shortcut) = resolve_global_hotkey();
     let pressed_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     app.global_shortcut()
-        .on_shortcut(ctrl_space, move |app_handle, _shortcut, event| {
+        .on_shortcut(shortcut, move |app_handle, _shortcut, event| {
             match event.state {
                 ShortcutState::Pressed => {
                     if let Ok(mut guard) = pressed_at.lock() {
@@ -217,7 +368,7 @@ fn register_global_ctrl_space(app: &AppHandle) -> Result<(), String> {
                 }
             }
         })
-        .map_err(|err| format!("failed to register global {} shortcut: {}", GLOBAL_HOTKEY_LABEL, err))
+        .map_err(|err| format!("failed to register global {} shortcut: {}", hotkey_label, err))
 }
 
 fn init_daemon_sidecar(app: &AppHandle) {
@@ -271,7 +422,7 @@ pub fn run() {
             configure_window_geometry(handle).map_err(std::io::Error::other)?;
             configure_overlay_panels(handle).map_err(std::io::Error::other)?;
             tray::setup_tray(handle)?;
-            if let Err(err) = register_global_ctrl_space(handle) {
+            if let Err(err) = register_global_hotkey(handle) {
                 eprintln!("[opendive-overlay] global shortcut warning: {}", err);
             }
             let first_run_handle = handle.clone();

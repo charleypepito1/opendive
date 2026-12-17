@@ -37,7 +37,6 @@ from opendive_protocol.events import (
     ActionResultEvent,
     ClientEvent,
     ConfirmDecisionEvent,
-    DaemonState,
     ExecutionMode,
     ExecutionTier,
     HudFocusChangedEvent,
@@ -217,7 +216,11 @@ async def run_ws_server_loop(
     lat_logger = LatencyLogger(latency_log)
     browser_bridge: BrowserBridgeServer | None = None
     if config.mcp.browser_bridge_enabled and not dry_run:
-        browser_bridge = BrowserBridgeServer(port=config.mcp.browser_bridge_port)
+        browser_bridge = BrowserBridgeServer(
+            port=config.mcp.browser_bridge_port,
+            safety=config.safety,
+            allowed_extension_ids=config.mcp.browser_bridge_allowed_extension_ids or None,
+        )
         with contextlib.suppress(OSError):
             await browser_bridge.start()
             log_diag(f"browser_bridge_started: port={browser_bridge.bound_port}")
@@ -301,10 +304,10 @@ async def run_ws_server_loop(
                 )
         elif isinstance(event, VoiceTriggerEvent) and audio_runner_ref[0] is not None:
             audio_runner_ref[0].handle_voice_trigger(event.action)
-        elif isinstance(event, HudFocusChangedEvent) and audio_runner_ref[0] is not None:
-            ar = audio_runner_ref[0]
-            if event.focused and daemon.fsm.state == DaemonState.IDLE:
-                ar.handle_voice_trigger("arm")
+        elif isinstance(event, HudFocusChangedEvent):
+            # Bug 13a: Focusing the HUD or clicking "Type a command" MUST NOT arm the microphone.
+            # Voice arming is strictly driven by explicit VoiceTriggerEvent / double-clap triggers.
+            log_diag(f"hud_focus_changed: focused={event.focused}")
 
     bind_port = config.overlay.ws_port if port is None else port
     server = LoopbackWsServer(

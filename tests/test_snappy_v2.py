@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import websockets
 from PIL import Image
+from websockets.typing import Origin
 
 from opendive_audio.aec_bridge import SplitAecBridge
 from opendive_audio.noise_escape import NoiseEscapeTracker, rms_dbfs
@@ -23,7 +24,7 @@ from opendive_audio.warm_stt import (
 )
 from opendive_daemon.agent_backends import AgentRunResult
 from opendive_daemon.bench import format_benchmark_report, run_benchmark
-from opendive_daemon.browser_bridge import BrowserBridgeServer
+from opendive_daemon.browser_bridge import DEFAULT_EXTENSION_ID, BrowserBridgeServer
 from opendive_daemon.headless import HeadlessDaemon
 from opendive_mcp.codex_app_server import (
     TOOL_NAME,
@@ -292,20 +293,28 @@ def test_codex_app_server_argv_batch_parse_and_gemini_live_payload() -> None:
 
 
 @pytest.mark.asyncio
-async def test_browser_bridge_live_rpc_and_blindfold() -> None:
-    bridge = BrowserBridgeServer(port=0)
+async def test_browser_bridge_live_rpc_and_blindfold(tmp_path: Path) -> None:
+    bridge = BrowserBridgeServer(port=0, token_path=tmp_path / "bridge_token")
     port = await bridge.start()
     try:
         async def _fake_extension() -> None:
-            async with websockets.connect(f"ws://127.0.0.1:{port}/browser") as ws:
-                await ws.send(json.dumps({"type": "hello", "agent": "test"}))
+            async with websockets.connect(
+                f"ws://127.0.0.1:{port}/browser",
+                origin=Origin(f"chrome-extension://{DEFAULT_EXTENSION_ID}"),
+            ) as ws:
+                await ws.send(json.dumps({"type": "auth_hello", "token": bridge.pairing_token, "agent": "test"}))
+                ack = json.loads(await ws.recv())
+                assert ack["type"] == "auth_ack" and ack["ok"] is True
                 async for raw in ws:
                     req = json.loads(raw)
                     method = req["method"]
-                    if method == "youtube_action":
-                        await ws.send(json.dumps({"id": req["id"], "ok": True, "result": {"ok": True, "detail": "Scrolled to comments"}}))
+                    tab = {"url": "https://youtube.com/watch?v=1", "title": "YouTube", "incognito": False}
+                    if method == "get_active_tab":
+                        await ws.send(json.dumps({"id": req["id"], "ok": True, "result": tab}))
+                    elif method == "youtube_action":
+                        await ws.send(json.dumps({"id": req["id"], "ok": True, "result": {"ok": True, "detail": "Scrolled to comments", "tab": tab}}))
                     elif method == "click_text":
-                        await ws.send(json.dumps({"id": req["id"], "ok": True, "result": {"clicked": True, "label": "Chess Endgame Masterclass"}}))
+                        await ws.send(json.dumps({"id": req["id"], "ok": True, "result": {"clicked": True, "label": "Chess Endgame Masterclass", "tab": tab}}))
 
         ext_task = asyncio.create_task(_fake_extension())
         for _ in range(30):

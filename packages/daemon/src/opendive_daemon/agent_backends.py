@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -17,10 +18,12 @@ from opendive_mcp.byom import (
 )
 from opendive_mcp.ocu_client import OcuClient
 from opendive_mcp.planner_llm import PlannerLlmClient, PlannerStep
-from opendive_mcp.playwright_client import PlaywrightClient
-from opendive_mcp.qa_steer import ScreenQaEngine
+from opendive_mcp.playwright_client import PlaywrightClient, is_mcp_call_ok
+from opendive_mcp.qa_steer import CaptureProvider, ScreenQaEngine
+from opendive_mcp.supervisor import McpError, ToolDeniedError
 from opendive_mcp.vision_helpers import ChangeGate, mask_outside_window
 from opendive_mcp.vision_tier3 import (
+    CapturedWindow,
     capture_active_window_ram,
     image_to_png_bytes,
     letterbox_pad_image,
@@ -76,6 +79,85 @@ def resolve_vlm_endpoint() -> tuple[str, str, str, str | None, str] | None:
     return None
 
 
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_GUIDE_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "a", "an", "the", "to", "do", "i", "how", "where", "is", "are", "can", "could",
+        "would", "should", "what", "which", "on", "in", "at", "of", "for", "my", "this",
+        "that", "it", "here", "there", "please", "me", "find", "show", "click", "press",
+        "use", "get", "make", "open", "go", "screen", "window", "app", "page",
+    }
+)
+_GENERIC_ROLE_WORDS: frozenset[str] = frozenset(
+    {
+        "button", "link", "input", "textbox", "text", "field", "box", "menu",
+        "menuitem", "tab", "checkbox", "radio", "slider", "icon",
+    }
+)
+_ROLE_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "textbox": ("box", "field", "input", "textbox", "text"),
+    "searchbox": ("box", "field", "input", "searchbox"),
+    "button": ("button", "btn", "icon"),
+    "link": ("link",),
+    "tab": ("tab",),
+    "menuitem": ("menu", "menuitem"),
+    "checkbox": ("checkbox", "check"),
+}
+
+
+def find_guide_highlight_target(
+    utterance: str,
+    obs: ObservationSnapshot,
+    *,
+    min_score: float = 0.45,
+) -> tuple[ScreenRect, str, str] | None:
+    """Match Guide query tokens against observed elements; return ``None`` if no element matches."""
+    raw_lower = utterance.lower()
+    raw_tokens = set(_TOKEN_RE.findall(raw_lower))
+    query_tokens = {
+        tok for tok in raw_tokens if len(tok) >= 2 and tok not in _GUIDE_STOPWORDS and tok not in _GENERIC_ROLE_WORDS
+    }
+    if not query_tokens or not obs.snapshot.elements:
+        return None
+
+    best_score = 0.0
+    best_match: tuple[ScreenRect, str, str] | None = None
+
+    for elem in obs.snapshot.elements.values():
+        if elem.bounds is None:
+            continue
+        label_clean = elem.label.strip()
+        label_lower = label_clean.lower()
+        label_tokens = {tok for tok in _TOKEN_RE.findall(label_lower) if len(tok) >= 2 and tok not in _GUIDE_STOPWORDS}
+        if not label_tokens:
+            continue
+
+        hits = 0.0
+        for qt in query_tokens:
+            if qt in label_tokens:
+                hits += 1.0
+            elif len(qt) >= 4 and any(
+                len(lt) >= 4 and (qt.startswith(lt) or lt.startswith(qt)) for lt in label_tokens
+            ):
+                hits += 0.7
+        if hits <= 0.0:
+            continue
+
+        score = 0.6 * (hits / len(label_tokens)) + 0.4 * (hits / len(query_tokens))
+        if len(label_lower) >= 3 and re.search(rf"\b{re.escape(label_lower)}\b", raw_lower):
+            score += 0.5
+        role_norm = elem.role.lower().removeprefix("ax")
+        role_hints = _ROLE_SYNONYMS.get(role_norm, (role_norm,))
+        if any(h in raw_tokens for h in role_hints):
+            score += 0.05
+
+        if score >= min_score and score > best_score:
+            best_score = score
+            best_match = (elem.bounds, label_clean or elem.role, f"guide-{elem.index}")
+
+    return best_match
+
+
 async def run_qa_turn(
     utterance: str,
     probe: ContextProbe,
@@ -86,34 +168,50 @@ async def run_qa_turn(
     qa_engine: ScreenQaEngine | None,
     emit: Callable[[Any], None],
     guide_highlight: bool = False,
+    capture_provider: CaptureProvider | None = None,
 ) -> AgentRunResult:
     """Execute Screen-Aware Q&A (or Guide mode) and emit ``QaAnswerEvent``."""
-    if guide_highlight and obs.bounds:
-        emit(
-            OverlayHighlightEvent(
-                target_id="guide-1",
-                bounds=obs.bounds[0],
-                label=utterance[:48],
-                style="pulse",
-                ttl_ms=config.overlay.highlight_ttl_ms,
+    if guide_highlight:
+        matched = find_guide_highlight_target(utterance, obs)
+        if matched is not None:
+            bounds, label, target_id = matched
+            emit(
+                OverlayHighlightEvent(
+                    target_id=target_id,
+                    bounds=bounds,
+                    label=label[:48],
+                    style="pulse",
+                    ttl_ms=config.overlay.highlight_ttl_ms,
+                )
             )
-        )
 
     engine = qa_engine
     if engine is None:
         vlm = resolve_vlm_endpoint()
 
-        async def _text_llm(system_p: str, ui_ctx: str | None, query: str) -> str:
+        async def _text_llm(
+            *,
+            system_prompt: str,
+            ui_context: str | None,
+            query: str,
+            source: str,
+        ) -> str:
+            _ = source
+            user_prompt = f"{query}\n\n{ui_context}" if ui_context else query
             if vlm is not None:
                 _, model, url, key, wire = vlm
-                u_msg = f"{query}\n\n{ui_ctx}" if ui_ctx else query
                 return await call_text_or_vision_qa(
-                    system_prompt=system_p, user_prompt=u_msg, url=url, model=model, api_key=key, wire_format=wire
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    url=url,
+                    model=model,
+                    api_key=key,
+                    wire_format=wire,
                 )
             planner = planner_fn()
             msgs = [
-                {"role": "system", "content": system_p},
-                {"role": "user", "content": f"{query}\n\n{ui_ctx}" if ui_ctx else query},
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
             ]
             txt, _, _, _ = await planner.chat_completion(msgs, max_tokens=256, temperature=0.1)
             return txt
@@ -132,10 +230,26 @@ async def run_qa_turn(
                 png_bytes=png_bytes,
             )
 
+        def _default_capture_provider(_probe: ContextProbe) -> CapturedWindow:
+            captured = capture_active_window_ram(None)
+            if config.safety.scoped_app:
+                masked = mask_outside_window(captured.image, captured.window_bounds)
+                return CapturedWindow(
+                    image=masked,
+                    window_bounds=captured.window_bounds,
+                    backend=captured.backend,
+                    saved_path=captured.saved_path,
+                )
+            return captured
+
+        resolved_capture = capture_provider if capture_provider is not None else (
+            _default_capture_provider if vlm is not None else None
+        )
         engine = ScreenQaEngine(
             safety_cfg=config.safety,
             ax_provider=(lambda _p: obs.snapshot.text) if obs.source == "ax" else None,
             dom_provider=(lambda _p: obs.snapshot.text) if obs.source == "dom" else None,
+            capture_provider=resolved_capture,
             text_llm=_text_llm,
             vision_llm=_vision_llm if vlm is not None else None,
         )
@@ -217,7 +331,8 @@ async def dispatch_vision_step(
     act_res = await ocu.act(
         "click", app_name=probe.active_app or None, params={"x": round(pt.x), "y": round(pt.y)}
     )
-    return (act_res.ok, act_res.text or f"Vision clicked {res.label}", ExecutionTier.TIER3A)
+    ok, err_text = is_mcp_call_ok(act_res)
+    return (ok, err_text or f"Vision clicked {res.label}", ExecutionTier.TIER3A)
 
 
 async def dispatch_mcp_step(
@@ -232,38 +347,53 @@ async def dispatch_mcp_step(
     """Dispatch a verified Tier-2 action to Playwright MCP or OCU desktop MCP."""
     elem = obs.snapshot.resolve_target(step.target_ref)
     resolved_ref = elem.ref if elem is not None else step.target_ref
+    target_label = elem.label if elem and elem.label else (resolved_ref or "")
     tier = ExecutionTier.TIER2
 
-    if step.action == "navigate" and step.text:
-        if playwright is None:
-            return (False, "Playwright MCP unavailable for browser navigation", tier)
-        await playwright.navigate(step.text)
-        return (True, f"Navigated to {step.text}", tier)
+    try:
+        if step.action == "navigate" and step.text:
+            if playwright is None:
+                return (False, "Playwright MCP unavailable for browser navigation", tier)
+            pw_res = await playwright.navigate(step.text)
+            ok, detail = is_mcp_call_ok(pw_res)
+            return (ok, f"Navigated to {step.text}" if ok else (detail or f"Navigate failed: {step.text}"), tier)
 
-    if obs.source == "dom" and playwright is not None:
-        if step.action == "click" and resolved_ref:
-            await playwright.click(resolved_ref, element=elem.label if elem else "")
-            return (True, f"Clicked {elem.label if elem and elem.label else resolved_ref}", tier)
-        if step.action == "type" and resolved_ref and step.text is not None:
-            await playwright.type_text(resolved_ref, step.text, element=elem.label if elem else "")
-            return (True, f"Typed into {resolved_ref}", tier)
-        if step.action == "press" and step.text:
-            await playwright.call_tool("browser_press_key", {"key": step.text})
-            return (True, f"Pressed {step.text}", tier)
+        if obs.source == "dom" and playwright is not None:
+            if step.action == "click" and resolved_ref:
+                pw_res = await playwright.click(resolved_ref, element=elem.label if elem else "")
+                ok, detail = is_mcp_call_ok(pw_res)
+                return (ok, f"Clicked {target_label}" if ok else (detail or f"Click failed: {target_label}"), tier)
+            if step.action == "type" and resolved_ref and step.text is not None:
+                pw_res = await playwright.type_text(resolved_ref, step.text, element=elem.label if elem else "")
+                ok, detail = is_mcp_call_ok(pw_res)
+                return (ok, f"Typed into {resolved_ref}" if ok else (detail or f"Type failed: {resolved_ref}"), tier)
+            if step.action == "hover" and resolved_ref:
+                pw_res = await playwright.hover(resolved_ref, element=elem.label if elem else "")
+                ok, detail = is_mcp_call_ok(pw_res)
+                return (ok, f"Hovered {target_label}" if ok else (detail or f"Hover failed: {target_label}"), tier)
+            if step.action == "press" and step.text:
+                pw_res = await playwright.call_tool("browser_press_key", {"key": step.text})
+                ok, detail = is_mcp_call_ok(pw_res)
+                return (ok, f"Pressed {step.text}" if ok else (detail or f"Press failed: {step.text}"), tier)
 
-    if ocu is not None:
-        params: dict[str, Any] = {}
-        if step.text is not None:
-            key = "text" if step.action == "type" else ("key" if step.action == "press" else "direction")
-            params[key] = step.text
-        res = await ocu.act(step.action, app_name=probe.active_app or None, ref=resolved_ref, params=params)
-        if not res.ok and mode == ExecutionMode.BACKGROUND and "background_unavailable" in res.text.lower():
-            return (
-                False,
-                "background_unavailable: target window requires @playwright/mcp or opt-in Drive mode",
-                tier,
-            )
-        return (res.ok, res.text or f"{step.action} {resolved_ref or ''}".strip(), tier)
+        if ocu is not None:
+            params: dict[str, Any] = {}
+            if step.text is not None:
+                key = "text" if step.action == "type" else ("key" if step.action == "press" else "direction")
+                params[key] = step.text
+            res = await ocu.act(step.action, app_name=probe.active_app or None, ref=resolved_ref, params=params)
+            ok, detail = is_mcp_call_ok(res)
+            if not ok and mode == ExecutionMode.BACKGROUND and "background_unavailable" in detail.lower():
+                return (
+                    False,
+                    "background_unavailable: target window requires @playwright/mcp or opt-in Drive mode",
+                    tier,
+                )
+            return (ok, detail or f"{step.action} {resolved_ref or ''}".strip(), tier)
+    except ToolDeniedError:
+        raise
+    except McpError as exc:
+        return (False, scrub_secrets(str(exc)), tier)
 
     return (
         False,
@@ -277,6 +407,7 @@ __all__ = [
     "ObservationSnapshot",
     "dispatch_mcp_step",
     "dispatch_vision_step",
+    "find_guide_highlight_target",
     "resolve_vlm_endpoint",
     "run_qa_turn",
 ]

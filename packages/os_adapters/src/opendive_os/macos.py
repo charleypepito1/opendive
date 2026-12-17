@@ -19,6 +19,7 @@ from opendive_os.base import (
     VolumeCommand,
     WindowCommand,
 )
+from opendive_os.macos_input import inject_text_macos
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 StdinCommandRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
@@ -189,11 +190,13 @@ class MacOSAdapter:
         *,
         stdin_runner: StdinCommandRunner | None = None,
         env: Mapping[str, str] | None = None,
+        text_injector: Callable[[str], AdapterResult] | None = None,
     ) -> None:
         self._runner = runner
         self._stdin_runner = stdin_runner
         self._app_dirs = tuple(app_dirs) if app_dirs is not None else None
         self._env = dict(env) if env is not None else None
+        self._text_injector = text_injector
 
     def _run(
         self,
@@ -425,20 +428,9 @@ class MacOSAdapter:
         return self._exec(["pbcopy"], ok_message="Clipboard updated", data={"length": len(text)}, input_text=text)
 
     def inject_text(self, text: str) -> AdapterResult:
-        """Paste text safely into the active app while preserving prior clipboard contents."""
+        """Inject text via Tier 3A (AX direct) -> Tier 3B (CGEvent Unicode) without touching clipboard."""
         if not text:
             return AdapterResult(ok=True, message="No text to inject", data={"length": 0})
-
-        prior = self.clipboard_read()
-        previous_text = str(prior.data.get("text", "")) if prior.ok else None
-
-        write_res = self.clipboard_write(text)
-        if not write_res.ok:
-            return write_res
-
-        paste_script = 'tell application "System Events" to keystroke "v" using command down'
-        try:
-            return self._exec(["osascript", "-e", paste_script], ok_message="Text injected", data={"length": len(text)})
-        finally:
-            if previous_text is not None:
-                self.clipboard_write(previous_text)
+        if self._text_injector is not None:
+            return self._text_injector(text)
+        return inject_text_macos(text)

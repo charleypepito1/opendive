@@ -85,36 +85,25 @@
     }
   }
 
+  const mk = (tag, cls, text) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  };
+
   function renderRouterCards() {
     const grid = $("router-grid");
     grid.replaceChildren();
     for (const opt of ROUTER_OPTIONS) {
-      const card = document.createElement("button");
+      const card = mk("button", "router-card" + (opt.id === selectedRouter ? " selected" : ""));
       card.type = "button";
-      card.className = "router-card" + (opt.id === selectedRouter ? " selected" : "");
       card.dataset.router = opt.id;
-
-      const top = document.createElement("div");
-      top.className = "profile-top";
-      const title = document.createElement("span");
-      title.className = "profile-title";
-      title.textContent = opt.title;
-      const badge = document.createElement("span");
-      badge.className = "badge " + opt.cls;
-      badge.textContent = opt.badge;
-      top.append(title, badge);
-      const desc = document.createElement("p");
-      desc.className = "muted";
-      desc.textContent = opt.desc;
-      const meta = document.createElement("div");
-      meta.className = "profile-meta";
-      const l = document.createElement("span");
-      l.textContent = opt.left;
-      const r = document.createElement("span");
-      r.textContent = opt.right;
-      meta.append(l, r);
-
-      card.append(top, desc, meta);
+      const top = mk("div", "profile-top");
+      top.append(mk("span", "profile-title", opt.title), mk("span", "badge " + opt.cls, opt.badge));
+      const meta = mk("div", "profile-meta");
+      meta.append(mk("span", "", opt.left), mk("span", "", opt.right));
+      card.append(top, mk("p", "muted", opt.desc), meta);
       card.onclick = () => {
         if (installing) return;
         selectedRouter = opt.id;
@@ -130,32 +119,19 @@
     grid.replaceChildren();
     if (!scan) return;
     for (const p of scan.profiles) {
-      const card = document.createElement("button");
+      const card = mk("button", "profile-card" + (p.id === selectedProfile ? " selected" : ""));
       card.type = "button";
-      card.className = "profile-card" + (p.id === selectedProfile ? " selected" : "");
-      const top = document.createElement("div");
-      top.className = "profile-top";
-      const title = document.createElement("span");
-      title.className = "profile-title";
-      title.textContent = p.title;
-      top.appendChild(title);
+      const top = mk("div", "profile-top");
+      top.appendChild(mk("span", "profile-title", p.title));
       if (p.recommended || p.models_ready) {
-        const badge = document.createElement("span");
-        badge.className = "badge " + (p.recommended ? "ok" : "");
-        badge.textContent = p.recommended ? "Recommended" : "Installed";
-        top.appendChild(badge);
+        top.appendChild(mk("span", "badge " + (p.recommended ? "ok" : ""), p.recommended ? "Recommended" : "Installed"));
       }
-      const tag = document.createElement("p");
-      tag.className = "muted";
-      tag.textContent = p.tagline;
-      const meta = document.createElement("div");
-      meta.className = "profile-meta";
-      const left = document.createElement("span");
-      left.textContent = p.models_ready ? `Cached (${p.total_human})` : `Download ${p.missing_human}`;
-      const right = document.createElement("span");
-      right.textContent = p.cost;
-      meta.append(left, right);
-      card.append(top, tag, meta);
+      const meta = mk("div", "profile-meta");
+      meta.append(
+        mk("span", "", p.models_ready ? `Cached (${p.total_human})` : `Download ${p.missing_human}`),
+        mk("span", "", p.cost),
+      );
+      card.append(top, mk("p", "muted", p.tagline), meta);
       card.onclick = () => {
         if (installing) return;
         selectedProfile = p.id;
@@ -194,21 +170,13 @@
   function renderMicrophones() {
     const sel = $("mic-select");
     sel.replaceChildren();
-    const autoOpt = document.createElement("option");
+    const autoOpt = mk("option", "", scan.recommended_mic ? `Auto (${scan.recommended_mic})` : "System Default Microphone");
     autoOpt.value = "";
-    autoOpt.textContent = scan.recommended_mic
-      ? `Auto (${scan.recommended_mic})`
-      : "System Default Microphone";
     sel.appendChild(autoOpt);
     for (const mic of scan.microphones || []) {
-      const opt = document.createElement("option");
+      const tag = mic.is_bluetooth_hfp ? " (Bluetooth - call-quality mode)" : mic.is_recommended ? " (Recommended)" : "";
+      const opt = mk("option", "", `${mic.name}${tag}`);
       opt.value = mic.name;
-      const tag = mic.is_bluetooth_hfp
-        ? " (Bluetooth - call-quality mode)"
-        : mic.is_recommended
-          ? " (Recommended)"
-          : "";
-      opt.textContent = `${mic.name}${tag}`;
       sel.appendChild(opt);
     }
     if (scan.host.configured_mic) sel.value = scan.host.configured_mic;
@@ -367,7 +335,7 @@
       $("btn-launch").hidden = false;
       $("btn-launch").disabled = false;
       $("btn-rescan").disabled = false;
-      $("footer-summary").textContent = "All models SHA-256 verified. Ready to launch OpenDive.";
+      $("footer-summary").textContent = "Models SHA-256 verified. Click Start OpenDive to verify daemon startup.";
     } else if (evt.type === "error") {
       installing = false;
       $("btn-install").disabled = false;
@@ -432,13 +400,17 @@
   }
 
   async function launchOpenDive() {
+    clearError();
     $("btn-launch").disabled = true;
     $("btn-launch").textContent = "Starting OpenDive…";
     try {
       await invoke("finish_setup_and_launch");
     } catch (err) {
       $("btn-launch").disabled = false;
-      $("btn-launch").textContent = "Start OpenDive";
+      $("btn-launch").textContent = "Retry Launch";
+      $("scan-status").textContent = "Launch Failed";
+      $("scan-status").className = "badge warn";
+      $("footer-summary").textContent = "Daemon failed to start — review the error above and retry.";
       showError(String(err));
     }
   }

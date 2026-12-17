@@ -349,7 +349,11 @@ async def test_playwright_client_end_to_end_and_unsafe_denial(mock_mcp_script: P
         inner = snap.wrapped_text[len(UNTRUSTED_OPEN_TAG) + 1 : -(len(UNTRUSTED_CLOSE_TAG) + 1)]
         assert "</untrusted_ui_state" not in inner.lower()
 
-        assert json.loads((await client.click("e1", element="Story 1")).text)["args"]["ref"] == "e1"
+        assert json.loads((await client.click("e1", element="Story 1")).text)["args"]["target"] == "e1"
+        assert (
+            json.loads((await client.type_text("e2", "opendive", submit=True)).text)["args"]["target"]
+            == "e2"
+        )
         assert (
             json.loads((await client.type_text("e2", "opendive", submit=True)).text)["args"]["text"]
             == "opendive"

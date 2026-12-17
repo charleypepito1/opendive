@@ -15,6 +15,27 @@ MANDATORY_DENIED_TOOL = "browser_run_code_unsafe"
 _VALID_CDP_SCHEMES = ("http://", "https://", "ws://", "wss://")
 
 
+def is_mcp_call_ok(res: Any) -> tuple[bool, str]:
+    """Truthfully evaluate an MCP tool result (``McpCallResult`` or ``OcuActionResult``)."""
+    text = str(getattr(res, "text", "") or "").strip()
+    ok_attr = getattr(res, "ok", None)
+    if ok_attr is False:
+        return (False, text or "MCP tool returned ok=False")
+    if getattr(res, "is_error", False):
+        return (False, text or "MCP tool returned isError=True")
+    raw = getattr(res, "raw", None)
+    if raw is not None and raw is not res:
+        if getattr(raw, "is_error", False):
+            raw_text = str(getattr(raw, "text", "") or "").strip()
+            return (False, text or raw_text or "MCP tool returned isError=True")
+        if isinstance(raw, dict) and (
+            raw.get("isError") is True or raw.get("is_error") is True or raw.get("ok") is False
+        ):
+            err_msg = str(raw.get("error") or text or "MCP tool reported an error").strip()
+            return (False, err_msg)
+    return (True, text)
+
+
 class PlaywrightConfigError(ValueError):
     """Raised when ``@playwright/mcp`` configuration violates fail-closed safety invariants."""
 
@@ -97,7 +118,6 @@ class PlaywrightClient:
         denied = tuple(sorted({*self.cfg.denied_tools, MANDATORY_DENIED_TOOL}))
         if supervisor is not None:
             self._supervisor = supervisor
-            self._denied_override = frozenset(denied)
         else:
             full_cmd = (
                 tuple(command)
@@ -111,7 +131,9 @@ class PlaywrightClient:
                 denied_tools=denied,
                 teardown_timeout_ms=self.cfg.stdin_eof_teardown_ms,
             )
-            self._denied_override = frozenset(denied)
+        self._denied_override = frozenset(denied)
+        self._tool_schemas: dict[str, dict[str, Any]] = {}
+        self._schemas_loaded = False
 
     @property
     def supervisor(self) -> McpStdioSupervisor:
@@ -127,11 +149,30 @@ class PlaywrightClient:
 
     async def start(self) -> dict[str, Any]:
         """Start the persistent ``@playwright/mcp`` subprocess."""
+        self._tool_schemas.clear()
+        self._schemas_loaded = False
         return await self._supervisor.start()
 
     async def ping(self) -> bool:
         """Check ``@playwright/mcp`` subprocess liveness."""
         return await self._supervisor.ping()
+
+    async def _resolve_target_schema(self, tool_name: str) -> tuple[str, dict[str, Any]]:
+        """Discover whether ``tool_name`` expects ``target`` (v0.0.87+) or legacy ``ref``."""
+        if not self._schemas_loaded:
+            self._schemas_loaded = True
+            with contextlib.suppress(Exception):
+                for tool in await self._supervisor.list_tools():
+                    if isinstance(tool.input_schema, dict):
+                        self._tool_schemas[tool.name] = tool.input_schema
+        schema = self._tool_schemas.get(tool_name, {})
+        raw_props = schema.get("properties") if isinstance(schema, dict) else None
+        props = raw_props if isinstance(raw_props, dict) else {}
+        if "target" in props:
+            return ("target", props)
+        if "ref" in props:
+            return ("ref", props)
+        return ("target", props)
 
     async def call_tool(
         self,
@@ -157,6 +198,9 @@ class PlaywrightClient:
     ) -> PrunedSnapshot:
         """Capture and prune the browser accessibility snapshot into ``<untrusted_ui_state>``."""
         res = await self.call_tool("browser_snapshot", {})
+        ok, err_text = is_mcp_call_ok(res)
+        if not ok:
+            raise McpError(err_text or "browser_snapshot failed")
         tokens_limit = max_tokens if max_tokens is not None else self.cfg.max_ax_tokens
         nodes_limit = max_nodes if max_nodes is not None else self.cfg.max_tree_nodes
         raw: str | dict[str, Any] = (
@@ -165,11 +209,20 @@ class PlaywrightClient:
         return prune_ax_snapshot(raw, max_tokens=tokens_limit, max_nodes=nodes_limit)
 
     async def click(self, ref: str, *, element: str = "") -> McpCallResult:
-        """Click an element identified by its Playwright AX ``ref``."""
-        args: dict[str, Any] = {"ref": ref}
-        if element:
+        """Click an element using schema-discovered ``target`` (default) or ``ref`` parameter."""
+        param_key, props = await self._resolve_target_schema("browser_click")
+        args: dict[str, Any] = {param_key: ref}
+        if element and (not props or "element" in props):
             args["element"] = element
         return await self.call_tool("browser_click", args)
+
+    async def hover(self, ref: str, *, element: str = "") -> McpCallResult:
+        """Hover an element using schema-discovered ``target`` (default) or ``ref`` parameter."""
+        param_key, props = await self._resolve_target_schema("browser_hover")
+        args: dict[str, Any] = {param_key: ref}
+        if element and (not props or "element" in props):
+            args["element"] = element
+        return await self.call_tool("browser_hover", args)
 
     async def type_text(
         self,
@@ -179,9 +232,10 @@ class PlaywrightClient:
         submit: bool = False,
         element: str = "",
     ) -> McpCallResult:
-        """Type text into an element identified by its Playwright AX ``ref``."""
-        args: dict[str, Any] = {"ref": ref, "text": text, "submit": submit}
-        if element:
+        """Type text into an element using schema-discovered ``target`` (default) or ``ref``."""
+        param_key, props = await self._resolve_target_schema("browser_type")
+        args: dict[str, Any] = {param_key: ref, "text": text, "submit": submit}
+        if element and (not props or "element" in props):
             args["element"] = element
         return await self.call_tool("browser_type", args)
 

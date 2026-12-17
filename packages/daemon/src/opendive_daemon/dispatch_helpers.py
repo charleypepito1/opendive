@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
+import contextlib
+import threading
 import time
 from collections.abc import Coroutine, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -63,14 +66,92 @@ class DispatchOutcome:
     total_ms: float = 0.0
 
 
-def run_coro_sync[T](coro: Coroutine[Any, Any, T]) -> T:
-    """Run an async coroutine safely whether or not a loop is already running."""
+_LOOP_LOCK = threading.Lock()
+_DAEMON_LOOP: asyncio.AbstractEventLoop | None = None
+_DAEMON_THREAD: threading.Thread | None = None
+_ATEXIT_REGISTERED = False
+
+
+def _run_daemon_loop_thread(
+    ready: threading.Event,
+    loop_box: list[asyncio.AbstractEventLoop],
+) -> None:
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    loop_box.append(loop)
+    ready.set()
     try:
-        asyncio.get_running_loop()
+        loop.run_forever()
+    finally:
+        try:
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        finally:
+            loop.close()
+
+
+def get_daemon_loop() -> asyncio.AbstractEventLoop:
+    """Return the persistent background daemon asyncio loop, starting it lazily if needed."""
+    global _DAEMON_LOOP, _DAEMON_THREAD, _ATEXIT_REGISTERED
+    with _LOOP_LOCK:
+        if (
+            _DAEMON_LOOP is not None
+            and not _DAEMON_LOOP.is_closed()
+            and _DAEMON_THREAD is not None
+            and _DAEMON_THREAD.is_alive()
+        ):
+            return _DAEMON_LOOP
+        ready = threading.Event()
+        loop_box: list[asyncio.AbstractEventLoop] = []
+        thread = threading.Thread(
+            target=_run_daemon_loop_thread,
+            args=(ready, loop_box),
+            name="opendive-daemon-loop",
+            daemon=True,
+        )
+        thread.start()
+        if not ready.wait(timeout=5.0) or not loop_box:
+            raise RuntimeError("Failed to start persistent daemon asyncio event loop")
+        _DAEMON_LOOP = loop_box[0]
+        _DAEMON_THREAD = thread
+        if not _ATEXIT_REGISTERED:
+            atexit.register(shutdown_daemon_loop)
+            _ATEXIT_REGISTERED = True
+        return _DAEMON_LOOP
+
+
+def shutdown_daemon_loop(*, timeout_s: float = 2.0) -> None:
+    """Stop and join the persistent background daemon asyncio loop cleanly."""
+    global _DAEMON_LOOP, _DAEMON_THREAD
+    with _LOOP_LOCK:
+        loop = _DAEMON_LOOP
+        thread = _DAEMON_THREAD
+        _DAEMON_LOOP = None
+        _DAEMON_THREAD = None
+    if loop is not None and not loop.is_closed():
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(loop.stop)
+    if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+        thread.join(timeout=timeout_s)
+
+
+def run_coro_sync[T](coro: Coroutine[Any, Any, T]) -> T:
+    """Run an async coroutine on the persistent daemon event loop so supervisors stay alive."""
+    daemon_loop = get_daemon_loop()
+    running: asyncio.AbstractEventLoop | None = None
+    try:
+        running = asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coro)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
+        running = None
+    if running is daemon_loop:
+        # Re-entrant synchronous call from inside the daemon loop thread: avoid self-deadlock.
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="opendive-reentrant") as pool:
+            return pool.submit(asyncio.run, coro).result()
+    return asyncio.run_coroutine_threadsafe(coro, daemon_loop).result()
 
 
 def build_escalated_plan(
@@ -220,6 +301,8 @@ __all__ = [
     "KeytermTarget",
     "PendingConfirmation",
     "build_escalated_plan",
+    "get_daemon_loop",
     "run_coro_sync",
     "run_live_agent_turn",
+    "shutdown_daemon_loop",
 ]

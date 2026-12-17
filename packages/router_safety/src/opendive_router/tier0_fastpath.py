@@ -256,6 +256,103 @@ def _macro_target_aliases(macro: MacroDefinition) -> list[str]:
     return [alias for alias in aliases if alias]
 
 
+MIN_FUZZY_TARGET_LEN = 3
+FUZZY_TIE_MARGIN = 2.0
+
+
+def _launch_macros(macros: MacrosFile | None) -> list[MacroDefinition]:
+    return [m for m in (macros.macros if macros is not None else ()) if m.kind in {"open_app", "open_url"}]
+
+
+def _exact_launch_target(
+    utterance: str,
+    verb: str,
+    target_norm: str,
+    launch_macros: Sequence[MacroDefinition],
+    apps: Sequence[AppEntryLike],
+    trigger_source: TriggerSource,
+) -> ActionPlan | None:
+    for macro in launch_macros:
+        if target_norm in _macro_target_aliases(macro):
+            return _plan_from_macro(macro, utterance=utterance, trigger_source=trigger_source, verb=verb)
+    for app in apps:
+        if target_norm in (app.name.lower(), *(alias.lower() for alias in app.aliases)):
+            return _plan_from_app(app, utterance=utterance, verb=verb, trigger_source=trigger_source, score=100.0)
+    builtin = BUILTIN_WEB_SHORTCUTS.get(target_norm)
+    if builtin is not None:
+        label, url = builtin
+        return _single_step_plan(
+            utterance=utterance, kind=ActionKind.OPEN_URL, target=url, summary=f"Open {label}",
+            params={"shortcut": target_norm}, trigger_source=trigger_source,
+        )
+    return None
+
+
+def _rank_fuzzy_launch_candidates(
+    utterance: str,
+    verb: str,
+    target_norm: str,
+    launch_macros: Sequence[MacroDefinition],
+    apps: Sequence[AppEntryLike],
+    trigger_source: TriggerSource,
+    min_score: float,
+) -> list[tuple[float, str, ActionPlan]]:
+    """Return distinct qualifying fuzzy launch candidates sorted descending by score."""
+    if len(target_norm) < MIN_FUZZY_TARGET_LEN:
+        return []
+    by_target: dict[tuple[str, str], tuple[float, str, ActionPlan]] = {}
+    for macro in launch_macros:
+        key = ("app" if macro.kind == "open_app" else "url", macro.target.strip().lower())
+        score = max((float(fuzz.WRatio(target_norm, a)) for a in _macro_target_aliases(macro)), default=0.0)
+        if score < min_score:
+            continue
+        plan = _plan_from_macro(
+            macro, utterance=utterance, trigger_source=trigger_source, verb=verb,
+            confidence=round(min(1.0, score / 100.0), 4),
+        )
+        if plan is not None and (key not in by_target or score > by_target[key][0]):
+            by_target[key] = (score, macro.target, plan)
+    for app in apps:
+        key = ("app", app.name.strip().lower())
+        cands = [c for c in (app.name.lower(), *(alias.lower() for alias in app.aliases)) if c]
+        score = max((float(fuzz.WRatio(target_norm, c)) for c in cands), default=0.0)
+        if score >= min_score and (key not in by_target or score > by_target[key][0]):
+            by_target[key] = (
+                score, app.name,
+                _plan_from_app(app, utterance=utterance, verb=verb, trigger_source=trigger_source, score=score),
+            )
+    return sorted(by_target.values(), key=lambda item: (-item[0], item[1].lower()))
+
+
+def find_fuzzy_launch_ties(
+    utterance: str,
+    *,
+    macros: MacrosFile | None = None,
+    apps: Sequence[AppEntryLike] = (),
+    trigger_source: TriggerSource = TriggerSource.VOICE,
+    min_score: float = 88.0,
+    tie_margin: float = FUZZY_TIE_MARGIN,
+) -> list[tuple[str, float]]:
+    """Return ``[(target_name, score), ...]`` when fuzzy app launch is ambiguously tied."""
+    if should_escalate(utterance):
+        return []
+    cmd = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).strip().lower()
+    m = APP_LAUNCH_RE.match(cmd)
+    if m is None:
+        return []
+    verb, target_norm = m.group(1).lower(), m.group(2).strip().lower()
+    if len(target_norm) < MIN_FUZZY_TARGET_LEN:
+        return []
+    lm = _launch_macros(macros)
+    if _exact_launch_target(utterance, verb, target_norm, lm, apps, trigger_source) is not None:
+        return []
+    ranked = _rank_fuzzy_launch_candidates(utterance, verb, target_norm, lm, apps, trigger_source, min_score)
+    if len(ranked) < 2 or (ranked[0][0] - ranked[1][0]) > tie_margin:
+        return []
+    top = ranked[0][0]
+    return [(name, round(score, 2)) for score, name, _ in ranked if (top - score) <= tie_margin]
+
+
 def _match_launch_target(
     *,
     utterance: str,
@@ -265,66 +362,20 @@ def _match_launch_target(
     apps: Sequence[AppEntryLike],
     trigger_source: TriggerSource,
     min_score: float,
+    tie_margin: float = FUZZY_TIE_MARGIN,
 ) -> ActionPlan | None:
-    launch_macros = [
-        m for m in (macros.macros if macros is not None else ()) if m.kind in {"open_app", "open_url"}
-    ]
-
-    # 1. Exact user macro target match.
-    for macro in launch_macros:
-        if target_norm in _macro_target_aliases(macro):
-            return _plan_from_macro(macro, utterance=utterance, trigger_source=trigger_source, verb=verb)
-
-    # 2. Exact installed application name or alias match.
-    for app in apps:
-        if target_norm in (app.name.lower(), *(alias.lower() for alias in app.aliases)):
-            return _plan_from_app(app, utterance=utterance, verb=verb, trigger_source=trigger_source, score=100.0)
-
-    # 3. Exact built-in well-known web bookmark match.
-    builtin = BUILTIN_WEB_SHORTCUTS.get(target_norm)
-    if builtin is not None:
-        label, url = builtin
-        return _single_step_plan(
-            utterance=utterance,
-            kind=ActionKind.OPEN_URL,
-            target=url,
-            summary=f"Open {label}",
-            params={"shortcut": target_norm},
-            trigger_source=trigger_source,
-        )
-
-    # 4. Fuzzy WRatio matching (skip 1-char queries to prevent substring false positives).
-    if len(target_norm) < 2:
+    lm = _launch_macros(macros)
+    exact = _exact_launch_target(utterance, verb, target_norm, lm, apps, trigger_source)
+    if exact is not None:
+        return exact
+    ranked = _rank_fuzzy_launch_candidates(utterance, verb, target_norm, lm, apps, trigger_source, min_score)
+    if not ranked or (len(ranked) >= 2 and (ranked[0][0] - ranked[1][0]) <= tie_margin):
         return None
-
-    best_score = 0.0
-    best_plan: ActionPlan | None = None
-
-    for macro in launch_macros:
-        for alias in _macro_target_aliases(macro):
-            score = float(fuzz.WRatio(target_norm, alias))
-            if score > best_score:
-                best_score = score
-                best_plan = _plan_from_macro(
-                    macro,
-                    utterance=utterance,
-                    trigger_source=trigger_source,
-                    verb=verb,
-                    confidence=round(min(1.0, score / 100.0), 4),
-                )
-
-    for app in apps:
-        for candidate in (app.name.lower(), *(alias.lower() for alias in app.aliases)):
-            if not candidate:
-                continue
-            score = float(fuzz.WRatio(target_norm, candidate))
-            if score > best_score:
-                best_score = score
-                best_plan = _plan_from_app(
-                    app, utterance=utterance, verb=verb, trigger_source=trigger_source, score=score
-                )
-
-    return best_plan if best_score >= min_score else None
+    best_score, _, best_plan = ranked[0]
+    if len(ranked) >= 2:
+        margin = round(min(1.0, max(0.0, (best_score - ranked[1][0]) / 100.0)), 4)
+        return best_plan.model_copy(update={"margin": margin})
+    return best_plan
 
 
 def match_tier0(
@@ -337,78 +388,45 @@ def match_tier0(
 ) -> ActionPlan | None:
     """Match unambiguous Tier-0 offline commands in < 5 ms, else return ``None``."""
     # Gate S S4b verified exception: raw dictation may include conjunctions/questions.
-    dictate_match = DICTATE_RE.match(utterance)
-    if dictate_match is not None:
+    if (dictate_match := DICTATE_RE.match(utterance)) is not None:
         text = dictate_match.group(1)
         preview = text if len(text) <= 48 else f"{text[:45]}..."
         return _single_step_plan(
-            utterance=utterance,
-            kind=ActionKind.DICTATE_TEXT,
-            target="focused_field",
-            summary=f"Dictate: {preview}",
-            risk=RiskTier.YELLOW,
-            params={"text": text},
-            trigger_source=trigger_source,
+            utterance=utterance, kind=ActionKind.DICTATE_TEXT, target="focused_field",
+            summary=f"Dictate: {preview}", risk=RiskTier.YELLOW,
+            params={"text": text}, trigger_source=trigger_source,
         )
-
     if should_escalate(utterance):
         return None
-
     cmd = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).strip().lower()
     if not cmd:
         return None
-
     if cmd in CANCEL_COMMANDS:
         return _single_step_plan(
-            utterance=utterance,
-            kind=ActionKind.CANCEL,
-            target="active_task",
-            summary="Cancel active task",
-            params={"command": cmd},
-            trigger_source=trigger_source,
+            utterance=utterance, kind=ActionKind.CANCEL, target="active_task",
+            summary="Cancel active task", params={"command": cmd}, trigger_source=trigger_source,
         )
-
     if cmd in MEDIA_COMMANDS:
         media_cmd, summary = MEDIA_COMMANDS[cmd]
         return _single_step_plan(
-            utterance=utterance,
-            kind=ActionKind.MEDIA_CONTROL,
-            target=media_cmd,
-            summary=summary,
-            params={"command": media_cmd},
-            trigger_source=trigger_source,
+            utterance=utterance, kind=ActionKind.MEDIA_CONTROL, target=media_cmd,
+            summary=summary, params={"command": media_cmd}, trigger_source=trigger_source,
         )
-
     if cmd in VOLUME_COMMANDS:
         vol_cmd, summary = VOLUME_COMMANDS[cmd]
         return _single_step_plan(
-            utterance=utterance,
-            kind=ActionKind.VOLUME_CONTROL,
-            target=vol_cmd,
-            summary=summary,
-            params={"command": vol_cmd},
-            trigger_source=trigger_source,
+            utterance=utterance, kind=ActionKind.VOLUME_CONTROL, target=vol_cmd,
+            summary=summary, params={"command": vol_cmd}, trigger_source=trigger_source,
         )
-
     if macros is not None:
         for macro in macros.macros:
-            if macro.kind == "open_url_template":
-                continue
-            if any(collapse_whitespace(t).lower() == cmd for t in macro.triggers):
+            if macro.kind != "open_url_template" and any(collapse_whitespace(t).lower() == cmd for t in macro.triggers):
                 return _plan_from_macro(macro, utterance=utterance, trigger_source=trigger_source)
-
-    launch_match = APP_LAUNCH_RE.match(cmd)
-    if launch_match is not None:
+    if (launch_match := APP_LAUNCH_RE.match(cmd)) is not None:
         verb, target_norm = launch_match.group(1).lower(), launch_match.group(2).strip().lower()
         if target_norm:
             return _match_launch_target(
-                utterance=utterance,
-                verb=verb,
-                target_norm=target_norm,
-                macros=macros,
-                apps=apps,
-                trigger_source=trigger_source,
-                min_score=min_score,
+                utterance=utterance, verb=verb, target_norm=target_norm,
+                macros=macros, apps=apps, trigger_source=trigger_source, min_score=min_score,
             )
-
     return None

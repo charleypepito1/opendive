@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-import re
 from collections import deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
 
+from opendive_audio.finalizer_worker import (
+    SttFinalizerWorker,
+    UtteranceResult,
+    build_detached_finalize_fn,
+    strip_goodbye_word,
+)
 from opendive_audio.moonshine_stt import (
     SAMPLE_RATE,
     MoonshineArchName,
@@ -33,18 +37,6 @@ VAD_CHUNK_SAMPLES = 512
 VAD_CONTEXT_SAMPLES = 64
 VAD_INPUT_SAMPLES = VAD_CHUNK_SAMPLES + VAD_CONTEXT_SAMPLES  # 576
 VAD_STATE_SHAPE = (2, 1, 128)
-
-
-@dataclass(frozen=True, slots=True)
-class UtteranceResult:
-    """Finalized utterance or dictation phrase emitted by ``SpeechBranch``."""
-
-    text: str
-    trigger_source: TriggerSource
-    stt_ms: float
-    turn_probability: float
-    turn_latency_ms: float
-    is_dictation: bool = False
 
 
 def default_silero_vad_path() -> Path:
@@ -168,28 +160,6 @@ class StreamingTranscriber(Protocol):
     def stop(self) -> None: ...
 
 
-_GOODBYE_SUFFIX_RE = re.compile(
-    r"[\s,;:-]+(?:thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks(?:\s+a\s+lot)?)[.!?\s]*$",
-    flags=re.IGNORECASE,
-)
-
-
-def strip_goodbye_word(text: str) -> tuple[str, bool]:
-    """Strip a trailing goodbye cue (``thank you`` / ``thanks``) from a command utterance.
-
-    Returns ``(cleaned_command, had_goodbye_word)`` so the goodbye word signals command
-    completion without cluttering the downstream router or LLM prompt.
-    """
-    raw = text.strip()
-    if not raw:
-        return ("", False)
-    m = _GOODBYE_SUFFIX_RE.search(raw)
-    if m is None:
-        return (raw, False)
-    cleaned = raw[: m.start()].strip(" ,;:-")
-    return (cleaned, True)
-
-
 class SpeechBranch:
     """Activation-gated speech pipeline (Pre-roll -> Rechunker -> Silero VAD -> Smart Turn -> STT)."""
 
@@ -201,6 +171,7 @@ class SpeechBranch:
         smart_turn: SmartTurnV3 | None = None,
         transcriber: StreamingTranscriber | None = None,
         wakeword: OptionalWakeWordDetector | None = None,
+        finalizer_worker: SttFinalizerWorker | None = None,
         vad_threshold: float = 0.35,
         turn_threshold: float = 0.5,
         silence_chunks_for_turn_check: int = 16,
@@ -222,6 +193,7 @@ class SpeechBranch:
         self.vad = vad
         self.smart_turn = smart_turn
         self.transcriber = transcriber
+        self.finalizer_worker = finalizer_worker
         self.wakeword = wakeword or OptionalWakeWordDetector(
             self.audio_cfg.wakeword_model_path,
             enable_cpu_mem_arena=self.audio_cfg.enable_cpu_mem_arena,
@@ -264,7 +236,9 @@ class SpeechBranch:
         if self.transcriber is not None:
             self.transcriber.stop()
 
-    def force_finalize(self, *, is_dictation: bool = False) -> UtteranceResult | None:
+    def force_finalize(
+        self, *, is_dictation: bool = False, async_finalize: bool = False
+    ) -> UtteranceResult | None:
         """Immediately finalize buffered speech (e.g. Push-to-Talk key release)."""
         if not self._speech_active and not self._speech_chunks:
             if not self._preroll:
@@ -274,7 +248,7 @@ class SpeechBranch:
                 if self.transcriber is not None:
                     self.transcriber.add_audio(pre, self.audio_cfg.sample_rate)
             self._preroll.clear()
-        return self._finalize(is_dictation=is_dictation, turn_prob=1.0, turn_ms=0.0)
+        return self._finalize(is_dictation=is_dictation, turn_prob=1.0, turn_ms=0.0, allow_async=async_finalize)
 
     def _poll_streaming_partial(self) -> tuple[str, bool]:
         """Poll live partial text from streaming transcribers and detect early goodbye cues."""
@@ -293,11 +267,9 @@ class SpeechBranch:
         return (display, bool(had_goodbye and cleaned))
 
     def _finalize(
-        self, *, is_dictation: bool, turn_prob: float, turn_ms: float
+        self, *, is_dictation: bool, turn_prob: float, turn_ms: float, allow_async: bool = True
     ) -> UtteranceResult | None:
-        text, stt_ms = (
-            self.transcriber.finalize_stream() if self.transcriber is not None else ("", 0.0)
-        )
+        chunks = list(self._speech_chunks)
         self._speech_active = False
         self._speech_chunks.clear()
         self._silence_chunks = 0
@@ -306,18 +278,26 @@ class SpeechBranch:
         self._noise_escape.reset_utterance()
         if self.vad is not None:
             self.vad.reset()
+
+        if allow_async and self.finalizer_worker is not None:
+            self.finalizer_worker.submit(
+                build_detached_finalize_fn(self.transcriber, chunks),
+                is_dictation=is_dictation, turn_probability=turn_prob, turn_latency_ms=turn_ms,
+                on_utterance_extra=self.on_utterance,
+            )
+            return None
+
+        text, stt_ms = (
+            self.transcriber.finalize_stream() if self.transcriber is not None else ("", 0.0)
+        )
         if not text:
             return None
         cleaned_text, _had_goodbye = strip_goodbye_word(text)
         if not cleaned_text:
             return None
         result = UtteranceResult(
-            text=cleaned_text,
-            trigger_source=TriggerSource.VOICE,
-            stt_ms=stt_ms,
-            turn_probability=turn_prob,
-            turn_latency_ms=turn_ms,
-            is_dictation=is_dictation,
+            text=cleaned_text, trigger_source=TriggerSource.VOICE, stt_ms=stt_ms,
+            turn_probability=turn_prob, turn_latency_ms=turn_ms, is_dictation=is_dictation,
         )
         if self.on_utterance is not None:
             self.on_utterance(result)
