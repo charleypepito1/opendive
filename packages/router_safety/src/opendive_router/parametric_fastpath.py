@@ -16,6 +16,14 @@ from opendive_protocol.actions import (
     PlannedStep,
 )
 from opendive_protocol.events import ExecutionTier, RiskTier, TriggerSource
+from opendive_router.tier0_bilingual import (
+    BILINGUAL_FOLLOWUP_HALF,
+    BILINGUAL_FOLLOWUP_REPEAT,
+    BILINGUAL_VIEWPORT_SHORTCUTS,
+    match_bilingual_parametric,
+    normalize_bilingual_text,
+    strip_bilingual_polite_prefix,
+)
 from opendive_router.tier0_fastpath import (
     TRAILING_PUNCT_RE,
     collapse_whitespace,
@@ -138,9 +146,9 @@ class RecentActionMemory:
         if (current - self._last.timestamp_s) > self.ttl_s:
             self._last = None
             return None
-        cleaned = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).strip().lower()
-        is_repeat = cleaned in FOLLOWUP_REPEAT_PHRASES
-        is_half = cleaned in FOLLOWUP_HALF_PHRASES
+        cleaned = normalize_bilingual_text(TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)))
+        is_repeat = cleaned in FOLLOWUP_REPEAT_PHRASES or cleaned in BILINGUAL_FOLLOWUP_REPEAT
+        is_half = cleaned in FOLLOWUP_HALF_PHRASES or cleaned in BILINGUAL_FOLLOWUP_HALF
         if not (is_repeat or is_half):
             return None
         prev = self._last.plan
@@ -261,13 +269,15 @@ def match_parametric(
     cleaned = cleaned.rstrip("?").strip()
     if not cleaned:
         return None
-    normalized = POLITE_PREFIX_RE.sub("", cleaned).strip()
+    normalized = strip_bilingual_polite_prefix(POLITE_PREFIX_RE.sub("", cleaned).strip())
     if not normalized:
         normalized = cleaned
 
     # 0. Exact viewport tab/zoom shortcuts FIRST ("open a new tab", "next tab", "close tab", "zoom in")
     # so "open a new tab" never gets captured as a tab-search query ("a new").
-    vp = VIEWPORT_SHORTCUTS.get(normalized.lower())
+    vp = VIEWPORT_SHORTCUTS.get(normalized.lower()) or BILINGUAL_VIEWPORT_SHORTCUTS.get(
+        normalize_bilingual_text(normalized)
+    )
     if vp is not None:
         cmd_key, summary = vp
         step = PlannedStep(
@@ -386,7 +396,7 @@ def match_parametric(
         )
 
     if should_escalate(utterance):
-        return None
+        return match_bilingual_parametric(utterance, macros=macros, trigger_source=trigger_source)
 
     # 2. User-defined `open_url_template` macros.
     if macros is not None:
@@ -424,4 +434,4 @@ def match_parametric(
             margin=1.0,
         )
 
-    return None
+    return match_bilingual_parametric(utterance, macros=macros, trigger_source=trigger_source)

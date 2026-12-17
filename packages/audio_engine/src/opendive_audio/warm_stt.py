@@ -1,14 +1,10 @@
-"""Warm local STT engines: resident ``whisper-server`` (127.0.0.1) + Moonshine hybrid streamer.
-
-Eliminates the 4-8 s cold ``whisper-cli.exe`` model reload by keeping ``whisper-server``
-resident on loopback ``127.0.0.1`` (zero redirects, zero proxies, zero temp files on disk)
-and pairing Moonshine v2 ``.ort`` streaming for ``< 200 ms`` live partial captions and
-real-time ``"thank you"`` early turn cutoff.
-"""
+"""Warm local STT engines: bilingual ``whisper-server`` (MIT), optional ``Qwen3-ASR-0.6B`` (Apache-2.0), and Moonshine hybrid."""
 
 from __future__ import annotations
 
 import contextlib
+import importlib
+import importlib.util
 import io
 import os
 import shutil
@@ -20,7 +16,7 @@ import time
 import wave
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import numpy as np
@@ -28,16 +24,39 @@ import numpy as np
 from opendive_audio.moonshine_stt import (
     SAMPLE_RATE,
     MoonshineTranscriberWrapper,
+    cache_models_root,
     chunk_to_float32,
     sanitize_keyterms,
 )
-from opendive_audio.whisper_stt import (
-    NOISE_ONLY_RE,
-    _search_dirs,
-    find_whisper_cli_and_model,
+from opendive_audio.whisper_stt import NOISE_ONLY_RE, _search_dirs, find_whisper_cli_and_model
+
+GpuBackend = Literal["auto", "cuda", "vulkan", "cpu"]
+_VALID_GPU_BACKENDS: frozenset[str] = frozenset({"auto", "cuda", "vulkan", "cpu"})
+_CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+BILINGUAL_WHISPER_MODELS: tuple[str, ...] = (
+    "ggml-large-v3-turbo-q5_0.bin", "ggml-large-v3-turbo-q8_0.bin", "ggml-large-v3-turbo.bin",
+    "ggml-medium.bin", "ggml-small.bin", "ggml-base.bin",
+)
+ALLOWLISTED_STT_LICENSES: frozenset[str] = frozenset({"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"})
+_DISALLOWED_MODEL_TOKENS: tuple[str, ...] = (
+    "parakeet", "kyutai", "cc-by-4", "cc_by_4", "cc-by-nc", "noncommercial", "agpl", "gpl", "lgpl", "cpml",
 )
 
-_CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+def normalize_whisper_language(language: str | None) -> str:
+    """Normalize language hint: ``auto``/``bilingual`` -> ``auto``; honor explicit ``en``/``fr``."""
+    raw = (language or "").strip().lower()
+    if not raw or raw in {"auto", "bilingual"}:
+        return "auto"
+    return "fr" if raw.startswith("fr") else ("en" if raw.startswith("en") else raw)
+
+
+def is_allowlisted_stt_model_path(path: Path | str, *, license_spdx: str | None = None) -> bool:
+    """Return True only when the model path & optional SPDX license satisfy MIT/Apache-2.0/BSD policy."""
+    if license_spdx is not None and license_spdx not in ALLOWLISTED_STT_LICENSES:
+        return False
+    lowered = str(path).lower()
+    return not any(tok in lowered for tok in _DISALLOWED_MODEL_TOKENS)
 
 
 def find_whisper_server_binary(override: Path | None = None) -> Path | None:
@@ -47,13 +66,31 @@ def find_whisper_server_binary(override: Path | None = None) -> Path | None:
     names = ("whisper-server.exe", "whisper-server") if sys.platform == "win32" else ("whisper-server",)
     for d in _search_dirs():
         for name in names:
-            cand = d / name
-            if cand.is_file():
+            if (cand := d / name).is_file():
                 return cand
     for name in names:
-        found = shutil.which(name)
-        if found:
+        if found := shutil.which(name):
             return Path(found)
+    return None
+
+
+def find_bilingual_whisper_model(
+    search_dirs: Sequence[Path] | None = None, *, model_override: Path | None = None
+) -> Path | None:
+    """Prefer ``ggml-large-v3-turbo-q5_0.bin`` (MIT) for bilingual EN/fr-CA support."""
+    if model_override is not None and model_override.is_file():
+        if not is_allowlisted_stt_model_path(model_override, license_spdx="MIT"):
+            raise ValueError(f"Disallowed STT model path: {model_override}")
+        return model_override
+    dirs = list(search_dirs) if search_dirs is not None else _search_dirs()
+    for mname in BILINGUAL_WHISPER_MODELS:
+        for d in dirs:
+            if (cand := d / mname).is_file() and is_allowlisted_stt_model_path(cand):
+                return cand
+    if search_dirs is None:
+        _, fallback = find_whisper_cli_and_model()
+        if fallback is not None and is_allowlisted_stt_model_path(fallback):
+            return fallback
     return None
 
 
@@ -69,50 +106,38 @@ def encode_wav_bytes(samples_f32: np.ndarray, sample_rate: int = SAMPLE_RATE) ->
     if arr.size == 0:
         return b""
     peak = float(np.max(np.abs(arr)))
-    if 1e-4 < peak < 0.25:
-        gain = min(10.0, 0.75 / peak)
-        arr = np.clip(arr * gain, -1.0, 1.0)
-    else:
-        arr = np.clip(arr, -1.0, 1.0)
-    pcm16 = (arr * 32767.0).astype(np.int16)
+    arr = np.clip(arr * min(10.0, 0.75 / peak), -1.0, 1.0) if 1e-4 < peak < 0.25 else np.clip(arr, -1.0, 1.0)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
-        wf.writeframes(pcm16.tobytes())
+        wf.writeframes((arr * 32767.0).astype(np.int16).tobytes())
     return buf.getvalue()
 
 
 class WarmWhisperServerTranscriber:
-    """Persistent loopback ``whisper-server`` (127.0.0.1 only, zero per-utterance reload)."""
+    """Persistent loopback ``whisper-server`` (127.0.0.1 only, bilingual ``language=auto`` default)."""
 
     def __init__(
-        self,
-        *,
-        server_binary: Path | None = None,
-        model_path: Path | None = None,
-        base_url: str | None = None,
-        language: str = "en",
-        timeout_s: float = 15.0,
-        sample_rate: int = SAMPLE_RATE,
-        http_client: httpx.Client | None = None,
+        self, *, server_binary: Path | None = None, model_path: Path | None = None, base_url: str | None = None,
+        language: str = "auto", gpu_backend: GpuBackend = "auto", timeout_s: float = 15.0,
+        sample_rate: int = SAMPLE_RATE, http_client: httpx.Client | None = None,
     ) -> None:
+        if gpu_backend not in _VALID_GPU_BACKENDS:
+            raise ValueError(f"Unsupported gpu_backend={gpu_backend!r}; expected one of {sorted(_VALID_GPU_BACKENDS)}")
         self.server_binary = server_binary or find_whisper_server_binary()
-        if model_path is None:
-            _, found_model = find_whisper_cli_and_model()
-            model_path = found_model
-        self.model_path = model_path
-        self.language = (language or "en").strip()
-        self.timeout_s = max(2.0, float(timeout_s))
-        self.sample_rate = sample_rate
+        if model_path is not None and not is_allowlisted_stt_model_path(model_path, license_spdx="MIT"):
+            raise ValueError(f"Disallowed Whisper model path: {model_path}")
+        self.model_path = model_path if model_path is not None else find_bilingual_whisper_model()
+        self.language = normalize_whisper_language(language)
+        self.gpu_backend: GpuBackend = gpu_backend
+        self.timeout_s, self.sample_rate = max(2.0, float(timeout_s)), sample_rate
         self._external_url = (base_url or os.environ.get("OPENDIVE_WHISPER_SERVER_URL", "")).strip()
         if self._external_url and not (
-            self._external_url.startswith("http://127.0.0.1:")
-            or self._external_url.startswith("http://localhost:")
+            self._external_url.startswith("http://127.0.0.1:") or self._external_url.startswith("http://localhost:")
         ):
             raise ValueError("WarmWhisperServerTranscriber strictly allows loopback 127.0.0.1 only")
-
         self._port: int | None = None
         self._proc: subprocess.Popen[Any] | None = None
         self._lock = threading.Lock()
@@ -120,19 +145,13 @@ class WarmWhisperServerTranscriber:
         self._keyterms: list[str] = []
         self.last_debug: str = ""
         self._owns_client = http_client is None
-        self._client = http_client or httpx.Client(
-            timeout=self.timeout_s,
-            follow_redirects=False,
-            trust_env=False,
-        )
+        self._client = http_client or httpx.Client(timeout=self.timeout_s, follow_redirects=False, trust_env=False)
 
     @property
     def is_available(self) -> bool:
         return bool(self._external_url) or (
-            self.server_binary is not None
-            and self.server_binary.is_file()
-            and self.model_path is not None
-            and self.model_path.is_file()
+            self.server_binary is not None and self.server_binary.is_file()
+            and self.model_path is not None and self.model_path.is_file()
         )
 
     @property
@@ -140,9 +159,19 @@ class WarmWhisperServerTranscriber:
         if self._external_url:
             base = self._external_url.rstrip("/")
             return base if base.endswith("/inference") else f"{base}/inference"
-        if self._port is None:
-            return ""
-        return f"http://127.0.0.1:{self._port}/inference"
+        return f"http://127.0.0.1:{self._port}/inference" if self._port is not None else ""
+
+    def build_server_argv(self, port: int) -> list[str]:
+        """Build loopback ``whisper-server`` argv with language and GPU offload hints."""
+        argv = [
+            str(self.server_binary), "--host", "127.0.0.1", "--port", str(port),
+            "-m", str(self.model_path), "-l", self.language,
+        ]
+        if self.gpu_backend == "cpu":
+            argv.append("--no-gpu")
+        elif self.gpu_backend in {"cuda", "vulkan"}:
+            argv.append("--flash-attn")
+        return argv
 
     def ensure_started(self, wait_s: float = 8.0) -> bool:
         """Start resident ``whisper-server`` on an ephemeral 127.0.0.1 port if not running."""
@@ -154,41 +183,24 @@ class WarmWhisperServerTranscriber:
             if self.server_binary is None or self.model_path is None:
                 return False
             port = _pick_free_loopback_port()
-            argv = [
-                str(self.server_binary),
-                "--host", "127.0.0.1",
-                "--port", str(port),
-                "-m", str(self.model_path),
-                "-l", self.language or "en",
-            ]
             kwargs: dict[str, Any] = {
-                "stdin": subprocess.DEVNULL,
-                "stdout": subprocess.DEVNULL,
-                "stderr": subprocess.DEVNULL,
+                "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+                **({"creationflags": _CREATE_NO_WINDOW} if sys.platform == "win32" else {"start_new_session": True}),
             }
-            if sys.platform == "win32":
-                kwargs["creationflags"] = _CREATE_NO_WINDOW
-            else:
-                kwargs["start_new_session"] = True
             try:
-                self._proc = subprocess.Popen(argv, **kwargs)
+                self._proc = subprocess.Popen(self.build_server_argv(port), **kwargs)
             except OSError as exc:
                 self.last_debug = f"whisper_server_spawn_failed:{exc}"
                 return False
             self._port = port
-
-        deadline = time.monotonic() + max(0.5, wait_s)
-        health_url = f"http://127.0.0.1:{self._port}/"
+        deadline, health_url = time.monotonic() + max(0.5, wait_s), f"http://127.0.0.1:{self._port}/"
         while time.monotonic() < deadline:
             if self._proc is not None and self._proc.poll() is not None:
                 self.last_debug = f"whisper_server_exited:{self._proc.returncode}"
                 return False
-            try:
-                resp = self._client.get(health_url, timeout=0.5)
-                if resp.status_code < 500:
+            with contextlib.suppress(Exception):
+                if self._client.get(health_url, timeout=0.5).status_code < 500:
                     return True
-            except Exception:
-                pass
             time.sleep(0.1)
         self.last_debug = "whisper_server_startup_timeout"
         return False
@@ -196,10 +208,15 @@ class WarmWhisperServerTranscriber:
     def set_keyterms(self, terms: Sequence[str]) -> None:
         self._keyterms = sanitize_keyterms(terms)[:24]
 
+    def start_stream(self) -> None:
+        self._chunks.clear()
+
+    def feed_chunk(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
+        self.add_audio(chunk, sample_rate)
+
     def add_audio(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
         _ = sample_rate
-        arr = chunk_to_float32(chunk)
-        if arr.size:
+        if (arr := chunk_to_float32(chunk)).size:
             self._chunks.append(arr)
 
     def stop(self) -> None:
@@ -208,9 +225,7 @@ class WarmWhisperServerTranscriber:
     def close(self) -> None:
         self._chunks.clear()
         with self._lock:
-            proc = self._proc
-            self._proc = None
-            self._port = None
+            proc, self._proc, self._port = self._proc, None, None
         if proc is not None and proc.poll() is None:
             with contextlib.suppress(OSError):
                 proc.terminate()
@@ -229,20 +244,12 @@ class WarmWhisperServerTranscriber:
         if samples.size < int(self.sample_rate * 0.12):
             self.last_debug = f"short_audio samples={samples.size}"
             return ("", (time.perf_counter() - started) * 1000.0)
-        if not self.ensure_started():
+        if not self.ensure_started() or not (wav_bytes := encode_wav_bytes(samples, sample_rate=self.sample_rate)):
             return ("", (time.perf_counter() - started) * 1000.0)
-        wav_bytes = encode_wav_bytes(samples, sample_rate=self.sample_rate)
-        if not wav_bytes:
-            return ("", (time.perf_counter() - started) * 1000.0)
-
-        data: dict[str, str] = {"response_format": "json"}
-        if self.language:
-            data["language"] = self.language
         try:
             resp = self._client.post(
-                self.inference_url,
-                files={"file": ("clip.wav", wav_bytes, "audio/wav")},
-                data=data,
+                self.inference_url, files={"file": ("clip.wav", wav_bytes, "audio/wav")},
+                data={"response_format": "json", "language": self.language},
             )
             resp.raise_for_status()
             payload = resp.json()
@@ -250,13 +257,113 @@ class WarmWhisperServerTranscriber:
         except Exception as exc:
             self.last_debug = f"whisper_server_err:{exc}"
             return ("", (time.perf_counter() - started) * 1000.0)
-
-        text = " ".join(raw.split())
+        text, ms = " ".join(raw.split()), (time.perf_counter() - started) * 1000.0
         if not text or NOISE_ONLY_RE.match(text):
             self.last_debug = f"noise_filtered raw={raw!r}"
+            return ("", ms)
+        self.last_debug = f"ok warm_whisper lang={self.language} ms={ms:.0f} text={text!r}"
+        return (text, ms)
+
+    def finalize_stream(self) -> tuple[str, float]:
+        if not self._chunks:
+            self.last_debug = "empty_buffer"
+            return ("", 0.0)
+        audio = np.concatenate(self._chunks)
+        self._chunks.clear()
+        return self.transcribe_samples(audio)
+
+
+class SherpaQwen3AsrTranscriber:
+    """Optional Apache-2.0 ``Qwen3-ASR-0.6B`` adapter via lazily imported ``sherpa-onnx`` int8."""
+
+    def __init__(
+        self, *, model_dir: Path | str | None = None, license_spdx: str = "Apache-2.0",
+        provider: Literal["cpu", "cuda", "auto"] = "cpu", num_threads: int = 1,
+        sample_rate: int = SAMPLE_RATE, recognizer: Any | None = None,
+    ) -> None:
+        if license_spdx not in ALLOWLISTED_STT_LICENSES:
+            raise ValueError(
+                f"SherpaQwen3AsrTranscriber rejects non-allowlisted license {license_spdx!r} "
+                f"(allowed: {sorted(ALLOWLISTED_STT_LICENSES)})"
+            )
+        resolved = Path(model_dir) if model_dir is not None else (cache_models_root() / "qwen3-asr-0.6b-int8")
+        if not is_allowlisted_stt_model_path(resolved, license_spdx=license_spdx) or "qwen3" not in str(resolved).lower():
+            raise ValueError(f"SherpaQwen3AsrTranscriber only allows Apache-2.0 Qwen3-ASR model paths, got: {resolved}")
+        self.model_dir, self.license_spdx, self.provider = resolved, license_spdx, provider
+        self.num_threads, self.sample_rate = max(1, int(num_threads)), sample_rate
+        self._recognizer: Any | None = recognizer
+        self._chunks: list[np.ndarray] = []
+        self.last_debug: str = ""
+
+    def is_available(self) -> bool:
+        """Return True iff ``sherpa_onnx`` is importable (or injected) and int8 Qwen3-ASR files exist."""
+        if self._recognizer is not None:
+            return True
+        if importlib.util.find_spec("sherpa_onnx") is None or not self.model_dir.is_dir():
+            return False
+        has_tokens = (self.model_dir / "tokens.txt").is_file() or any(self.model_dir.glob("*vocab*.json"))
+        return has_tokens and (any(self.model_dir.glob("*int8*.onnx")) or any(self.model_dir.glob("*.onnx")))
+
+    def _ensure_recognizer(self) -> Any | None:
+        if self._recognizer is not None:
+            return self._recognizer
+        if not self.is_available():
+            self.last_debug = "sherpa_qwen3_unavailable"
+            return None
+        try:
+            sherpa = importlib.import_module("sherpa_onnx")
+            onnx_files = sorted(self.model_dir.glob("*int8*.onnx")) or sorted(self.model_dir.glob("*.onnx"))
+            factory = getattr(sherpa.OfflineRecognizer, "from_qwen3_asr", None) or sherpa.OfflineRecognizer.from_sense_voice
+            self._recognizer = factory(
+                model=str(onnx_files[0]), tokens=str(self.model_dir / "tokens.txt"),
+                num_threads=self.num_threads, provider=self.provider,
+            )
+            return self._recognizer
+        except Exception as exc:
+            self.last_debug = f"sherpa_qwen3_init_err:{exc}"
+            return None
+
+    def set_keyterms(self, terms: Sequence[str]) -> None:
+        _ = terms
+
+    def start_stream(self) -> None:
+        self._chunks.clear()
+
+    def feed_chunk(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
+        _ = sample_rate
+        if (arr := chunk_to_float32(chunk)).size:
+            self._chunks.append(arr)
+
+    def add_audio(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
+        self.feed_chunk(chunk, sample_rate)
+
+    def stop(self) -> None:
+        self._chunks.clear()
+
+    def close(self) -> None:
+        self._chunks.clear()
+        self._recognizer = None
+
+    def transcribe_samples(self, samples: np.ndarray) -> tuple[str, float]:
+        started = time.perf_counter()
+        if samples.size < int(self.sample_rate * 0.12):
+            self.last_debug = f"short_audio samples={samples.size}"
             return ("", (time.perf_counter() - started) * 1000.0)
-        ms = (time.perf_counter() - started) * 1000.0
-        self.last_debug = f"ok warm_whisper ms={ms:.0f} text={text!r}"
+        if (rec := self._ensure_recognizer()) is None:
+            return ("", (time.perf_counter() - started) * 1000.0)
+        try:
+            stream = rec.create_stream()
+            stream.accept_waveform(self.sample_rate, np.asarray(samples, dtype=np.float32))
+            rec.decode_stream(stream)
+            raw = str(getattr(getattr(stream, "result", None), "text", "") or "").strip()
+        except Exception as exc:
+            self.last_debug = f"sherpa_qwen3_err:{exc}"
+            return ("", (time.perf_counter() - started) * 1000.0)
+        text, ms = " ".join(raw.split()), (time.perf_counter() - started) * 1000.0
+        if not text or NOISE_ONLY_RE.match(text):
+            self.last_debug = f"noise_filtered raw={raw!r}"
+            return ("", ms)
+        self.last_debug = f"ok sherpa_qwen3 ms={ms:.0f} text={text!r}"
         return (text, ms)
 
     def finalize_stream(self) -> tuple[str, float]:
@@ -269,24 +376,12 @@ class WarmWhisperServerTranscriber:
 
 
 class HybridStreamingTranscriber:
-    """Combines Moonshine streaming partials (``<200 ms``) with an optional warm finalizer.
-
-    While speaking, ``get_partial_text()`` returns instant Moonshine streaming captions so
-    the HUD displays words live and detects ``"thank you"`` in real time. On finalize, if
-    a fast warm finalizer (e.g. resident ``whisper-server``) is configured, it refines the
-    buffered utterance; otherwise Moonshine's already-warm transcript is returned in ~15 ms.
-    """
+    """Combines Moonshine streaming partials (``<200 ms``) with an optional warm finalizer."""
 
     def __init__(
-        self,
-        streamer: MoonshineTranscriberWrapper,
-        *,
-        finalizer: Any | None = None,
-        sample_rate: int = SAMPLE_RATE,
+        self, streamer: MoonshineTranscriberWrapper, *, finalizer: Any | None = None, sample_rate: int = SAMPLE_RATE
     ) -> None:
-        self.streamer = streamer
-        self.finalizer = finalizer
-        self.sample_rate = sample_rate
+        self.streamer, self.finalizer, self.sample_rate = streamer, finalizer, sample_rate
         self._raw_chunks: list[np.ndarray] = []
         self.last_debug: str = ""
 
@@ -296,32 +391,24 @@ class HybridStreamingTranscriber:
             self.finalizer.set_keyterms(terms)
 
     def add_audio(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
-        sr = self.sample_rate if sample_rate is None else sample_rate
-        arr = chunk_to_float32(chunk)
-        if arr.size == 0:
+        if (arr := chunk_to_float32(chunk)).size == 0:
             return
-        self.streamer.add_audio(arr, sr)
+        self.streamer.add_audio(arr, self.sample_rate if sample_rate is None else sample_rate)
         if self.finalizer is not None:
             self._raw_chunks.append(arr)
 
     def get_partial_text(self) -> str:
-        """Read the current live Moonshine streaming caption without stopping the stream."""
         return self.streamer.get_partial_text()
 
     def finalize_stream(self) -> tuple[str, float]:
-        """Finalize stream: use warm finalizer if configured, falling back to Moonshine."""
         started = time.perf_counter()
         moonshine_text, moonshine_ms = self.streamer.finalize_stream()
-        chunks = self._raw_chunks
-        self._raw_chunks = []
-
-        if self.finalizer is not None and chunks:
-            audio = np.concatenate(chunks)
-            if hasattr(self.finalizer, "transcribe_samples"):
-                refined, fin_ms = self.finalizer.transcribe_samples(audio)
-                if refined:
-                    self.last_debug = f"hybrid_refined ms={fin_ms:.0f}"
-                    return (refined, fin_ms)
+        chunks, self._raw_chunks = self._raw_chunks, []
+        if self.finalizer is not None and chunks and hasattr(self.finalizer, "transcribe_samples"):
+            refined, fin_ms = self.finalizer.transcribe_samples(np.concatenate(chunks))
+            if refined:
+                self.last_debug = f"hybrid_refined ms={fin_ms:.0f}"
+                return (refined, fin_ms)
         total_ms = (time.perf_counter() - started) * 1000.0
         self.last_debug = f"hybrid_moonshine ms={moonshine_ms:.0f}"
         return (moonshine_text, max(moonshine_ms, total_ms))
@@ -340,8 +427,8 @@ class HybridStreamingTranscriber:
 
 
 __all__ = [
-    "HybridStreamingTranscriber",
-    "WarmWhisperServerTranscriber",
-    "encode_wav_bytes",
-    "find_whisper_server_binary",
+    "ALLOWLISTED_STT_LICENSES", "BILINGUAL_WHISPER_MODELS", "GpuBackend", "HybridStreamingTranscriber",
+    "SherpaQwen3AsrTranscriber", "WarmWhisperServerTranscriber", "encode_wav_bytes",
+    "find_bilingual_whisper_model", "find_whisper_server_binary", "is_allowlisted_stt_model_path",
+    "normalize_whisper_language",
 ]

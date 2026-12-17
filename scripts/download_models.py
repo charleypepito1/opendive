@@ -6,6 +6,7 @@ import sys
 
 from opendive_daemon.model_catalog import (
     ALLOWED_LICENSES,
+    BLOCKED_MODEL_FAMILIES,
     LOCAL_ROUTER_PROFILES,
     MODEL_CATALOG,
     MOONSHINE_VARIANTS,
@@ -24,10 +25,12 @@ from opendive_daemon.model_catalog import (
     ensure_no_moonshine_onnx,
     format_size,
     main,
+    register_model_artifact,
     resolve_cache_dir,
     select_artifacts,
     sha256_file,
     validate_catalog,
+    validate_model_license_and_checksum,
     verify_cache,
     verify_file_integrity,
     verify_onnx_contract,
@@ -35,6 +38,7 @@ from opendive_daemon.model_catalog import (
 
 __all__ = [
     "ALLOWED_LICENSES",
+    "BLOCKED_MODEL_FAMILIES",
     "LOCAL_ROUTER_PROFILES",
     "MODEL_CATALOG",
     "MOONSHINE_VARIANTS",
@@ -53,10 +57,12 @@ __all__ = [
     "ensure_no_moonshine_onnx",
     "format_size",
     "main",
+    "register_model_artifact",
     "resolve_cache_dir",
     "select_artifacts",
     "sha256_file",
     "validate_catalog",
+    "validate_model_license_and_checksum",
     "verify_cache",
     "verify_file_integrity",
     "verify_onnx_contract",

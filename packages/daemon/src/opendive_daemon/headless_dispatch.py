@@ -52,11 +52,15 @@ def _clear_pending(daemon: HeadlessDaemon) -> None:
 
 
 def normalize_utterance_text(text: str, trigger_source: TriggerSource) -> tuple[str, bool]:
-    """Strip trailing goodbye cues ONLY for voice triggers, preserving typed/CLI literals."""
+    """Strip trailing EN/FR goodbye cues ONLY for voice triggers, preserving typed/CLI literals."""
     if trigger_source in VOICE_TRIGGER_SOURCES:
         from opendive_audio.speech_branch import strip_goodbye_word
+        from opendive_router.tier0_bilingual import strip_bilingual_goodbye
 
-        return strip_goodbye_word(text)
+        cleaned, stripped = strip_goodbye_word(text)
+        if stripped:
+            return (cleaned, True)
+        return strip_bilingual_goodbye(text, trigger_source=trigger_source)
     return (text.strip(), False)
 
 

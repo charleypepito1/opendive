@@ -18,11 +18,17 @@ from typing import Literal
 import httpx
 
 ALLOWED_LICENSES: frozenset[str] = frozenset({"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"})
+BLOCKED_MODEL_FAMILIES: tuple[str, ...] = ("parakeet-tdt", "parakeet", "kyutai", "funasr")
 PROFILES: tuple[str, ...] = ("free_hybrid", "paid_hybrid", "local_8gb", "local_16gb")
 LOCAL_ROUTER_PROFILES: frozenset[str] = frozenset({"local_8gb", "local_16gb"})
 MOONSHINE_VARIANTS: tuple[str, ...] = ("small", "tiny")
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_DISALLOWED_SPDX_RE = re.compile(r"\b(cc-by-4\.0|cc-by-nc(?:-\d(?:\.\d)?)?|agpl|lgpl|gpl(?:v?\d(?:\.\d)?)?|cpml)\b", re.IGNORECASE)
+_NON_EN_MOONSHINE_RE = re.compile(
+    r"(?:moonshine[^/\s]*|streaming)-(?!en\b)(?:fr|es|de|ar|zh|ja|ko|vi|uk|hi|ru|pt|it)(?:-[a-z]{2})?\b|moonshine.*(?:french|non[-_]?en)",
+    re.IGNORECASE,
+)
 _CHUNK_BYTES = 1024 * 1024  # 1 MiB streaming chunks
 _CONTRACT_BY_FILENAME: dict[str, str] = {
     "yamnet_wave15600.onnx": "yamnet_wave15600",
@@ -35,8 +41,8 @@ class ModelDownloadError(RuntimeError):
     """Base error for model catalog, integrity, and ONNX contract checks."""
 
 
-class CatalogError(ModelDownloadError):
-    """Raised when the model catalog violates license or hygiene invariants."""
+class CatalogError(ModelDownloadError, ValueError):
+    """Raised when the model catalog violates license, family, checksum, or hygiene invariants."""
 
 
 class IntegrityError(ModelDownloadError):
@@ -82,21 +88,11 @@ OnnxInspector = Callable[[Path], OnnxModelSpec]
 ProgressCallback = Callable[[ModelArtifact, int, int, str], None]
 
 
-def _moonshine_group(
-    group: str, variant_slug: str, files: Sequence[tuple[str, int, str]]
-) -> tuple[ModelArtifact, ...]:
+def _moonshine_group(group: str, variant_slug: str, files: Sequence[tuple[str, int, str]]) -> tuple[ModelArtifact, ...]:
     base = f"https://download.moonshine.ai/model/{variant_slug}/quantized_26_11_02"
     return tuple(
-        ModelArtifact(
-            id=f"{group}_{name.replace('.', '_')}",
-            group=group,
-            url=f"{base}/{name}",
-            relpath=f"moonshine/{variant_slug}/{name}",
-            size_bytes=size,
-            sha256=sha,
-            license="MIT",
-        )
-        for name, size, sha in files
+        ModelArtifact(f"{group}_{n.replace('.', '_')}", group, f"{base}/{n}", f"moonshine/{variant_slug}/{n}", s, h, "MIT")
+        for n, s, h in files
     )
 
 
@@ -116,7 +112,6 @@ _MOONSHINE_SMALL_FILES: tuple[tuple[str, int, str], ...] = (
     ("streaming_config.json", 512, "26f02b6afb22d60871a5efd85c3d38e569cc0ddb6c5eb6e93d3260152ae8a47a"),
     ("tokenizer.bin", 249_974, "6884b35fd6377d4c4d32336a0bc152f36b64d1e45b6503683cdc238250a8472d"),
 )
-
 _MOONSHINE_TINY_FILES: tuple[tuple[str, int, str], ...] = (
     ("adapter.ort", 1_319_616, "c5f9f7cc98c27a965d8e200816f7e5c07b892712bb30cf07444bbde4ffd38199"),
     ("cross_kv.ort", 1_287_504, "5f68900da4ea20f40fbe67bbec36399f0d47faedbd7198b29abd9dc5f472ef9f"),
@@ -146,17 +141,41 @@ def resolve_cache_dir(cache_dir: Path | None = None) -> Path:
     if cache_dir is not None:
         return cache_dir.expanduser()
     env_dir = os.environ.get("OPENDIVE_CACHE_DIR", "").strip()
-    if env_dir:
-        return Path(env_dir).expanduser() / "models"
-    return Path.home() / ".cache" / "opendive" / "models"
+    return (Path(env_dir).expanduser() / "models") if env_dir else (Path.home() / ".cache" / "opendive" / "models")
 
 
 def _is_moonshine_entry(entry: ModelArtifact) -> bool:
     return entry.group.startswith("moonshine") or "moonshine" in Path(entry.relpath).parts
 
 
+def validate_model_license_and_checksum(
+    model_id: str, spdx_license: str, sha256_expected: str | None = None, *, relpath: str = "", url: str = ""
+) -> None:
+    """Runtime SPDX allowlist, blocked-family, and SHA-256 gate invoked before download/registration."""
+    ident = f"{model_id} {relpath} {url}".lower()
+    for family in BLOCKED_MODEL_FAMILIES:
+        if family in ident:
+            raise ValueError(f"Model '{model_id}' belongs to blocked weight family '{family}' (disallowed license policy)")
+    if "moonshine" in ident and _NON_EN_MOONSHINE_RE.search(ident):
+        raise ValueError(f"Model '{model_id}' is a blocked non-EN Moonshine weight (only MIT English .ort allowed)")
+    spdx = (spdx_license or "").strip()
+    if _DISALLOWED_SPDX_RE.search(spdx) or spdx not in ALLOWED_LICENSES:
+        raise ValueError(f"Artifact '{model_id}' has disallowed license '{spdx_license}' (allowed SPDX: {sorted(ALLOWED_LICENSES)})")
+    if sha256_expected is not None and not _SHA256_RE.match(sha256_expected.strip().lower()):
+        raise ValueError(f"Artifact '{model_id}' has invalid sha256: {sha256_expected!r}")
+
+
+def register_model_artifact(artifact: ModelArtifact, registry: list[ModelArtifact] | None = None) -> ModelArtifact:
+    """Validate and optionally append a ``ModelArtifact`` to a runtime registry."""
+    validate_model_license_and_checksum(artifact.id, artifact.license, artifact.sha256, relpath=artifact.relpath, url=artifact.url)
+    validate_catalog((artifact,))
+    if registry is not None:
+        registry.append(artifact)
+    return artifact
+
+
 def validate_catalog(catalog: Sequence[ModelArtifact] = MODEL_CATALOG) -> None:
-    """Enforce license hygiene, unique IDs/paths, valid hashes, and Moonshine .ort-only rule."""
+    """Enforce SPDX license hygiene, blocked families, unique IDs/paths, valid hashes, and Moonshine .ort-only rule."""
     seen_ids: set[str] = set()
     seen_paths: set[str] = set()
     for entry in catalog:
@@ -166,15 +185,13 @@ def validate_catalog(catalog: Sequence[ModelArtifact] = MODEL_CATALOG) -> None:
         if entry.relpath in seen_paths:
             raise CatalogError(f"Duplicate artifact relpath: {entry.relpath}")
         seen_paths.add(entry.relpath)
-        if entry.license not in ALLOWED_LICENSES:
-            raise CatalogError(f"Artifact '{entry.id}' has disallowed license '{entry.license}'")
+        try:
+            validate_model_license_and_checksum(entry.id, entry.license, entry.sha256, relpath=entry.relpath, url=entry.url)
+        except ValueError as exc:
+            raise CatalogError(str(exc)) from exc
         if entry.size_bytes <= 0:
             raise CatalogError(f"Artifact '{entry.id}' has non-positive size: {entry.size_bytes}")
-        if not _SHA256_RE.match(entry.sha256):
-            raise CatalogError(f"Artifact '{entry.id}' has invalid sha256: {entry.sha256!r}")
-        if _is_moonshine_entry(entry) and (
-            entry.relpath.lower().endswith(".onnx") or entry.url.lower().endswith(".onnx")
-        ):
+        if _is_moonshine_entry(entry) and (entry.relpath.lower().endswith(".onnx") or entry.url.lower().endswith(".onnx")):
             raise CatalogError(f"Moonshine artifact '{entry.id}' must use .ort, never .onnx: {entry.relpath}")
 
 
@@ -185,14 +202,11 @@ def ensure_no_moonshine_onnx(cache_dir: Path) -> None:
         return
     stray = sorted(p for p in moonshine_root.rglob("*.onnx") if p.is_file())
     if stray:
-        rels = ", ".join(str(p.relative_to(cache_dir)) for p in stray)
-        raise ContractError(f"Forbidden .onnx files found under moonshine cache: {rels}")
+        raise ContractError(f"Forbidden .onnx files found under moonshine cache: {', '.join(str(p.relative_to(cache_dir)) for p in stray)}")
 
 
 def select_artifacts(
-    profile: str = "free_hybrid",
-    moonshine: str = "small",
-    catalog: Sequence[ModelArtifact] = MODEL_CATALOG,
+    profile: str = "free_hybrid", moonshine: str = "small", catalog: Sequence[ModelArtifact] = MODEL_CATALOG
 ) -> tuple[ModelArtifact, ...]:
     """Select pinned artifacts for the requested profile and Moonshine variant."""
     if profile not in PROFILES:
@@ -207,8 +221,7 @@ def select_artifacts(
 
 def sha256_file(path: Path) -> tuple[int, str]:
     """Return (byte_size, lowercase_hex_sha256) by streaming in 1 MiB chunks."""
-    digest = hashlib.sha256()
-    total = 0
+    digest, total = hashlib.sha256(), 0
     with path.open("rb") as fh:
         while chunk := fh.read(_CHUNK_BYTES):
             total += len(chunk)
@@ -220,9 +233,7 @@ def _inspect_onnx_with_ort(path: Path) -> OnnxModelSpec:
     """Lazily load onnxruntime with single-thread arena-off options to inspect I/O specs."""
     ort = importlib.import_module("onnxruntime")
     opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 1
-    opts.inter_op_num_threads = 1
-    opts.enable_cpu_mem_arena = False
+    opts.intra_op_num_threads, opts.inter_op_num_threads, opts.enable_cpu_mem_arena = 1, 1, False
     session = ort.InferenceSession(str(path), sess_options=opts, providers=["CPUExecutionProvider"])
     return OnnxModelSpec(
         inputs=tuple(OnnxTensorSpec(i.name, tuple(i.shape)) for i in session.get_inputs()),
@@ -230,19 +241,13 @@ def _inspect_onnx_with_ort(path: Path) -> OnnxModelSpec:
     )
 
 
-def verify_onnx_contract(
-    artifact: ModelArtifact, path: Path, inspector: OnnxInspector | None = None
-) -> None:
+def verify_onnx_contract(artifact: ModelArtifact, path: Path, inspector: OnnxInspector | None = None) -> None:
     """Verify pinned ONNX I/O tensor signatures for YAMNet, Smart Turn v3.2, and Kokoro."""
-    if _is_moonshine_entry(artifact) and (
-        path.suffix.lower() == ".onnx" or artifact.relpath.lower().endswith(".onnx")
-    ):
+    if _is_moonshine_entry(artifact) and (path.suffix.lower() == ".onnx" or artifact.relpath.lower().endswith(".onnx")):
         raise ContractError(f"Moonshine models must never be .onnx: {artifact.relpath}")
-
     key = artifact.onnx_contract or _CONTRACT_BY_FILENAME.get(Path(artifact.relpath).name)
     if key is None:
         return
-
     spec = (inspector or _inspect_onnx_with_ort)(path)
     if key == "yamnet_wave15600":
         shape = list(spec.inputs[0].shape) if spec.inputs else []
@@ -286,6 +291,7 @@ def download_artifact(
     on_progress: ProgressCallback | None = None,
 ) -> DownloadResult:
     """Atomically download and verify a single artifact, skipping if already valid on disk."""
+    validate_model_license_and_checksum(artifact.id, artifact.license, artifact.sha256, relpath=artifact.relpath, url=artifact.url)
     validate_catalog((artifact,))
     target = cache_dir / artifact.relpath
 
@@ -297,7 +303,6 @@ def download_artifact(
             if on_progress is not None:
                 on_progress(artifact, artifact.size_bytes, artifact.size_bytes, "cached")
             return DownloadResult(artifact=artifact, path=target, status="cached")
-
     if dry_run:
         return DownloadResult(artifact=artifact, path=target, status="dry_run")
 
@@ -306,12 +311,9 @@ def download_artifact(
     active_client = client or httpx.Client(timeout=httpx.Timeout(30.0, read=120.0))
     tmp_path: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb", dir=target.parent, prefix=f".{target.name}.", suffix=".part", delete=False
-        ) as tmp_file:
+        with tempfile.NamedTemporaryFile(mode="wb", dir=target.parent, prefix=f".{target.name}.", suffix=".part", delete=False) as tmp_file:
             tmp_path = Path(tmp_file.name)
-            digest = hashlib.sha256()
-            total_bytes = 0
+            digest, total_bytes = hashlib.sha256(), 0
             if on_progress is not None:
                 on_progress(artifact, 0, artifact.size_bytes, "downloading")
             with active_client.stream("GET", artifact.url, follow_redirects=True) as resp:
@@ -348,11 +350,7 @@ def download_artifact(
 
 
 def verify_cache(
-    artifacts: Sequence[ModelArtifact],
-    cache_dir: Path,
-    *,
-    verify_onnx: bool = False,
-    inspector: OnnxInspector | None = None,
+    artifacts: Sequence[ModelArtifact], cache_dir: Path, *, verify_onnx: bool = False, inspector: OnnxInspector | None = None
 ) -> list[str]:
     """Verify all selected artifacts in cache_dir, returning a list of error messages."""
     errors: list[str] = []
@@ -360,7 +358,6 @@ def verify_cache(
         ensure_no_moonshine_onnx(cache_dir)
     except ContractError as exc:
         errors.append(str(exc))
-
     for artifact in artifacts:
         path = cache_dir / artifact.relpath
         try:
@@ -392,10 +389,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(
-    argv: Sequence[str] | None = None,
-    *,
-    client: httpx.Client | None = None,
-    inspector: OnnxInspector | None = None,
+    argv: Sequence[str] | None = None, *, client: httpx.Client | None = None, inspector: OnnxInspector | None = None
 ) -> int:
     """CLI entrypoint for listing, verifying, and downloading OpenDive models."""
     validate_catalog(MODEL_CATALOG)
@@ -405,10 +399,7 @@ def main(
     total_bytes = sum(a.size_bytes for a in artifacts)
 
     if args.list:
-        print(
-            f"OpenDive model catalog (profile={args.profile}, moonshine={args.moonshine}, "
-            f"count={len(artifacts)}, total={format_size(total_bytes)}, cache={cache_dir})"
-        )
+        print(f"OpenDive model catalog (profile={args.profile}, moonshine={args.moonshine}, count={len(artifacts)}, total={format_size(total_bytes)}, cache={cache_dir})")
         for a in artifacts:
             print(f"  {a.id:36s} {a.license:12s} {format_size(a.size_bytes):>10s}  {a.relpath}")
         return 0
@@ -428,15 +419,10 @@ def main(
     active_client = client or httpx.Client(timeout=httpx.Timeout(30.0, read=120.0))
     try:
         for artifact in artifacts:
-            result = download_artifact(
-                artifact,
-                cache_dir,
-                client=active_client,
-                verify_onnx=has_ort and not args.dry_run,
-                inspector=inspector,
-                dry_run=args.dry_run,
+            res = download_artifact(
+                artifact, cache_dir, client=active_client, verify_onnx=has_ort and not args.dry_run, inspector=inspector, dry_run=args.dry_run
             )
-            print(f"{result.status.upper():10s} {artifact.relpath} ({format_size(artifact.size_bytes)})")
+            print(f"{res.status.upper():10s} {artifact.relpath} ({format_size(artifact.size_bytes)})")
     finally:
         if owns_client:
             active_client.close()

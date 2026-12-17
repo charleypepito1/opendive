@@ -91,6 +91,8 @@ def run_headless_loop(
     agent_loop = LiveAgentLoop(config=config, adapter=resolved_adapter, telemetry=lat_logger)
     daemon_ref: list[HeadlessDaemon] = []
 
+    audio_runner_ref: list[AudioPipelineRunner | None] = [None]
+
     def _on_guard_abort(reason: str) -> None:
         if not daemon_ref:
             return
@@ -99,6 +101,8 @@ def run_headless_loop(
             d.handle_mouse_takeover("mouse_override")
         else:
             d.on_abort(reason)
+            if audio_runner_ref[0] is not None:
+                audio_runner_ref[0].close_mic_if_trigger_only(reason)
 
     override_guard = PhysicalOverrideGuard(
         on_abort=_on_guard_abort,
@@ -125,13 +129,10 @@ def run_headless_loop(
         live_guard.start(require_attached=(daemon.execution_mode == ExecutionMode.DRIVE))
 
     if not no_audio and commands is None:
-        stream = DuplexAudioStream(config.audio)
         audio_runner = AudioPipelineRunner(
-            daemon,
-            stream=stream,
-            clap_detector=clap_detector,
-            speech_branch=speech_branch,
+            daemon, stream=DuplexAudioStream(config.audio), clap_detector=clap_detector, speech_branch=speech_branch
         )
+        audio_runner_ref[0] = audio_runner
 
     shutdown = stop_event or threading.Event()
     previous_handlers: dict[int, Any] = {}
@@ -148,10 +149,14 @@ def run_headless_loop(
             try:
                 audio_runner.start()
                 sel = audio_runner.stream.selected_devices if audio_runner.stream else None
-                log_diag(f"audio_started: devices={sel} stt={type(getattr(audio_runner.speech_branch, 'transcriber', None)).__name__}")
+                log_diag(
+                    f"audio_started: mode={audio_runner.mic_privacy_mode} mic_open={audio_runner.mic_hardware_open} "
+                    f"devices={sel} stt={type(getattr(audio_runner.speech_branch, 'transcriber', None)).__name__}"
+                )
             except Exception as exc:
                 log_diag(f"audio_start_failed: {exc!r}")
                 audio_runner = None
+                audio_runner_ref[0] = None
                 print(f"[opendive] Mic failed to open ({exc}); run `opendive doctor`", file=sys.stderr)
         if commands is not None:
             for cmd in commands:
@@ -241,6 +246,8 @@ async def run_ws_server_loop(
     )
     daemon_ref: list[HeadlessDaemon] = []
 
+    audio_runner_ref: list[AudioPipelineRunner | None] = [None]
+
     def _on_guard_abort(reason: str) -> None:
         if not daemon_ref:
             return
@@ -249,6 +256,8 @@ async def run_ws_server_loop(
             d.handle_mouse_takeover("mouse_override")
         else:
             d.on_abort(reason)
+            if audio_runner_ref[0] is not None:
+                audio_runner_ref[0].close_mic_if_trigger_only(reason)
 
     override_guard = PhysicalOverrideGuard(
         on_abort=_on_guard_abort,
@@ -273,37 +282,29 @@ async def run_ws_server_loop(
     daemon.refresh_keyterms()
     live_guard.start(require_attached=False)
 
-    audio_runner_ref: list[AudioPipelineRunner | None] = [None]
-
     async def _on_client_event(event: ClientEvent) -> None:
         log_diag(f"event_in: {event.type} {event.model_dump()}")
         if isinstance(event, TypedCommandEvent):
-            if audio_runner_ref[0] is not None and audio_runner_ref[0].speech_branch is not None:
-                audio_runner_ref[0].speech_branch.reset()
+            if audio_runner_ref[0] is not None:
+                if audio_runner_ref[0].speech_branch is not None:
+                    audio_runner_ref[0].speech_branch.reset()
+                audio_runner_ref[0].close_mic_if_trigger_only("typed_command")
             src = TriggerSource.TYPED if event.source == "hud_pill" else TriggerSource.CLI
             daemon.capture_trigger_context(src)
             try:
                 await asyncio.to_thread(daemon.on_utterance, event.text, src)
             except Exception as exc:
                 _on_daemon_event(daemon.fsm.abort("command_error"))
-                _on_daemon_event(
-                    ActionResultEvent(
-                        action_id="err-typed",
-                        status="error",
-                        message=f"Command error: {exc}",
-                        tier=ExecutionTier.TIER1,
-                        latency_ms=0.0,
-                    )
-                )
+                _on_daemon_event(ActionResultEvent(action_id="err-typed", status="error", message=f"Command error: {exc}", tier=ExecutionTier.TIER1, latency_ms=0.0))
         elif isinstance(event, ConfirmDecisionEvent):
-            await asyncio.to_thread(
-                daemon.confirm_red, event.action_id, approved=(event.decision == "approve")
-            )
+            await asyncio.to_thread(daemon.confirm_red, event.action_id, approved=(event.decision == "approve"))
         elif isinstance(event, AbortRequestEvent):
             if event.reason == "mouse_override" and daemon.fsm.state in {DaemonState.EXECUTING, DaemonState.AWAITING_CONFIRM}:
                 daemon.handle_mouse_takeover("mouse_override")
             else:
                 daemon.on_abort(event.reason)
+                if audio_runner_ref[0] is not None:
+                    audio_runner_ref[0].close_mic_if_trigger_only(event.reason)
         elif isinstance(event, ResumeHoldEvent):
             await asyncio.to_thread(daemon.resume_from_hold, event.task_id, event.epoch, event.action)
         elif isinstance(event, RevisePlanEvent):
@@ -380,29 +381,27 @@ async def run_ws_server_loop(
             try:
                 audio_runner.start()
                 sel = audio_runner.stream.selected_devices if audio_runner.stream else None
-                log_diag(f"audio_started: devices={sel} stt={type(getattr(audio_runner.speech_branch, 'transcriber', None)).__name__}")
+                log_diag(
+                    f"audio_started: mode={audio_runner.mic_privacy_mode} mic_open={audio_runner.mic_hardware_open} "
+                    f"devices={sel} stt={type(getattr(audio_runner.speech_branch, 'transcriber', None)).__name__}"
+                )
             except Exception as exc:
                 log_diag(f"audio_start_failed: {exc!r}")
                 audio_runner = None
                 audio_runner_ref[0] = None
                 _on_daemon_event(
                     ActionResultEvent(
-                        action_id="startup-audio-err",
-                        status="rejected",
+                        action_id="startup-audio-err", status="rejected",
                         message=f"Mic failed to open ({exc}) — typing still works; run `opendive doctor`",
-                        tier=ExecutionTier.TIER1,
-                        latency_ms=0.0,
+                        tier=ExecutionTier.TIER1, latency_ms=0.0,
                     )
                 )
         _on_daemon_event(
             ModeChangedEvent(
-                mode=daemon.execution_mode,
-                scoped_app=daemon.config.safety.scoped_app,
-                allow_drive_mode=daemon.config.safety.allow_drive_mode,
-                reason="startup",
+                mode=daemon.execution_mode, scoped_app=daemon.config.safety.scoped_app,
+                allow_drive_mode=daemon.config.safety.allow_drive_mode, reason="startup",
             )
         )
-        warm_task: asyncio.Task[bool] | None = None
         if not dry_run:
             # Pre-warm persistent codex app-server in background so first visual turn is snappy.
             warm_task = loop.create_task(agent_loop.warm_start_vision())
@@ -410,11 +409,9 @@ async def run_ws_server_loop(
         if not readiness.ready and not dry_run:
             _on_daemon_event(
                 ActionResultEvent(
-                    action_id="startup-readiness",
-                    status="rejected",
+                    action_id="startup-readiness", status="rejected",
                     message=f"{readiness.title} — {readiness.action_hint}".strip(" —"),
-                    tier=ExecutionTier.TIER1,
-                    latency_ms=0.0,
+                    tier=ExecutionTier.TIER1, latency_ms=0.0,
                 )
             )
         await shutdown_evt.wait()

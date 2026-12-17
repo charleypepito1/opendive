@@ -10,11 +10,14 @@
 //!   Windows/Linux by default via `[overlay].global_hotkey`; `Cmd+D`/`Ctrl+D` stays
 //!   scoped strictly to `hud-pill` frontend focus and is NEVER registered globally).
 
+pub mod capture_win;
+pub mod native_rpc_win;
 pub mod panel_macos;
 pub mod panel_win;
 pub mod setup;
 pub mod sidecar;
 pub mod tray;
+pub mod uia_win;
 
 use std::env;
 use std::fs;
@@ -29,6 +32,7 @@ use tauri::{
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
+use crate::native_rpc_win::NativeRpcState;
 use crate::panel_macos::{
     configure_overlay_panels, show_hud_panel, HUD_PILL_LABEL, OVERLAY_CANVAS_LABEL,
 };
@@ -57,6 +61,7 @@ const HUD_PILL_TOP_MARGIN: f64 = 0.0;
 pub mod commands {
     use tauri::{AppHandle, Emitter, Manager, State};
 
+    use crate::native_rpc_win::{NativeRpcHandshake, NativeRpcState};
     use crate::panel_macos::{
         hide_hud_panel, set_hud_panel_focus, show_hud_panel, HUD_PILL_LABEL, OVERLAY_CANVAS_LABEL,
     };
@@ -66,38 +71,39 @@ pub mod commands {
     };
     use crate::sidecar::{SidecarState, WsHandshake};
 
-    /// Return the authenticated loopback WebSocket handshake (`ws_url`, `host`,
-    /// `port`, `token`, `protocol_version`) emitted by the Python daemon sidecar.
     #[tauri::command]
     pub fn get_ws_handshake(state: State<'_, SidecarState>) -> Result<WsHandshake, String> {
         state.handshake()
     }
 
-    /// Show the interactive floating `hud-pill` without stealing host app activation.
+    /// Return the authenticated loopback HTTP RPC handshake for native Windows capture & UIA.
+    #[tauri::command]
+    pub fn get_native_rpc_handshake(
+        state: State<'_, NativeRpcState>,
+    ) -> Result<NativeRpcHandshake, String> {
+        state.handshake()
+    }
+
     #[tauri::command]
     pub fn show_hud_pill(app: AppHandle) -> Result<(), String> {
         show_hud_panel(&app, false)
     }
 
-    /// Hide `hud-pill` from screen.
     #[tauri::command]
     pub fn hide_hud_pill(app: AppHandle) -> Result<(), String> {
         hide_hud_panel(&app)
     }
 
-    /// Toggle key focus on `hud-pill` (used when entering/exiting inline typing mode).
     #[tauri::command]
     pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> {
         set_hud_panel_focus(&app, focused)
     }
 
-    /// Dynamically resize and top-center `hud-pill` so it only covers the visible bar or sheet.
     #[tauri::command]
     pub fn resize_hud_pill(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
         crate::position_hud_pill(&app, width, height)
     }
 
-    /// Scan host hardware, microphones, model cache, and optional tools for the Setup UI.
     #[tauri::command]
     pub async fn scan_pc_setup(cache_dir: Option<String>) -> Result<serde_json::Value, String> {
         tauri::async_runtime::spawn_blocking(move || run_pc_scan(cache_dir))
@@ -105,7 +111,6 @@ pub mod commands {
             .map_err(|err| format!("pc scan task failed: {}", err))?
     }
 
-    /// Record a 3-second mic test clip and play it back so the user can verify their microphone.
     #[tauri::command]
     pub async fn test_microphone(input_device: Option<String>) -> Result<serde_json::Value, String> {
         tauri::async_runtime::spawn_blocking(move || run_mic_test(input_device))
@@ -113,16 +118,11 @@ pub mod commands {
             .map_err(|err| format!("mic test task failed: {}", err))?
     }
 
-    /// Start streaming model downloads and config generation from the Setup UI.
     #[tauri::command]
-    pub fn start_setup_install(
-        app: AppHandle,
-        request: SetupInstallRequest,
-    ) -> Result<(), String> {
+    pub fn start_setup_install(app: AppHandle, request: SetupInstallRequest) -> Result<(), String> {
         spawn_setup_install(app, request)
     }
 
-    /// Open (or focus) the Setup & Model Installer window.
     #[tauri::command]
     pub fn open_setup_wizard(app: AppHandle) -> Result<(), String> {
         open_setup_window(&app)
@@ -197,30 +197,19 @@ fn configure_window_geometry(app: &AppHandle) -> Result<(), String> {
 
 fn default_global_shortcut() -> Shortcut {
     #[cfg(target_os = "macos")]
-    {
-        Shortcut::new(Some(Modifiers::ALT), Code::Space)
-    }
+    { Shortcut::new(Some(Modifiers::ALT), Code::Space) }
     #[cfg(not(target_os = "macos"))]
-    {
-        Shortcut::new(Some(Modifiers::CONTROL), Code::Space)
-    }
+    { Shortcut::new(Some(Modifiers::CONTROL), Code::Space) }
 }
 
 fn resolve_config_toml_path() -> Option<PathBuf> {
     if let Ok(explicit) = env::var("OPENDIVE_CONFIG") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
-        }
+        if !explicit.trim().is_empty() { return Some(PathBuf::from(explicit.trim())); }
     }
     if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
-        let trimmed = xdg.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed).join("opendive").join("config.toml"));
-        }
+        if !xdg.trim().is_empty() { return Some(PathBuf::from(xdg.trim()).join("opendive").join("config.toml")); }
     }
-    env::var_os("HOME")
-        .or_else(|| env::var_os("USERPROFILE"))
+    env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))
         .map(|home| PathBuf::from(home).join(".config").join("opendive").join("config.toml"))
 }
 
@@ -228,33 +217,20 @@ pub fn extract_overlay_global_hotkey(toml_text: &str) -> Option<String> {
     let mut in_overlay = false;
     for raw_line in toml_text.lines() {
         let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
+        if line.is_empty() || line.starts_with('#') { continue; }
         if line.starts_with('[') {
-            if let Some(end) = line.find(']') {
-                in_overlay = line[1..end].trim() == "overlay";
-            }
+            if let Some(end) = line.find(']') { in_overlay = line[1..end].trim() == "overlay"; }
             continue;
         }
-        if !in_overlay {
-            continue;
-        }
-        let Some((key, raw_val)) = line.split_once('=') else {
-            continue;
-        };
-        if key.trim() != "global_hotkey" {
-            continue;
-        }
+        if !in_overlay { continue; }
+        let Some((key, raw_val)) = line.split_once('=') else { continue; };
+        if key.trim() != "global_hotkey" { continue; }
         let val = raw_val.trim();
         let quote = val.chars().next()?;
         if quote == '"' || quote == '\'' {
             let rest = &val[1..];
-            let end = rest.find(quote)?;
-            let parsed = rest[..end].trim();
-            if !parsed.is_empty() {
-                return Some(parsed.to_string());
-            }
+            let parsed = rest[..rest.find(quote)?].trim();
+            if !parsed.is_empty() { return Some(parsed.to_string()); }
         }
     }
     None
@@ -392,11 +368,9 @@ pub fn run() {
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut builder = tauri::Builder::default()
         .manage(SidecarState::default())
+        .manage(NativeRpcState::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_autostart::init(
-            MacosLauncher::LaunchAgent,
-            Some(vec![]),
-        ));
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![])));
 
     #[cfg(target_os = "macos")]
     {
@@ -406,6 +380,7 @@ pub fn run() {
     let app = builder
         .invoke_handler(tauri::generate_handler![
             commands::get_ws_handshake,
+            commands::get_native_rpc_handshake,
             commands::show_hud_pill,
             commands::hide_hud_pill,
             commands::set_hud_focus,
@@ -419,6 +394,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle();
             init_daemon_sidecar(handle);
+            native_rpc_win::init_native_rpc_server(handle);
             configure_window_geometry(handle).map_err(std::io::Error::other)?;
             configure_overlay_panels(handle).map_err(std::io::Error::other)?;
             tray::setup_tray(handle)?;
@@ -441,6 +417,9 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            if let Some(rpc) = app_handle.try_state::<NativeRpcState>() {
+                rpc.shutdown();
+            }
             if let Some(sidecar) = app_handle.try_state::<SidecarState>() {
                 sidecar.shutdown();
             }

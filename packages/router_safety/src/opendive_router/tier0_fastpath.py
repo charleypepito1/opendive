@@ -17,6 +17,10 @@ from opendive_protocol.actions import (
     PlannedStep,
 )
 from opendive_protocol.events import ExecutionTier, RiskTier, TriggerSource
+from opendive_router.tier0_bilingual import (
+    extract_bilingual_launch_target,
+    match_bilingual_tier0,
+)
 
 
 class AppEntryLike(Protocol):
@@ -134,9 +138,9 @@ def should_escalate(utterance: str) -> bool:
 
 
 def looks_like_app_launch(utterance: str) -> bool:
-    """Return True if the utterance matches the ``open|launch|switch to|focus`` form."""
+    """Return True if the utterance matches EN or FR app-launch forms."""
     cleaned = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).strip()
-    return APP_LAUNCH_RE.match(cleaned) is not None
+    return APP_LAUNCH_RE.match(cleaned) is not None or extract_bilingual_launch_target(utterance) is not None
 
 
 def _single_step_plan(
@@ -334,13 +338,15 @@ def find_fuzzy_launch_ties(
     tie_margin: float = FUZZY_TIE_MARGIN,
 ) -> list[tuple[str, float]]:
     """Return ``[(target_name, score), ...]`` when fuzzy app launch is ambiguously tied."""
-    if should_escalate(utterance):
-        return []
     cmd = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).strip().lower()
     m = APP_LAUNCH_RE.match(cmd)
-    if m is None:
-        return []
-    verb, target_norm = m.group(1).lower(), m.group(2).strip().lower()
+    if m is not None and not should_escalate(utterance):
+        verb, target_norm = m.group(1).lower(), m.group(2).strip().lower()
+    else:
+        bilingual = extract_bilingual_launch_target(utterance, trigger_source=trigger_source)
+        if bilingual is None:
+            return []
+        verb, target_norm = bilingual
     if len(target_norm) < MIN_FUZZY_TARGET_LEN:
         return []
     lm = _launch_macros(macros)
@@ -397,7 +403,9 @@ def match_tier0(
             params={"text": text}, trigger_source=trigger_source,
         )
     if should_escalate(utterance):
-        return None
+        return match_bilingual_tier0(
+            utterance, macros=macros, apps=apps, trigger_source=trigger_source, min_score=min_score
+        )
     cmd = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).strip().lower()
     if not cmd:
         return None
@@ -429,4 +437,6 @@ def match_tier0(
                 utterance=utterance, verb=verb, target_norm=target_norm,
                 macros=macros, apps=apps, trigger_source=trigger_source, min_score=min_score,
             )
-    return None
+    return match_bilingual_tier0(
+        utterance, macros=macros, apps=apps, trigger_source=trigger_source, min_score=min_score
+    )
