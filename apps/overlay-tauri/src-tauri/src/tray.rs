@@ -16,6 +16,7 @@ const MENU_SHOW_HUD: &str = "show-hud";
 const MENU_HIDE_HUD: &str = "hide-hud";
 const MENU_ABORT_TASK: &str = "abort-task";
 const MENU_OPEN_SETUP: &str = "open-setup";
+const MENU_GRANT_PERMS: &str = "grant-macos-perms";
 const MENU_TOGGLE_AUTOSTART: &str = "toggle-autostart";
 const MENU_QUIT: &str = "quit";
 
@@ -38,6 +39,13 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let perms_item = MenuItem::with_id(
+        app,
+        MENU_GRANT_PERMS,
+        "Grant macOS Permissions…",
+        true,
+        None::<&str>,
+    )?;
     let autostart_item = MenuItem::with_id(
         app,
         MENU_TOGGLE_AUTOSTART,
@@ -55,6 +63,7 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             &hide_item,
             &abort_item,
             &setup_item,
+            &perms_item,
             &autostart_item,
             &separator,
             &quit_item,
@@ -101,6 +110,9 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
         }
         MENU_OPEN_SETUP => {
             let _ = crate::setup::open_setup_window(app);
+        }
+        MENU_GRANT_PERMS => {
+            crate::panel_macos::request_macos_permissions(true);
         }
         MENU_TOGGLE_AUTOSTART => {
             let autostart = app.autolaunch();

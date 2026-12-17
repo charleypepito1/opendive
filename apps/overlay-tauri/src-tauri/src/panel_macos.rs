@@ -283,6 +283,78 @@ pub fn set_hud_panel_focus<R: Runtime>(app: &AppHandle<R>, focused: bool) -> Res
     }
 }
 
+/// Prompt macOS to register OpenDive in Accessibility, Screen Recording, and Input Monitoring.
+pub fn request_macos_permissions(open_settings: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::c_void;
+        use std::ptr;
+
+        #[link(name = "ApplicationServices", kind = "framework")]
+        extern "C" {
+            static kAXTrustedCheckOptionPrompt: *const c_void;
+            fn AXIsProcessTrusted() -> bool;
+            fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
+        }
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGPreflightScreenCaptureAccess() -> bool;
+            fn CGRequestScreenCaptureAccess() -> bool;
+            fn CGPreflightListenEventAccess() -> bool;
+            fn CGRequestListenEventAccess() -> bool;
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            static kCFBooleanTrue: *const c_void;
+            static kCFTypeDictionaryKeyCallBacks: c_void;
+            static kCFTypeDictionaryValueCallBacks: c_void;
+            fn CFDictionaryCreate(
+                allocator: *const c_void,
+                keys: *const *const c_void,
+                values: *const *const c_void,
+                num_values: isize,
+                key_cb: *const c_void,
+                val_cb: *const c_void,
+            ) -> *const c_void;
+            fn CFRelease(cf: *const c_void);
+        }
+
+        unsafe {
+            if !AXIsProcessTrusted() {
+                let keys = [kAXTrustedCheckOptionPrompt];
+                let values = [kCFBooleanTrue];
+                let opts = CFDictionaryCreate(
+                    ptr::null(),
+                    keys.as_ptr(),
+                    values.as_ptr(),
+                    1,
+                    &kCFTypeDictionaryKeyCallBacks as *const c_void,
+                    &kCFTypeDictionaryValueCallBacks as *const c_void,
+                );
+                let _ = AXIsProcessTrustedWithOptions(opts);
+                if !opts.is_null() {
+                    CFRelease(opts);
+                }
+            }
+            if !CGPreflightScreenCaptureAccess() {
+                let _ = CGRequestScreenCaptureAccess();
+            }
+            if !CGPreflightListenEventAccess() {
+                let _ = CGRequestListenEventAccess();
+            }
+        }
+        if open_settings {
+            let _ = std::process::Command::new("open")
+                .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                .spawn();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = open_settings;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

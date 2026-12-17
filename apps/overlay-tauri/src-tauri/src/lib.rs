@@ -410,6 +410,7 @@ pub fn run() {
             configure_window_geometry(handle).map_err(std::io::Error::other)?;
             configure_overlay_panels(handle).map_err(std::io::Error::other)?;
             tray::setup_tray(handle)?;
+            crate::panel_macos::request_macos_permissions(false);
             if let Err(err) = register_global_hotkey(handle) {
                 eprintln!("[opendive-overlay] global shortcut warning: {}", err);
             }
