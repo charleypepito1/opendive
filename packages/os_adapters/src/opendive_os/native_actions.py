@@ -196,6 +196,26 @@ def last_remembered_window_title() -> str:
         return _LAST_NON_HUD_APP
 
 
+_MACOS_AX_MSG = (
+    "macOS Accessibility permission is off — enable OpenDive in "
+    "System Settings → Privacy & Security → Accessibility, then reopen OpenDive."
+)
+
+
+def _macos_ax_trusted() -> bool:
+    """Return True if macOS Accessibility is granted (allowing synthetic click/scroll/keys)."""
+    if sys.platform != "darwin":
+        return True
+    try:
+        app_svc = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        fn = app_svc.AXIsProcessTrusted
+        fn.argtypes = []
+        fn.restype = ctypes.c_bool
+        return bool(fn())
+    except Exception:
+        return True
+
+
 def _click_point_macos(
     ix: int,
     iy: int,
@@ -338,6 +358,8 @@ def click_point(x: float, y: float, *, button: str = "left", clicks: int = 1) ->
         except Exception as exc:
             return AdapterResult(ok=False, code="click_error", message=f"Click failed: {exc}")
     if sys.platform == "darwin":
+        if not _macos_ax_trusted():
+            return AdapterResult(ok=False, code="no_permission", message=_MACOS_AX_MSG)
         try:
             return _click_point_macos(ix, iy, btn=btn, count=count)
         except Exception as exc:
@@ -378,6 +400,8 @@ def press_hotkey(combo: str) -> AdapterResult:
         except Exception as exc:
             return AdapterResult(ok=False, code="hotkey_error", message=f"Hotkey failed: {exc}")
     if sys.platform == "darwin":
+        if not _macos_ax_trusted():
+            return AdapterResult(ok=False, code="no_permission", message=_MACOS_AX_MSG)
         try:
             return _press_hotkey_macos(combo)
         except Exception as exc:
@@ -395,6 +419,8 @@ def scroll_with_focus_restore(
     """Restore focus to the user's real app, optionally position cursor, and scroll."""
     restore_non_hud_focus()
     if sys.platform == "darwin":
+        if not _macos_ax_trusted():
+            return AdapterResult(ok=False, code="no_permission", message=_MACOS_AX_MSG)
         try:
             return _scroll_macos_tagged(direction, amount, x=x, y=y)
         except Exception as exc:

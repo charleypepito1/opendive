@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import importlib
 import io
 import json
+import os
+import subprocess
 import sys
+import tempfile
 import time
 from collections import deque
 from collections.abc import Callable
@@ -148,6 +153,48 @@ def _capture_via_pil_imagegrab(window_bounds: ScreenRect | None) -> Image.Image:
         raise ScreenCaptureError(f"PIL.ImageGrab screen capture failed: {exc}") from exc
 
 
+def _capture_via_macos_screencapture(window_bounds: ScreenRect | None) -> Image.Image | None:
+    """Native macOS fallback via Apple's /usr/sbin/screencapture with honest TCC preflight."""
+    try:
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGPreflightScreenCaptureAccess.restype = ctypes.c_bool
+        if not bool(cg.CGPreflightScreenCaptureAccess()):
+            with contextlib.suppress(Exception):
+                cg.CGRequestScreenCaptureAccess.restype = ctypes.c_bool
+                cg.CGRequestScreenCaptureAccess()
+            raise ScreenCaptureError(
+                "Screen Recording permission is off — enable OpenDive in "
+                "System Settings → Privacy & Security → Screen & System Audio Recording, then reopen OpenDive."
+            )
+    except ScreenCaptureError:
+        raise
+    except Exception:
+        pass
+    fd, tmp_path = tempfile.mkstemp(suffix=".jpg", prefix="od_cap_")
+    os.close(fd)
+    try:
+        os.chmod(tmp_path, 0o600)
+        res = subprocess.run(["/usr/sbin/screencapture", "-x", "-t", "jpg", tmp_path], capture_output=True, text=True, timeout=5)
+        if res.returncode != 0 or not os.path.isfile(tmp_path) or os.path.getsize(tmp_path) == 0:
+            raise ScreenCaptureError(
+                "Screen Recording permission is off — enable OpenDive in "
+                "System Settings → Privacy & Security → Screen & System Audio Recording, then reopen OpenDive."
+            )
+        with Image.open(tmp_path) as im:
+            img = im.convert("RGB")
+    finally:
+        if os.path.exists(tmp_path):
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+    if window_bounds is not None and window_bounds.width > 0 and window_bounds.height > 0:
+        s = max(1.0, float(window_bounds.display_scale))
+        x1, y1 = max(0, int(window_bounds.x * s)), max(0, int(window_bounds.y * s))
+        x2, y2 = min(img.width, int((window_bounds.x + window_bounds.width) * s)), min(img.height, int((window_bounds.y + window_bounds.height) * s))
+        if x2 > x1 and y2 > y1:
+            return img.crop((x1, y1, x2, y2))
+    return img
+
+
 def capture_active_window_ram(
     window_bounds: ScreenRect | None = None,
     *,
@@ -167,6 +214,12 @@ def capture_active_window_ram(
             image, backend = _coerce_pil_image(ocu_capture_fn(window_bounds)), "screencapturekit_ocu"
         elif (fg_img := _capture_via_fastgrab(fastgrab_fn, window_bounds)) is not None:
             image, backend = fg_img, "screencapturekit_fastgrab"
+        elif (
+            platform is None
+            and sys.platform == "darwin"
+            and (sc_img := _capture_via_macos_screencapture(window_bounds)) is not None
+        ):
+            image, backend = sc_img, "macos_screencapture"
         if image is None:
             raise ScreenCaptureError(
                 "ScreenCaptureKit capture unavailable on macOS: provide an ocu capture callback "

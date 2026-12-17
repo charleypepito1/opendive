@@ -27,9 +27,7 @@ function createHud(stage, client, timers = window) {
       <code id="step-count"></code>
       <button id="btn-abort">Stop <kbd>Esc×2</kbd></button>
     </div>
-    <div id="result" class="hud-strip" role="status" hidden>
-      <b id="result-message"></b><time id="result-meta"></time>
-    </div>
+    <div id="result" class="hud-strip" role="status" hidden><div id="result-heard" hidden></div><div class="result-top"><b id="result-message"></b><time id="result-meta"></time><button type="button" id="result-close" aria-label="Dismiss" hidden>×</button></div><div id="result-fix" hidden></div></div>
     <div id="context-strip" class="hud-strip" hidden><span id="context-text"></span></div>
     <form id="command-bar" class="hud-sheet" autocomplete="off" hidden>
       <div class="hud-row cmd-main">
@@ -86,7 +84,7 @@ function createHud(stage, client, timers = window) {
   const voice = $("voice-trace"), work = $("work-trace");
   const levels = new Float32Array(48), target = new Float32Array(48);
   let state, pending, step, resultTimer, countdownTimer, stepTimer, phaseLabel = "";
-  let command, answer, paused, feedback, finished, lastEsc, text, partial;
+  let command, answer, paused, feedback, feedbackError, finished, lastEsc, text, partial;
   let execMode = "background", scopedApp = null, allowDrive = false;
   let rt = { mic_privacy_mode: "mic_only_on_trigger", mic_hardware_open: false, live_mode_enabled: false, active_brain: "", browser_bridge_connected: false, global_hotkey: "" };
   const modeLabels = { dry_run: "DRY-RUN", background: "BG", drive: "DRIVE", guide: "GUIDE" };
@@ -202,8 +200,9 @@ function createHud(stage, client, timers = window) {
     transcript.textContent = (showStep && step.label) || text || (listening ? "Speak · say 'thank you' or release" : "");
     transcript.title = transcript.textContent;
     transcript.scrollLeft = partial && listening ? transcript.scrollWidth : 0;
-    const sheetHeight = hasSurface ? 360 : (hasPlan ? 350 : (hasHold ? 220 : 300));
-    syncWindowSize(Boolean(pending || answer || paused || hasHold || hasPlan || hasSurface), Boolean(active || command || feedback), Boolean((active && command) || command), sheetHeight);
+    const hasSheet = Boolean(pending || answer || paused || hasHold || hasPlan || hasSurface || (feedback && feedbackError));
+    const sheetHeight = hasSurface ? 360 : (hasPlan ? 350 : (hasHold ? 220 : (feedback && feedbackError ? 132 : 300)));
+    syncWindowSize(hasSheet, Boolean(active || command || feedback), Boolean((active && command) || command), sheetHeight);
   }
 
   function clearConfirm() { timers.clearTimeout(countdownTimer); pending = null; }
@@ -274,7 +273,7 @@ function createHud(stage, client, timers = window) {
   function reset() {
     clearConfirm(); planCtrl?.reset(); surfaceCtrl?.reset(); timers.clearTimeout(stepTimer); timers.clearTimeout(resultTimer);
     state = "IDLE"; step = null; phaseLabel = "";
-    command = answer = feedback = paused = partial = finished = false;
+    command = answer = feedback = feedbackError = paused = partial = finished = false;
     lastEsc = -Infinity; text = input.value = "";
     levels.fill(0); target.fill(0); render();
   }
@@ -341,20 +340,29 @@ function createHud(stage, client, timers = window) {
       case "surface_card": command = feedback = false; surfaceCtrl?.onSurfaceCard(event); break;
       case "runtime_settings": rt = { ...rt, ...event }; break;
       case "tier0_flash":
-      case "action_result":
+      case "action_result": {
         if (pending && event.action_id === pending.action_id) clearConfirm();
         if (planCtrl?.getPlan()?.approval_id === event.action_id) planCtrl.clearPlan();
         if (event.type === "action_result") finished = true;
         command = false; feedback = true;
-        $("result-message").textContent = event.action_summary || event.message || event.command || event.status;
-        $("result-meta").textContent = event.latency_ms.toFixed(1) + " ms";
+        const msg = event.action_summary || event.message || event.command || event.status;
+        const isErr = event.type === "action_result" && (event.status === "error" || event.status === "rejected");
+        feedbackError = isErr; $("result").classList.toggle("result-error", isErr);
+        if ($("result-heard")) { $("result-heard").textContent = text ? `Heard: "${text}"` : ""; $("result-heard").hidden = !(isErr && text); }
+        $("result-message").textContent = msg; $("result-meta").textContent = event.latency_ms.toFixed(1) + " ms";
+        if ($("result-close")) $("result-close").hidden = !isErr;
+        const fixHint = isErr && a2uiMod?.suggestErrorFix ? a2uiMod.suggestErrorFix(msg) : "";
+        if ($("result-fix")) { $("result-fix").textContent = fixHint ? `How to fix: ${fixHint}` : ""; $("result-fix").hidden = !fixHint; }
         timers.clearTimeout(resultTimer);
-        resultTimer = timers.setTimeout(() => { feedback = false; render(); }, event.type === "tier0_flash" ? 2600 : 4500);
+        resultTimer = timers.setTimeout(() => { feedback = feedbackError = false; render(); }, isErr ? 10000 : (event.type === "tier0_flash" ? 2600 : 4500));
         break;
+      }
       default: return;
     }
     render();
   }
+
+  if ($("result-close")) $("result-close").onclick = () => { timers.clearTimeout(resultTimer); feedback = feedbackError = false; render(); };
 
   function setCommand(open, { clear = false } = {}) {
     if (pending || paused || planCtrl?.isHeld() || planCtrl?.hasPlan()) return;

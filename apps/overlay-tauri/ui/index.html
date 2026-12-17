@@ -81,6 +81,11 @@
     .surface-quote-preview { border-top: 1px solid var(--line-2); background: var(--bg-2); padding: 8px 14px; font-size: 11.5px; }
     .surface-quote-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
     .surface-quote-meta { font: 10.5px var(--mono); color: var(--tx-3); margin-top: 4px; }
+    #result.result-error { flex-direction: column; align-items: stretch; gap: 4px; padding: 9px 14px; height: auto; min-height: 82px; border-color: var(--red-line); background: var(--red-bg); }
+    #result.result-error .result-top { display: flex; align-items: center; gap: 8px; }
+    #result-heard { font: 11.5px var(--mono); color: var(--tx-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #result-fix { font-size: 11.5px; color: var(--amber); line-height: 1.35; white-space: normal; }
+    #result-close { margin-left: auto; border: 1px solid var(--line-3); padding: 0 6px; height: 20px; font-size: 11px; color: var(--tx-2); }
   </style>
 </head>
 <body>
