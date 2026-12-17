@@ -355,6 +355,46 @@ pub fn request_macos_permissions(open_settings: bool) {
     }
 }
 
+/// Capture the macOS main display directly from OpenDive.app so macOS TCC attributes Screen Recording properly.
+#[cfg(target_os = "macos")]
+pub fn capture_display_macos() -> Result<crate::capture_win::WindowCaptureResponse, String> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use crate::capture_win::{CaptureBounds, WindowCaptureResponse};
+    use crate::native_rpc_win::base64_encode;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayPixelsWide(display: u32) -> usize;
+        fn CGDisplayPixelsHigh(display: u32) -> usize;
+    }
+    let t0 = Instant::now();
+    let (has_access, w, h) = unsafe {
+        let id = CGMainDisplayID();
+        (CGPreflightScreenCaptureAccess(), CGDisplayPixelsWide(id) as i32, CGDisplayPixelsHigh(id) as i32)
+    };
+    if !has_access {
+        return Err("macos_screen_recording_permission_off".to_string());
+    }
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!("od_cap_{}_{}.jpg", std::process::id(), stamp));
+    let status = std::process::Command::new("/usr/sbin/screencapture").args(["-x", "-t", "jpg"]).arg(&tmp).status().map_err(|e| format!("screencapture_spawn_failed: {}", e))?;
+    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    let jpeg = std::fs::read(&tmp);
+    let _ = std::fs::remove_file(&tmp);
+    if !status.success() { return Err("macos_screencapture_failed".to_string()); }
+    let bytes = jpeg.map_err(|e| format!("screencapture_read_failed: {}", e))?;
+    if bytes.is_empty() { return Err("macos_screencapture_empty".to_string()); }
+    Ok(WindowCaptureResponse {
+        ok: true, jpeg_b64: Some(base64_encode(&bytes)), width: w.max(1) as u32, height: h.max(1) as u32,
+        bounds: Some(CaptureBounds { x: 0, y: 0, width: w.max(1), height: h.max(1) }), dpi_scale: 1.0,
+        backend: "macos_app_screencapture".to_string(), hdr_tone_mapped: false,
+        elapsed_ms: t0.elapsed().as_millis() as u64, error: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

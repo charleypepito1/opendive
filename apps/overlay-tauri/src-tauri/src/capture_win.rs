@@ -36,10 +36,17 @@ pub fn capture_window(req: &WindowCaptureRequest) -> Result<WindowCaptureRespons
     win_impl::capture_window_impl(req)
 }
 
-/// Non-Windows stub returning an explicit unsupported-OS error.
+/// Non-Windows dispatch: uses macOS app-owned capture on Darwin, unsupported stub on Linux.
 #[cfg(not(target_os = "windows"))]
 pub fn capture_window(_req: &WindowCaptureRequest) -> Result<WindowCaptureResponse, String> {
-    Err("windows_capture_unsupported_on_this_os".to_string())
+    #[cfg(target_os = "macos")]
+    {
+        return crate::panel_macos::capture_display_macos();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("windows_capture_unsupported_on_this_os".to_string())
+    }
 }
 
 #[cfg(target_os = "windows")]
