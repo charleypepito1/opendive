@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from opendive_audio.aec_bridge import AecMode, SplitAecBridge, SplitAudioFrame, coerce_1d_int16
+from opendive_audio.apple_speech_stt import AppleSpeechTranscriber, find_apple_speech_binary
 from opendive_audio.clap_detector import (
     AudioRingBuffer,
     ClapDetector,
@@ -62,6 +63,7 @@ from opendive_audio.whisper_stt import (
 
 __all__ = [
     "AecMode",
+    "AppleSpeechTranscriber",
     "AudioDeviceInfo",
     "AudioRingBuffer",
     "ClapDetector",
@@ -95,6 +97,7 @@ __all__ = [
     "earcon_cache_bytes",
     "encode_wav_bytes",
     "extract_whisper_log_mel",
+    "find_apple_speech_binary",
     "find_whisper_cli_and_model",
     "find_whisper_server_binary",
     "is_bluetooth_hfp",

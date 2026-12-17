@@ -8,5 +8,7 @@
 	<string>OpenDive controls apps and browser tabs on your behalf when you ask.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>OpenDive captures RAM-only screenshots on demand when you ask it to see or click something on screen.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>OpenDive uses Apple on-device Speech Recognition for near-instant local voice commands.</string>
 </dict>
 </plist>

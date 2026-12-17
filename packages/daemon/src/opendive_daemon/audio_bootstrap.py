@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from typing import Any
 
 from opendive_audio import (
+    AppleSpeechTranscriber,
     ClapDetector,
     HybridStreamingTranscriber,
     MoonshineTranscriberWrapper,
@@ -17,6 +19,7 @@ from opendive_audio import (
     default_moonshine_model_dir,
     default_silero_vad_path,
     default_smart_turn_path,
+    find_apple_speech_binary,
     find_whisper_cli_and_model,
     find_whisper_server_binary,
 )
@@ -30,14 +33,11 @@ def build_local_audio_components(
     *,
     on_partial: Callable[[str, float], None] | None = None,
 ) -> tuple[ClapDetector | None, SpeechBranch | None]:
-    """Load cached models for Whisper-first local STT + VAD + clap detection.
+    """Load cached models for local STT + VAD + clap detection.
 
-    Priority in ``stt_engine="auto"`` (default):
-    1. Resident ``whisper-server`` + GGML model (preferring ``ggml-large-v3-turbo-q5_0.bin``) ->
-       started directly with bilingual ``language="auto"`` (no Moonshine degradation/override).
-    2. ``whisper-cli`` + GGML model (when ``whisper-server`` is absent).
-    3. Moonshine v2 ``.ort`` streaming fallback only if Whisper isn't installed yet.
-    Explicit ``stt_engine="hybrid"`` pairs Moonshine live captions with ``whisper-server`` finalization.
+    On macOS (``darwin``), prefers Apple on-device ``SFSpeechRecognizer`` when authorized
+    (falling back seamlessly to resident ``whisper-server``). On Windows/Linux, prefers
+    resident ``whisper-server`` -> ``whisper-cli`` -> Moonshine ``.ort``.
     """
     models_root = cache_models_root()
     yamnet_path = models_root / "yamnet" / "yamnet_wave15600.onnx"
@@ -83,7 +83,17 @@ def build_local_audio_components(
 
     engine = config.audio.stt_engine
     transcriber: Any = None
-    if engine == "whisper_cpp":
+    if sys.platform == "darwin" and engine in {"auto", "hybrid", "whisper_server"}:
+        if (apple_bin := find_apple_speech_binary()) is not None:
+            apple = AppleSpeechTranscriber(binary_path=apple_bin, language=lang)
+            if apple.ensure_started(wait_s=2.5) and apple.authorized:
+                apple.fallback = warm_whisper
+                transcriber = apple
+            else:
+                apple.close()
+    if transcriber is not None:
+        pass
+    elif engine == "whisper_cpp":
         if w_cli_bin is not None and w_model is not None:
             transcriber = WhisperCppTranscriber(
                 binary_path=w_cli_bin, model_path=w_model, language=lang

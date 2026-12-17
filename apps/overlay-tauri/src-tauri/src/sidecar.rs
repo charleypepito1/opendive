@@ -28,6 +28,9 @@ pub const NATIVE_RPC_URL_ENV: &str = "OPENDIVE_NATIVE_RPC_URL";
 /// Environment variable passing the authenticated native RPC bearer token to the daemon.
 pub const NATIVE_RPC_TOKEN_ENV: &str = "OPENDIVE_NATIVE_RPC_TOKEN";
 
+/// Environment variable passing the compiled Apple Speech helper path to the daemon on macOS.
+pub const APPLE_SPEECH_BIN_ENV: &str = "OPENDIVE_APPLE_SPEECH_BIN";
+
 /// Maximum graceful wait after closing stdin before force-killing the sidecar.
 pub const SHUTDOWN_GRACE_MS: u64 = 500;
 
@@ -126,6 +129,26 @@ pub fn resolve_daemon_bin() -> String {
     DEFAULT_DAEMON_BIN.to_string()
 }
 
+/// Locate the compiled macOS `opendive-apple-speech` helper binary.
+#[cfg(target_os = "macos")]
+pub fn resolve_apple_speech_bin() -> Option<PathBuf> {
+    if let Ok(v) = env::var(APPLE_SPEECH_BIN_ENV) {
+        let p = PathBuf::from(v.trim());
+        if !v.trim().is_empty() && p.is_file() { return Some(p); }
+    }
+    let rels = ["target/apple-speech/opendive-apple-speech", "apps/overlay-tauri/src-tauri/target/apple-speech/opendive-apple-speech"];
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        for cand in [dir.join("opendive-apple-speech"), dir.join("../Resources/opendive-apple-speech")] {
+            if cand.is_file() { return Some(cand); }
+        }
+        roots.push(dir);
+    }
+    if let Ok(cwd) = env::current_dir() { roots.push(cwd); }
+    if let Some(h) = env::var_os("HOME") { roots.push(PathBuf::from(h).join("opendive")); }
+    roots.iter().flat_map(|r| r.ancestors()).find_map(|a| rels.iter().map(|r| a.join(r)).find(|p| p.is_file()))
+}
+
 impl DaemonSidecar {
     /// Spawn `opendive run --ws --port 0` and parse the startup `WsHandshake`.
     pub fn spawn() -> Result<Self, String> {
@@ -180,6 +203,9 @@ impl DaemonSidecar {
                 format!("{}:{}", extra.join(":"), existing)
             };
             cmd.env("PATH", merged);
+            if let Some(speech_bin) = resolve_apple_speech_bin() {
+                cmd.env(APPLE_SPEECH_BIN_ENV, speech_bin);
+            }
         }
 
         #[cfg(target_os = "windows")]
