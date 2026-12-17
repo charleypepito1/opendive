@@ -84,7 +84,8 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "- Aim carefully at the exact vertical center of small buttons, red close dots, and description links—NEVER below them, and stay clear of the bottom Dock/Taskbar unless asked to open a Dock/Taskbar app.\n"
     "- For 'scroll slowly' / reading comments, use action='slow_scroll', direction='down', amount=12.\n"
     "- To inspect copied text (e.g. a video description), copy with action='press' (cmd+c on macOS, ctrl+c on Windows/Linux), then action='read_clipboard'.\n"
-    "- To search the web or open a site in a new tab, use action='open_url' with a full https:// URL.\n"
+    "- To search the web or open a site in a new tab, emit a 2-step batch [open_url_step, {\"action\": \"done\", \"text\": \"Opened ...\"}] with a full https:// URL.\n"
+    "- FAST SINGLE-CLICK COMPLETION: For single-click navigation/open goals (open History, Watch Later, Home, a tab, a video, or a visible timestamp), emit a 2-step JSON array [click_step, {\"action\": \"done\", \"text\": \"Opened ...\"}] so OpenDive finishes immediately once the click visually changes the screen (OpenDive automatically drops done and retries if the click misses). For closing a window or multi-step goals, emit one step and verify on the next screenshot.\n"
     "- Set is_destructive_ui=true for send, delete, purchase, pay, submit, publish, or security actions.\n"
     "- When the goal is visibly complete on screen, emit action='done' with a concise summary in text."
 )

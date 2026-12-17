@@ -229,3 +229,77 @@ def test_visual_planner_prompt_includes_page_jump_and_verification_discipline() 
     assert "[VERIFIED: major screen/page transition]" in VISUAL_PLANNER_SYSTEM_PROMPT
     assert "[NO visual change]" in VISUAL_PLANNER_SYSTEM_PROMPT
     assert "action='done'" in VISUAL_PLANNER_SYSTEM_PROMPT
+    assert "FAST SINGLE-CLICK COMPLETION" in VISUAL_PLANNER_SYSTEM_PROMPT
+
+
+@pytest.mark.asyncio
+async def test_compound_click_done_finishes_in_one_step_when_verified_and_drops_done_on_miss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("opendive_daemon.visual_executor.restore_non_hud_focus", lambda: None)
+    bounds = ScreenRect(x=0.0, y=0.0, width=1280.0, height=720.0, display_scale=1.0)
+    f0, f1 = _frame((20, 20, 20)), _frame((210, 210, 210))
+
+    class _BatchPlanner:
+        def __init__(self, batches: list[tuple[VisualPlanStep, ...]]) -> None:
+            self._batches = list(batches)
+            self.calls = 0
+
+        async def plan_visual_step(self, *_a: Any, **_kw: Any) -> VisualPlanOutcome:
+            self.calls += 1
+            steps = self._batches.pop(0) if self._batches else (VisualPlanStep(action="done", text="Done"),)
+            return VisualPlanOutcome(step=steps[0], steps=steps, provider="stub", model="stub", latency_ms=5.0)
+
+    # 1) Verified click -> executes trailing done in Step 1 with ZERO Step 2 vision call!
+    frames_ok = [f0, f1]
+    p_ok = _BatchPlanner([
+        (VisualPlanStep(action="click", x=500.0, y=500.0, label="Open History"), VisualPlanStep(action="done", text="Opened History")),
+    ])
+    res_ok = await VisualActionExecutor(
+        visual_planner=p_ok, config=OpenDiveConfig(),  # type: ignore[arg-type]
+        capture_fn=lambda _: CapturedWindow(image=frames_ok.pop(0) if frames_ok else f1, window_bounds=bounds, backend="test"),
+        action_runner=lambda s, **__: (True, f"click {s.label}"),
+        max_recrop_retries=0, batch_delay_s=0.0, step_delay_s=0.0,
+    ).run("open history", ContextProbe(utterance="open history", active_app="Brave Browser"), max_steps=4)
+    assert res_ok.status == "ok" and res_ok.message == "Opened History" and p_ok.calls == 1
+
+    # 2) Missed click (f0 -> f0) -> MUST drop trailing done and call Step 2 instead of falsely completing!
+    frames_miss = [f0, f0, f0, f1]
+    p_miss = _BatchPlanner([
+        (VisualPlanStep(action="click", x=500.0, y=500.0, label="Open History"), VisualPlanStep(action="done", text="False done")),
+        (VisualPlanStep(action="click", x=500.0, y=500.0, label="Open History"), VisualPlanStep(action="done", text="Retry succeeded")),
+    ])
+    res_miss = await VisualActionExecutor(
+        visual_planner=p_miss, config=OpenDiveConfig(),  # type: ignore[arg-type]
+        capture_fn=lambda _: CapturedWindow(image=frames_miss.pop(0) if frames_miss else f1, window_bounds=bounds, backend="test"),
+        action_runner=lambda s, **__: (True, f"click {s.label}"),
+        max_recrop_retries=0, batch_delay_s=0.0, step_delay_s=0.0,
+    ).run("open history", ContextProbe(utterance="open history", active_app="Brave Browser"), max_steps=4)
+    assert res_miss.status == "ok" and res_miss.message == "Retry succeeded" and p_miss.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_visual_executor_pauses_cleanly_when_user_switches_app_mid_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("opendive_daemon.visual_executor.restore_non_hud_focus", lambda: None)
+    bounds = ScreenRect(x=0.0, y=0.0, width=1280.0, height=720.0, display_scale=1.0)
+    f0, f1 = _frame((20, 20, 20)), _frame((200, 200, 200))
+
+    class _SwitchAdapter:
+        def get_active_window(self) -> Any:
+            return type("W", (), {"app_name": "Switchboard", "window_title": "Switchboard", "url": None})()
+
+    frames = [f0, f1]
+    planner = _ScriptedPlanner([
+        VisualPlanStep(action="click", x=500.0, y=500.0, label="Open History"),
+        VisualPlanStep(action="open_url", text="https://youtube.com/feed/history", label="Hijack screen"),
+    ])
+    res = await VisualActionExecutor(
+        visual_planner=planner, config=OpenDiveConfig(), adapter=_SwitchAdapter(),  # type: ignore[arg-type]
+        capture_fn=lambda _: CapturedWindow(image=frames.pop(0) if frames else f1, window_bounds=bounds, backend="test"),
+        action_runner=lambda s, **__: (True, f"{s.action} {s.label}"),
+        max_recrop_retries=0, batch_delay_s=0.0, step_delay_s=0.0,
+    ).run("open history", ContextProbe(utterance="open history", active_app="Brave Browser"), max_steps=4)
+    assert res.status == "ok" and "switched to Switchboard" in res.message
+    assert len(planner.histories) == 1
