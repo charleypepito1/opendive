@@ -151,6 +151,8 @@ class VisualActionExecutor:
                 rgb_img = loaded.convert("RGB")
             scale = max(0.1, float(res.dpi_scale or 1.0))
             b = res.bounds
+            if b is not None and b.width > 0 and rgb_img.width > b.width and abs(scale - 1.0) < 0.05:
+                scale = round(rgb_img.width / float(b.width), 3)
             bounds = (
                 ScreenRect(x=float(b.x), y=float(b.y), width=float(b.width), height=float(b.height), display_scale=scale)
                 if b is not None and b.width > 0 and b.height > 0

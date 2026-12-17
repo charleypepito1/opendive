@@ -237,6 +237,14 @@ def _click_point_macos(
     pt = _CGPoint(float(ix), float(iy))
     down_ev_t, up_ev_t, mb = (3, 4, 1) if btn == "right" else (1, 2, 0)
     try:
+        ev_mv = create(src, 5, pt, 0)
+        if ev_mv:
+            try:
+                stamp_macos_event(ev_mv, cg=lib_cg)
+                post(CG_HID_EVENT_TAP, ev_mv)
+            finally:
+                release(ev_mv)
+            time.sleep(0.02)
         for idx in range(count):
             ev_d, ev_u = create(src, down_ev_t, pt, mb), create(src, up_ev_t, pt, mb)
             try:
@@ -322,18 +330,30 @@ def _scroll_macos_tagged(
 
         if hasattr(lib_cg, "CGEventCreateScrollWheelEvent2"):
             create_scroll = bind_c_func(lib_cg, "CGEventCreateScrollWheelEvent2", [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32], ctypes.c_void_p)
-            ev = create_scroll(src, 1, 1, lines, 0, 0)
+            px_total = max(180, min(1400, abs(int(amount))))
+            steps = max(3, min(6, px_total // 120))
+            step_px = -max(40, px_total // steps) if down else max(40, px_total // steps)
+            for idx in range(steps):
+                ev = create_scroll(src, 0, 1, step_px, 0, 0)
+                if not ev:
+                    return AdapterResult(ok=False, code="scroll_error", message="CGEventCreateScrollWheelEvent2 returned NULL")
+                try:
+                    stamp_macos_event(ev, cg=lib_cg)
+                    post(CG_HID_EVENT_TAP, ev)
+                finally:
+                    release(ev)
+                if idx + 1 < steps:
+                    time.sleep(0.015)
         else:
             create_scroll = bind_c_func(lib_cg, "CGEventCreateScrollWheelEvent", [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32], ctypes.c_void_p)
             ev = create_scroll(src, 1, 1, lines)
-
-        if not ev:
-            return AdapterResult(ok=False, code="scroll_error", message="CGEventCreateScrollWheelEvent returned NULL")
-        try:
-            stamp_macos_event(ev, cg=lib_cg)
-            post(CG_HID_EVENT_TAP, ev)
-        finally:
-            release(ev)
+            if not ev:
+                return AdapterResult(ok=False, code="scroll_error", message="CGEventCreateScrollWheelEvent returned NULL")
+            try:
+                stamp_macos_event(ev, cg=lib_cg)
+                post(CG_HID_EVENT_TAP, ev)
+            finally:
+                release(ev)
         return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'}")
     finally:
         release(src)

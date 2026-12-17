@@ -388,9 +388,9 @@ def test_macos_event_source_click_scroll_and_modifier_release_all_tagged() -> No
     assert _click_point_macos(320, 240, btn="left", count=2, cg=cg_click, cf=cf_click).ok is True
     src_click = next(c[2] for c in cg_click.calls if c[0] == "CGEventSourceCreate")
     mouse_ev_calls = [c for c in cg_click.calls if c[0] == "CGEventCreateMouseEvent"]
-    assert len(mouse_ev_calls) == 4 and all(c[1] == src_click for c in mouse_ev_calls)
+    assert len(mouse_ev_calls) == 5 and mouse_ev_calls[0][2] == 5 and all(c[1] == src_click for c in mouse_ev_calls)
     tag_stamps = [c for c in cg_click.calls if c[0] == "CGEventSetIntegerValueField" and c[2] == CG_EVENT_SOURCE_USER_DATA_FIELD]
-    assert len(tag_stamps) == 4 and all(c[3] == OPENDIVE_EVENT_TAG for c in tag_stamps)
+    assert len(tag_stamps) == 5 and all(c[3] == OPENDIVE_EVENT_TAG for c in tag_stamps)
     assert src_click in cf_click.released
 
     cg_scr, cf_scr = _FakeQuartzCG(), _FakeCF()
