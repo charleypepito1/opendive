@@ -14,11 +14,10 @@
         <img src="./icons/opendive-icon.svg" width="24" height="24" alt="" aria-hidden="true">
         <div>
           <h1>OpenDive Setup</h1>
-          <p class="muted" id="subtitle">Checking what’s already ready on your PC for fast voice &amp; screen control…</p>
+          <p class="muted" id="subtitle">Checking what’s already ready on your PC for local-first voice &amp; screen control…</p>
         </div>
       </div>
-      <div class="hud-row">
-        <a id="btn-demo" class="btn-secondary" href="./mock_player.html" target="_blank" rel="noopener">Try Guided Demo (No Keys)</a>
+      <div class="header-actions">
         <button id="btn-rescan" class="btn-secondary" type="button">Rescan PC</button>
       </div>
     </header>
@@ -51,7 +50,7 @@
 
       <section class="panel" aria-labelledby="h-build">
         <div class="panel-head">
-          <h2 id="h-build">2. Voice Engine, Build &amp; Download Location</h2>
+          <h2 id="h-build">2. Voice Engine, Setup Mode &amp; Download Folder</h2>
           <span class="badge" id="voice-status-badge">Checking Whisper…</span>
         </div>
         <div class="drive-box" id="voice-engine-box">
@@ -107,7 +106,7 @@
 
       <section class="panel" aria-labelledby="h-router">
         <div class="panel-head">
-          <h2 id="h-router">4. Natural-Language AI Brain (Pick What Fits Best)</h2>
+          <h2 id="h-router">4. AI Brain for Complex Screen Tasks</h2>
           <span class="badge" id="router-status-badge">Checking…</span>
         </div>
         <div class="note-banner" id="router-readiness-banner" hidden>
@@ -115,8 +114,8 @@
           <span id="router-readiness-detail"></span>
         </div>
         <p class="muted">
-          Basic commands (“open Chrome”, “volume up”, double-clap, Whisper speech-to-text) always run <strong>100% locally for free</strong>.
-          Pick how OpenDive handles open-ended natural-language requests:
+          Everyday commands (open YouTube, scroll, switch tabs, volume, Whisper voice) ALWAYS run locally on your PC using zero AI quota.
+          Choose what handles harder multi-step screen requests:
         </p>
         <div class="router-grid" id="router-grid"></div>
 
@@ -131,24 +130,26 @@
           </label>
         </div>
 
-        <div class="secrets-box" id="secrets-openrouter" hidden>
-          <label class="field">
-            <span class="field-label">OpenRouter API Key</span>
-            <input id="or-key" type="password" placeholder="sk-or-… (also works for Frontier Vision fallback below)" autocomplete="off">
-          </label>
-        </div>
-
         <div class="secrets-box" id="secrets-byom" hidden>
           <label class="field">
-            <span class="field-label" id="byom-key-label">API Key</span>
+            <span class="field-label">Cloud API Provider</span>
+            <select id="byom-provider">
+              <option value="gemini">Google Gemini (GEMINI_API_KEY)</option>
+              <option value="anthropic">Anthropic Claude (ANTHROPIC_API_KEY)</option>
+              <option value="openai">OpenAI (OPENAI_API_KEY)</option>
+              <option value="openrouter">OpenRouter (OPENROUTER_API_KEY)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label" id="byom-key-label">Gemini API Key (GEMINI_API_KEY)</span>
             <input id="byom-key" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
           </label>
         </div>
 
         <div class="note-banner" id="privacy-matrix">
           <strong>What Leaves Your Computer:</strong>
-          Audio (mic, clap, VAD, Whisper STT, TTS) &amp; Tier-0 commands stay <strong>100% local on-device</strong>.
-          Only text/DOM intents (or RAM-only Vision crops when escalated) go to your chosen AI provider.
+          Audio (mic, clap, VAD, Whisper STT, TTS) &amp; everyday local commands stay <strong>100% local on-device with zero quota</strong>.
+          Only complex multi-step screen turns go to an optional cloud provider if you select one.
         </div>
       </section>
 

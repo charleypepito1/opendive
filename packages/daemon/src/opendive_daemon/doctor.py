@@ -111,10 +111,10 @@ def recommend_profile_with_rationale(total_ram_gb: float, *, offline: bool = Fal
             return "local_16gb", f"{ram:.1f} GB RAM supports fully local routing plus 4B VLM ('local_16gb')."
         return "local_8gb", f"{ram:.1f} GB RAM fits offline 4B Q4_K_M routing + 2B VLM ('local_8gb')."
     if ram >= 16.0:
-        return "local_16gb", f"{ram:.1f} GB RAM (>= 16 GB) has headroom for fully local 'local_16gb' (or 'paid_hybrid' for lowest-latency cloud routing)."
+        return "local_16gb", f"{ram:.1f} GB RAM (>= 16 GB) has headroom for 100% offline local AI ('local_16gb' — free, zero quota; or 'paid_hybrid' for optional BYO-key cloud fast lane)."
     if ram < 12.0:
-        return "free_hybrid", f"{ram:.1f} GB RAM (< 12 GB) favors zero-cost cloud routing ('free_hybrid') to avoid memory pressure (use 'local_8gb' if offline-only)."
-    return "free_hybrid", f"{ram:.1f} GB RAM (12-16 GB) fits 'free_hybrid' comfortably (or 'local_8gb' offline)."
+        return "free_hybrid", f"{ram:.1f} GB RAM (< 12 GB) fits local-first voice + commands with optional cloud fallback ('free_hybrid'; or 'local_8gb' for 100% offline local AI)."
+    return "free_hybrid", f"{ram:.1f} GB RAM (12-16 GB) fits local-first + optional cloud fallback ('free_hybrid'; or 'local_8gb' for 100% offline local AI)."
 
 
 def recommend_profile(total_ram_gb: float, *, offline: bool = False) -> ProfileName:
@@ -348,19 +348,25 @@ def describe_whisper_voice_status(whisper_info: Mapping[str, Any] | None = None)
 
 
 def build_recommended_setup_summary(snap: Mapping[str, Any], report: DoctorReport) -> dict[str, Any]:
-    """Explain the recommended Whisper + Vision Brain stack for this PC in plain English."""
+    """Explain the local-first Whisper + Local AI (+ optional cloud fallback) stack in plain English."""
+    local_chk = report.get_check("local_llm_servers")
+    ld = local_chk.details if local_chk is not None else {}
+    local_ai = (
+        "Local Ollama (100% Free · Zero Quota)" if (ld.get("ollama_reachable") or ld.get("ollama_bin"))
+        else "Local llama-server (100% Free · Zero Quota)" if (ld.get("llama_server_reachable") or ld.get("llama_server_bin"))
+        else "Local AI (Ollama / llama-server — 100% Free, Zero Quota)"
+    )
     vision = snap.get("vision_brain", {})
-    vision_label = str(vision.get("summary")) if bool(vision.get("ok")) else "ChatGPT gpt-6.1-terra via Codex (or Gemini / Claude / Local VLM)"
+    fallback = f"Optional fallback: {vision.get('summary')}" if bool(vision.get("ok")) else "Optional cloud fallback (Gemini / Claude / OpenRouter / paid ChatGPT Codex) for hard visual tasks"
     labels = (("voice_stt", "Voice (STT)"), ("microphone", "Microphone"), ("fast_router", "Fast Router"), ("vision_brain", "Vision Brain"), ("desktop_control", "Desktop Control"))
-    already_ready = [title for key, title in labels if bool(snap.get(key, {}).get("ok"))]
-    one_click = [f"{title} -> {snap[key]['fix']}" for key, title in labels if not bool(snap.get(key, {}).get("ok")) and snap.get(key, {}).get("fix")]
+    already_ready = (["Local AI"] if local_chk is not None and local_chk.status == "ok" else []) + [t for k, t in labels if bool(snap.get(k, {}).get("ok"))]
+    one_click = [f"{t} -> {snap[k]['fix']}" for k, t in labels if not bool(snap.get(k, {}).get("ok")) and snap.get(k, {}).get("fix")]
     return {
-        "title": "Recommended for Your PC (Closest to Skydive / Freefall)",
-        "best_stack": f"Whisper large-v3-turbo + {vision_label}",
-        "why": 'Whisper large-v3-turbo hears natural bilingual commands cleanly, while your Vision Brain sees the screen for multi-step control ("open YouTube, play that video, scroll down, reply to this").',
+        "title": "Recommended for Your PC (Local-First · Zero Quota)",
+        "best_stack": f"Local First: Whisper large-v3-turbo + {local_ai} + {fallback}",
+        "why": 'Whisper large-v3-turbo and everyday commands (open apps, scroll, tabs, volume) run 100% locally for free with zero quota. Use Local AI first, and only escalate to an optional cloud fallback for hard multi-step visual tasks ("open YouTube, play that video, scroll down, reply to this").',
         "hardware_note": f"{report.total_ram_gb:.1f} GB RAM -> recommended profile '{report.recommended_profile}'",
-        "already_ready": already_ready,
-        "one_click_setup": one_click,
+        "already_ready": already_ready, "one_click_setup": one_click,
     }
 
 
@@ -368,12 +374,19 @@ def build_doctor_dashboard(
     config: OpenDiveConfig, report: DoctorReport, *,
     env: Mapping[str, str] | None = None, probe_local: bool = True, whisper_info: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the 5-item status snapshot upgraded with Whisper-first detection and PC recommendation."""
+    """Build the 5-item status snapshot upgraded with Whisper-first detection and local-first PC recommendation."""
     from opendive_daemon.doctor_ping import build_status_snapshot
 
     snap = build_status_snapshot(config, report, env=env, probe_local=probe_local)
     snap["voice_stt"] = describe_whisper_voice_status(whisper_info)
-    snap["recommended"] = build_recommended_setup_summary(snap, report)
+    vb = dict(snap.get("vision_brain") or {})
+    if vb.get("ok") and "codex" in str(vb.get("summary", "")).lower():
+        vb["summary"] = f"{vb['summary']} (uses paid ChatGPT subscription quota — 5-hr limit)"
+        vb["fix"] = "Counts against your paid ChatGPT Plus/Pro 5-hour window; best used as an optional fallback after local commands & Local AI."
+    elif not vb.get("ok"):
+        vb["summary"] = "Optional (everyday commands & Whisper voice already run 100% locally for free)"
+        vb["fix"] = "Local-first: install Ollama or llama-server (100% Free, Zero Quota), or add an optional cloud API key / paid ChatGPT Codex"
+    snap["vision_brain"], snap["recommended"] = vb, build_recommended_setup_summary(snap, report)
     return snap
 
 
@@ -383,11 +396,7 @@ def format_doctor_dashboard(
 ) -> str:
     """Render the plain-English status dashboard + 'Recommended for Your PC' guide."""
     snap = build_doctor_dashboard(config, report, env=env, probe_local=probe_local, whisper_info=whisper_info)
-    rows = (
-        ("1. Voice (STT)    ", snap["voice_stt"]), ("2. Microphone     ", snap["microphone"]),
-        ("3. Fast Router    ", snap["fast_router"]), ("4. Vision Brain   ", snap["vision_brain"]),
-        ("5. Desktop Control", snap["desktop_control"]),
-    )
+    rows = (("1. Voice (STT)    ", snap["voice_stt"]), ("2. Microphone     ", snap["microphone"]), ("3. Fast Router    ", snap["fast_router"]), ("4. Vision Brain   ", snap["vision_brain"]), ("5. Desktop Control", snap["desktop_control"]))
     bar, sep = "=" * 64, "-" * 64
     lines = [bar, "  OpenDive Status Dashboard", bar]
     for label, item in rows:
@@ -397,11 +406,10 @@ def format_doctor_dashboard(
     rec = snap["recommended"]
     ready_str = ", ".join(rec["already_ready"]) if rec["already_ready"] else "None yet"
     lines.extend([sep, f"  {rec['title']}", sep, f"  Best stack    : {rec['best_stack']}", f"  Why           : {rec['why']}", f"  Already ready : {ready_str}"])
-    if rec["one_click_setup"]:
-        for idx, step in enumerate(rec["one_click_setup"]):
-            lines.append(f"{'  1-click setup : ' if idx == 0 else '                  '}{step}")
-    else:
-        lines.append("  1-click setup : None — everything is already ready on your PC!")
+    lines.extend(
+        [f"{'  1-click setup : ' if i == 0 else '                  '}{s}" for i, s in enumerate(rec["one_click_setup"])]
+        or ["  1-click setup : None — everything is already ready on your PC!"]
+    )
     lines.append(bar)
     return "\n".join(lines)
 

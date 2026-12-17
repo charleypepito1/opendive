@@ -54,10 +54,10 @@ from opendive_mcp.visual_planner import find_codex_binary
 from opendive_protocol.config import OpenDiveConfig, load_config
 
 _PROFILE_META: dict[str, dict[str, str]] = {
-    "free_hybrid": {"title": "Fast Hybrid (Recommended Start)", "tagline": "Local Whisper + clap/VAD/TTS + fast cloud or ChatGPT Codex brain", "cost": "$0 / mo", "privacy": "Audio stays 100% on-device; only short text/screen turns route to chosen brain"},
-    "local_8gb": {"title": "100% Local Offline (8 GB+)", "tagline": "Local Whisper + audio + Kev-4B Q4_K_M GGUF (~3.0 GiB) for offline routing", "cost": "$0 / mo", "privacy": "100% air-gapped on your PC"},
-    "local_16gb": {"title": "100% Local Pro (16 GB+)", "tagline": "Local Whisper + audio + local System-1 GGUF (~3.0 GiB) with 16 GB+ headroom", "cost": "$0 / mo", "privacy": "100% air-gapped on your PC"},
-    "paid_hybrid": {"title": "Low-Latency Cloud Hybrid", "tagline": "Local Whisper + audio + OpenRouter / TypeSafe / Cloudflare System-1", "cost": "~$4-6 / mo", "privacy": "Zero-training paid endpoints; raw audio never leaves your PC"},
+    "free_hybrid": {"title": "Local-First + Optional Cloud Fallback (Recommended)", "tagline": "Free local Whisper voice + instant local commands (zero quota). Uses local AI first and only escalates to a cloud model for hard visual tasks.", "cost": "Free locally · Optional cloud", "privacy": "Voice & everyday commands stay 100% on-device; optional cloud fallback is used only for hard visual tasks"},
+    "local_8gb": {"title": "100% Offline Local (8 GB+ RAM)", "tagline": "Downloads a local AI model (~3.3 GB) so everything runs on your PC with zero cloud calls and zero quota limits.", "cost": "100% Free · Zero Quota", "privacy": "100% offline on your PC — zero cloud calls, zero quota"},
+    "local_16gb": {"title": "100% Offline Local Pro (16 GB+ RAM)", "tagline": "Full local AI stack on your PC with extra RAM headroom — zero cloud calls, zero quota limits.", "cost": "100% Free · Zero Quota", "privacy": "100% offline on your PC — zero cloud calls, zero quota"},
+    "paid_hybrid": {"title": "Cloud API Fast Lane (BYO Key)", "tagline": "Local Whisper voice + your own pay-as-you-go API key (Gemini, Claude, OpenAI, or OpenRouter) for fast complex screen tasks.", "cost": "Pay-as-you-go API", "privacy": "Voice stays 100% on-device; complex screen turns use your chosen API key"},
 }
 
 
@@ -97,27 +97,39 @@ def _detect_codex_auth(overrides: Mapping[str, Any]) -> tuple[bool, bool]:
         return True, False
 
 
-def _detect_best_brain(backends: Mapping[str, Any]) -> tuple[str, bool]:
-    checks: tuple[tuple[str, str, bool], ...] = (
-        ("codex_logged_in", "ChatGPT gpt-6.1-terra via Codex ($0 extra)", True),
-        ("openai_configured", "OpenAI gpt-6.1-terra (API key ready)", True),
-        ("gemini_configured", "Google Gemini (API key ready)", True),
-        ("anthropic_configured", "Anthropic Claude (API key ready)", True),
-        ("openrouter_configured", "OpenRouter AI (API key ready)", True),
-    )
-    for key, label, ready in checks:
+_CLOUD_FALLBACKS: tuple[tuple[str, str], ...] = (
+    ("cloudflare_configured", "Cloudflare Workers AI (free cloud tier)"),
+    ("gemini_configured", "Google Gemini (pay-as-you-go API key)"),
+    ("anthropic_configured", "Anthropic Claude (pay-as-you-go API key)"),
+    ("openai_configured", "OpenAI (pay-as-you-go API key)"),
+    ("openrouter_configured", "OpenRouter (pay-as-you-go API key)"),
+    ("codex_logged_in", "ChatGPT via Codex CLI (uses paid ChatGPT subscription quota)"),
+)
+
+
+def _detect_cloud_fallback(backends: Mapping[str, Any]) -> tuple[str | None, bool]:
+    for key, label in _CLOUD_FALLBACKS:
         if backends.get(key):
-            return label, ready
+            return label, True
+    return None, False
+
+
+def _detect_best_brain(backends: Mapping[str, Any]) -> tuple[str, bool]:
     if backends.get("ollama_running"):
         models = list(backends.get("ollama_models") or [])
-        return f"Local Ollama{f' ({models[0]})' if models else ''} ($0, 100% local)", True
+        return f"Local Ollama{f' ({models[0]})' if models else ''} (100% Free · Zero Quota)", True
     if backends.get("lm_studio_running"):
-        return "Local LM Studio ($0, 100% local)", True
-    if backends.get("cloudflare_configured"):
-        return "Cloudflare Workers AI ($0 free tier)", True
-    if backends.get("codex_installed"):
-        return "ChatGPT gpt-6.1-terra via Codex (run `codex login` for $0 extra)", False
-    return "ChatGPT Codex ($0 extra), Gemini, Claude, or Local Ollama", False
+        return "Local LM Studio (100% Free · Zero Quota)", True
+    if backends.get("local_llama_running"):
+        return "Local llama-server (100% Free · Zero Quota)", True
+    if backends.get("ollama_installed"):
+        return "Local Ollama (100% Free · Zero Quota)", False
+    if backends.get("local_llama_bin"):
+        return "Local llama-server (100% Free · Zero Quota)", False
+    cloud_label, cloud_ready = _detect_cloud_fallback(backends)
+    if cloud_ready and cloud_label:
+        return f"Free Local Commands + Optional {cloud_label}", True
+    return "Local AI (Ollama / llama-server — 100% Free, Zero Quota) + Optional Cloud Fallback", False
 
 
 def _build_best_for_pc(
@@ -125,6 +137,7 @@ def _build_best_for_pc(
     rec_mic: str | None, core_audio_ready: bool, core_missing_human: str,
 ) -> dict[str, Any]:
     brain_label, brain_ready = _detect_best_brain(backends)
+    cloud_label, cloud_ready = _detect_cloud_fallback(backends)
     already_ready: list[str] = []
     if voice.get("binary_found") and voice.get("binary_path"):
         already_ready.append(Path(str(voice["binary_path"])).name)
@@ -132,6 +145,8 @@ def _build_best_for_pc(
         already_ready.append(f"Whisper {voice['model_name']}")
     if brain_ready:
         already_ready.append(brain_label)
+    if cloud_ready and cloud_label and cloud_label not in brain_label:
+        already_ready.append(f"Optional fallback: {cloud_label}")
     if rec_mic:
         already_ready.append(rec_mic)
     if backends.get("ocu_installed"):
@@ -148,21 +163,21 @@ def _build_best_for_pc(
         needs_action.append(f"1-click download mic/clap/turn models ({core_missing_human})")
     if not brain_ready:
         needs_action.append(
-            "Sign in with `codex login` or pick an AI brain below"
-            if backends.get("codex_installed")
-            else "Pick an AI brain below (ChatGPT Codex, Gemini, Claude, or Local)"
+            "Start Ollama (100% Free · Zero Quota) or pick an optional cloud fallback below" if backends.get("ollama_installed")
+            else "Select 100% Offline Local (Zero Quota) or pick an optional cloud fallback below" if backends.get("local_llama_bin")
+            else "Optional: install Ollama / llama-server (100% Free · Zero Quota) or pick a cloud fallback below"
         )
 
     prefix = "All Ready" if not needs_action else "Best for your PC"
+    fallback_note = (
+        "ChatGPT Codex counts against your paid ChatGPT Plus/Pro 5-hour usage window — heavy screen tasks can burn quota quickly, so it is best kept as an optional fallback after local commands and Local AI."
+        if backends.get("codex_logged_in")
+        else "Use Local AI (Ollama / llama-server — 100% Free, Zero Quota) first, and add an optional cloud fallback (Gemini, Claude, OpenRouter, or paid ChatGPT Codex) only for hard multi-step visual screen tasks."
+    )
     return {
-        "headline": f"{prefix}: Whisper large-v3-turbo + {brain_label}",
-        "rationale": (
-            f"Best setup for natural Skydive & Freefall-style commands like "
-            f'"open YouTube, click that video, scroll down, reply to this" on your {round(ram_total_gb)} GB PC: '
-            f"Whisper large-v3-turbo nails bilingual EN/FR speech locally, and {brain_label} handles screen understanding and multi-step actions."
-        ),
-        "already_ready": already_ready,
-        "needs_action": needs_action,
+        "headline": f"{prefix}: Local First — Whisper large-v3-turbo + {brain_label}",
+        "rationale": f"Local-first setup for your {round(ram_total_gb)} GB PC: Whisper large-v3-turbo and everyday commands (open apps, scroll, tabs, volume) run 100% locally for free with zero quota. {fallback_note}",
+        "already_ready": already_ready, "needs_action": needs_action,
     }
 
 
@@ -228,10 +243,9 @@ def scan_pc(
         voice = dict(ov["voice"])
     else:
         probe_kw: dict[str, Any] = {"cache_dir": models_dir, "check_system": bool(ov.get("check_system_whisper", True))}
-        if "whisper_binary" in ov:
-            probe_kw["binary_override"] = ov["whisper_binary"]
-        if "whisper_model" in ov:
-            probe_kw["model_override"] = ov["whisper_model"]
+        for src_k, dst_k in (("whisper_binary", "binary_override"), ("whisper_model", "model_override")):
+            if src_k in ov:
+                probe_kw[dst_k] = ov[src_k]
         voice = probe_whisper_installation(**probe_kw)
 
     profiles = [_summarize_profile(p, rec_moonshine, models_dir, rec_profile) for p in PROFILES]
@@ -250,26 +264,23 @@ def scan_pc(
     readiness = diagnose_router_readiness(cfg, models_dir=models_dir)
     codex_installed, codex_logged_in = _detect_codex_auth(ov)
 
+    local_overridden = "local_runtimes" in ov
+    ollama_installed = bool(ov["ollama_installed"]) if "ollama_installed" in ov else (bool(ollama_rt and ollama_rt["reachable"]) or (not local_overridden and shutil.which("ollama") is not None))
+    local_llama_bin = bool(ov["local_llama_bin"]) if "local_llama_bin" in ov else (not local_overridden and find_llama_server_binary() is not None)
+    local_llama_running = bool(ov["local_llama_running"]) if "local_llama_running" in ov else (not local_overridden and is_tcp_open(cfg.router.local_llama_url))
     env = os.environ
     backends: dict[str, Any] = {
         "codex_installed": codex_installed, "codex_logged_in": codex_logged_in,
         "cloudflare_configured": bool(env.get("CLOUDFLARE_ACCOUNT_ID", "").strip() and env.get("CLOUDFLARE_API_TOKEN", "").strip()),
-        "openai_configured": bool(env.get("OPENAI_API_KEY", "").strip()),
-        "anthropic_configured": bool(env.get("ANTHROPIC_API_KEY", "").strip()),
+        "openai_configured": bool(env.get("OPENAI_API_KEY", "").strip()), "anthropic_configured": bool(env.get("ANTHROPIC_API_KEY", "").strip()),
         "gemini_configured": bool(env.get("GEMINI_API_KEY", "").strip() or env.get("GEMINI_PAID_API_KEY", "").strip()),
-        "openrouter_configured": bool(env.get("OPENROUTER_API_KEY", "").strip()),
-        "typesafe_configured": bool(env.get("TYPESAFE_API_KEY", "").strip()),
-        "groq_configured": bool(env.get("GROQ_API_KEY", "").strip()),
-        "deepseek_configured": bool(env.get("DEEPSEEK_API_KEY", "").strip()),
-        "ollama_running": bool(ollama_rt and ollama_rt["reachable"]),
+        "openrouter_configured": bool(env.get("OPENROUTER_API_KEY", "").strip()), "typesafe_configured": bool(env.get("TYPESAFE_API_KEY", "").strip()),
+        "groq_configured": bool(env.get("GROQ_API_KEY", "").strip()), "deepseek_configured": bool(env.get("DEEPSEEK_API_KEY", "").strip()),
+        "ollama_installed": ollama_installed, "ollama_running": bool(ollama_rt and ollama_rt["reachable"]),
         "ollama_models": list(ollama_rt["models"]) if ollama_rt else [],
-        "lm_studio_running": bool(lm_rt and lm_rt["reachable"]),
-        "lm_studio_models": list(lm_rt["models"]) if lm_rt else [],
-        "local_llama_bin": find_llama_server_binary() is not None,
-        "local_llama_running": is_tcp_open(cfg.router.local_llama_url),
-        "ocu_installed": shutil.which("ocu") is not None,
-        "npm_available": shutil.which("npm") is not None,
-        "npx_available": shutil.which("npx") is not None,
+        "lm_studio_running": bool(lm_rt and lm_rt["reachable"]), "lm_studio_models": list(lm_rt["models"]) if lm_rt else [],
+        "local_llama_bin": local_llama_bin, "local_llama_running": local_llama_running,
+        "ocu_installed": shutil.which("ocu") is not None, "npm_available": shutil.which("npm") is not None, "npx_available": shutil.which("npx") is not None,
     }
     best_for_pc = _build_best_for_pc(
         ram_total_gb=ram_total_gb, voice=voice, backends=backends, rec_mic=rec_mic,
@@ -303,9 +314,9 @@ def scan_pc(
         "profiles": profiles, "microphones": mics, "recommended_mic": rec_mic,
         "drives": drives, "local_runtimes": local_runtimes,
         "what_leaves_your_pc": [
-            {"layer": "Audio / Mic / Clap / VAD / Whisper STT / TTS", "location": "100% Local On-Device", "leaves_pc": False},
-            {"layer": "Tier-0 / 1.5 Fast-Path (Apps, Volume, Macros)", "location": "100% Local Offline", "leaves_pc": False},
-            {"layer": "Tier-1 Router & Tier-2 Planner", "location": "Local (Ollama/LM Studio/llama) or Chosen BYOM/Codex Brain", "leaves_pc": True},
+            {"layer": "Audio / Mic / Clap / VAD / Whisper STT / TTS", "location": "100% Local On-Device (Zero Quota)", "leaves_pc": False},
+            {"layer": "Tier-0 / 1.5 Fast-Path (Apps, Scroll, Tabs, Volume, Macros)", "location": "100% Local Offline (Zero Quota)", "leaves_pc": False},
+            {"layer": "Tier-1 Router & Tier-2 Planner", "location": "Local AI First (Ollama / LM Studio / llama-server) or Optional Cloud Fallback", "leaves_pc": True},
             {"layer": "Tier-3 Vision Fallback", "location": "RAM-only on demand; Blindfold + Private App Scope enforced", "leaves_pc": True},
         ],
         "backends": backends,

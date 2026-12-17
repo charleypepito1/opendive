@@ -5,21 +5,18 @@
   const listen = window.__TAURI__?.event?.listen;
 
   const ROUTER_OPTIONS = [
-    { id: "codex", title: "ChatGPT via Codex CLI (gpt-6.1-terra)", badge: "Best · $0 Extra", cls: "ok", desc: "Uses your existing ChatGPT login via Codex CLI with zero API key needed.", left: "Best Skydive/Freefall Brain", right: "$0 extra" },
-    { id: "ollama", title: "Local Ollama (Auto-Detected)", badge: "100% Private · Free", cls: "ok", desc: "Uses models already pulled in Ollama (127.0.0.1:11434) with thinking disabled.", left: "Privacy: 100% Local", right: "$0 / mo" },
-    { id: "lm_studio", title: "Local LM Studio (Auto-Detected)", badge: "100% Private · Free", cls: "", desc: "Connects to LM Studio (127.0.0.1:1234/v1/models) with zero cloud keys.", left: "Privacy: 100% Local", right: "$0 / mo" },
-    { id: "openai", title: "OpenAI (BYOM Key)", badge: "Plug & Play", cls: "", desc: "Uses your OPENAI_API_KEY for routing, planning & visual grounding.", left: "Provider: OpenAI", right: "Pay-as-you-go" },
-    { id: "anthropic", title: "Anthropic Claude (BYOM Key)", badge: "Plug & Play", cls: "", desc: "Uses your ANTHROPIC_API_KEY via thin HTTP for routing, planning & vision.", left: "Provider: Claude", right: "Pay-as-you-go" },
-    { id: "gemini", title: "Google Gemini (BYOM Key)", badge: "Fast · Multimodal", cls: "", desc: "Uses your GEMINI_API_KEY for fast routing, planning & vision grounding.", left: "Provider: Gemini", right: "Pay-as-you-go" },
-    { id: "cloudflare", title: "Cloudflare Workers AI (clef-flash)", badge: "Best Value · Free", cls: "ok", desc: "Fast (~200 ms) routing on Cloudflare's free tier (10k req/day).", left: "Speed: Fast", right: "$0 / mo (free key)" },
-    { id: "openrouter", title: "OpenRouter (typesafe/jev-1.14)", badge: "Pay-as-you-go", cls: "", desc: "High routing accuracy with zero-training privacy.", left: "Accuracy: Best", right: "~$2-5 / mo" },
-    { id: "local_llama", title: "100% Local llama-server (Kev-4B)", badge: "Air-gapped", cls: "", desc: "Runs locally via llama-server with zero cloud accounts (~3.0 GiB).", left: "Privacy: Air-gapped", right: "$0 / mo" },
-    { id: "tier0_only", title: "Offline Commands Only (No Keys)", badge: "Instant Start", cls: "", desc: "Double-clap, Whisper STT, opening apps, volume/media, and macros work now.", left: "Setup: Zero keys", right: "$0 / mo" },
+    { id: "local_ai", title: "Local AI First (Ollama / llama-server)", badge: "100% Free · Zero Quota", cls: "ok", desc: "Runs AI reasoning on your PC via Ollama, LM Studio, or llama-server — zero cloud bills and zero quota limits.", left: "Recommended · 100% Local", right: "Zero Quota" },
+    { id: "tier0_only", title: "Local Shortcuts Only (No Cloud Brain)", badge: "100% Free · Zero Quota", cls: "ok", desc: "Instant local commands (open apps, scroll, switch tabs, volume, macros) and Whisper voice with zero keys or cloud calls.", left: "Zero keys · Zero cloud", right: "Instant Start" },
+    { id: "codex", title: "ChatGPT Subscription (via Codex CLI)", badge: "Paid ChatGPT Quota (5-hr limit)", cls: "warn", desc: "Optional fallback using your Codex CLI login. Counts against your paid ChatGPT Plus/Pro 5-hour usage window — heavy screen tasks can burn quota quickly. Best used as a fallback after local commands.", left: "Optional cloud fallback", right: "Uses paid ChatGPT subscription quota" },
+    { id: "byom_api", title: "Gemini / Claude / OpenAI / OpenRouter", badge: "Pay-as-you-go API Key", cls: "", desc: "Optional cloud fallback using your own API key (Gemini, Claude, OpenAI, or OpenRouter) for fast complex visual screen tasks.", left: "Optional cloud fallback", right: "Pay-as-you-go" },
+    { id: "cloudflare", title: "Cloudflare Workers AI", badge: "Free Cloud Tier", cls: "ok", desc: "Optional fast cloud routing on Cloudflare Workers AI's free tier (10k requests/day with a free Cloudflare account key).", left: "Optional cloud fallback", right: "Free Cloud Tier" },
   ];
+  const BYOM_LABELS = { gemini: "Gemini API Key (GEMINI_API_KEY)", anthropic: "Anthropic API Key (ANTHROPIC_API_KEY)", openai: "OpenAI API Key (OPENAI_API_KEY)", openrouter: "OpenRouter API Key (OPENROUTER_API_KEY)" };
+  const BYOM_ENV_KEYS = { gemini: "GEMINI_API_KEY", anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY" };
 
   let scan = null, selectedProfile = "free_hybrid", selectedVoiceEngine = "whisper_server";
-  let selectedMoonshine = "small", includeMoonshine = false, selectedRouter = "cloudflare";
-  let customCacheDir = "", installing = false;
+  let selectedMoonshine = "small", includeMoonshine = false, selectedRouter = "local_ai";
+  let selectedByomProvider = "gemini", customCacheDir = "", installing = false;
 
   const showError = (msg) => { $("error-message").textContent = msg; $("error-panel").hidden = false; };
   const clearError = () => { $("error-panel").hidden = true; $("error-message").textContent = ""; };
@@ -34,11 +31,11 @@
   const updateMicWarning = () => { const mic = selectedMicObj(); $("bt-note").hidden = !(mic && mic.is_bluetooth_hfp); };
 
   function updateRouterUi() {
-    $("secrets-cloudflare").hidden = selectedRouter !== "cloudflare";
-    $("secrets-openrouter").hidden = selectedRouter !== "openrouter";
-    const byomMap = { openai: "OpenAI API Key (OPENAI_API_KEY)", anthropic: "Anthropic API Key (ANTHROPIC_API_KEY)", gemini: "Gemini API Key (GEMINI_API_KEY)" };
-    $("secrets-byom").hidden = !byomMap[selectedRouter];
-    if (byomMap[selectedRouter]) $("byom-key-label").textContent = byomMap[selectedRouter];
+    if ($("secrets-cloudflare")) $("secrets-cloudflare").hidden = selectedRouter !== "cloudflare";
+    if ($("secrets-openrouter")) $("secrets-openrouter").hidden = true;
+    if ($("secrets-byom")) $("secrets-byom").hidden = selectedRouter !== "byom_api";
+    if ($("byom-provider")) $("byom-provider").value = selectedByomProvider;
+    if ($("byom-key-label")) $("byom-key-label").textContent = BYOM_LABELS[selectedByomProvider] || "API Key";
     document.querySelectorAll(".router-card").forEach((el) => el.classList.toggle("selected", el.dataset.router === selectedRouter));
   }
 
@@ -153,7 +150,8 @@
       card.onclick = () => {
         if (installing) return;
         selectedProfile = p.id;
-        if (p.id === "local_8gb" || p.id === "local_16gb") { selectedRouter = "local_llama"; updateRouterUi(); }
+        if (p.id === "local_8gb" || p.id === "local_16gb") { selectedRouter = "local_ai"; updateRouterUi(); }
+        else if (p.id === "paid_hybrid") { selectedRouter = "byom_api"; updateRouterUi(); }
         renderProfiles();
         updateFooterButton();
       };
@@ -204,7 +202,7 @@
     $("hw-cache").textContent = data.audio_models_ready ? "Voice & audio models ready here" : "1-click download ready";
     $("scan-status").textContent = data.needs_setup ? "1 Click Away" : "All Ready";
     $("scan-status").className = "badge " + (data.needs_setup ? "warn" : "ok");
-    $("subtitle").textContent = data.needs_setup ? "We picked the best Whisper + AI brain stack for your PC." : "Your PC is all set. Update drive, mic, or models anytime.";
+    $("subtitle").textContent = data.needs_setup ? "Local-first Whisper voice + zero-quota commands ready for your PC." : "Your PC is all set. Update drive, mic, or models anytime.";
 
     renderBestForPc(data);
 
@@ -216,22 +214,23 @@
     if ($("voice-engine-select")) $("voice-engine-select").value = selectedVoiceEngine;
     if ($("chk-moonshine")) $("chk-moonshine").checked = includeMoonshine;
 
-    if (b.codex_logged_in) selectedRouter = "codex";
-    else if (b.ollama_running) selectedRouter = "ollama";
-    else if (b.lm_studio_running) selectedRouter = "lm_studio";
-    else if (b.openai_configured) selectedRouter = "openai";
-    else if (b.anthropic_configured) selectedRouter = "anthropic";
-    else if (b.gemini_configured) selectedRouter = "gemini";
+    const hasLocalRuntime = Boolean(b.ollama_running || b.lm_studio_running || b.local_llama_running || b.ollama_installed || b.local_llama_bin);
+    if (b.gemini_configured) selectedByomProvider = "gemini";
+    else if (b.anthropic_configured) selectedByomProvider = "anthropic";
+    else if (b.openai_configured) selectedByomProvider = "openai";
+    else if (b.openrouter_configured) selectedByomProvider = "openrouter";
+
+    if (hasLocalRuntime || selectedProfile.startsWith("local_")) selectedRouter = "local_ai";
+    else if (b.gemini_configured || b.anthropic_configured || b.openai_configured || b.openrouter_configured) selectedRouter = "byom_api";
     else if (b.cloudflare_configured) selectedRouter = "cloudflare";
-    else if (b.openrouter_configured) selectedRouter = "openrouter";
-    else if (b.local_llama_running || selectedProfile.startsWith("local_")) selectedRouter = "local_llama";
-    else selectedRouter = "cloudflare";
+    else selectedRouter = "tier0_only";
 
     const rr = data.router_readiness;
     if (rr && $("router-status-badge")) {
-      const ok = rr.ready || b.codex_logged_in;
-      $("router-status-badge").textContent = ok ? "Ready" : "Pick Brain";
-      $("router-status-badge").className = "badge " + (ok ? "ok" : "warn");
+      const localUp = Boolean(b.ollama_running || b.lm_studio_running || b.local_llama_running);
+      const ok = localUp || Boolean(rr.ready);
+      $("router-status-badge").textContent = localUp ? "Local AI Ready" : ok ? "Ready" : "Local Commands Ready";
+      $("router-status-badge").className = "badge " + (ok ? "ok" : "");
       $("router-readiness-title").textContent = rr.title + ": ";
       $("router-readiness-detail").textContent = [rr.detail, rr.action_hint].filter(Boolean).join(" ");
       $("router-readiness-banner").className = "note-banner " + (ok ? "" : "warn");
@@ -349,14 +348,18 @@
     const addSecret = (id, key) => { const v = ($(id)?.value || "").trim(); if (v) secrets[key] = v; };
     addSecret("cf-account", "CLOUDFLARE_ACCOUNT_ID");
     addSecret("cf-token", "CLOUDFLARE_API_TOKEN");
-    addSecret("or-key", "OPENROUTER_API_KEY");
     const byomKey = ($("byom-key")?.value || "").trim();
-    if (byomKey && selectedRouter === "openai") secrets.OPENAI_API_KEY = byomKey;
-    if (byomKey && selectedRouter === "anthropic") secrets.ANTHROPIC_API_KEY = byomKey;
-    if (byomKey && selectedRouter === "gemini") secrets.GEMINI_API_KEY = byomKey;
+    if (byomKey && selectedRouter === "byom_api" && BYOM_ENV_KEYS[selectedByomProvider]) {
+      secrets[BYOM_ENV_KEYS[selectedByomProvider]] = byomKey;
+    }
     const frKey = ($("frontier-key")?.value || "").trim();
     if (frKey) secrets[frKey.startsWith("sk-or-") ? "OPENROUTER_API_KEY" : "GEMINI_PAID_API_KEY"] = frKey;
     addSecret("groq-key", "GROQ_API_KEY");
+
+    const b = scan?.backends || {};
+    const resolvedProvider = selectedRouter === "local_ai"
+      ? (b.ollama_running ? "ollama" : b.lm_studio_running ? "lm_studio" : "local_llama")
+      : (selectedRouter === "byom_api" ? selectedByomProvider : selectedRouter === "codex" ? "tier0_only" : selectedRouter);
 
     const micObj = selectedMicObj();
     try {
@@ -368,7 +371,7 @@
           include_moonshine: selectedVoiceEngine === "moonshine" ? true : includeMoonshine,
           input_device: $("mic-select").value || null,
           allow_bluetooth_hfp: Boolean(micObj && micObj.is_bluetooth_hfp),
-          provider_mode: selectedRouter === "codex" ? "tier0_only" : selectedRouter,
+          provider_mode: resolvedProvider,
           frontier_cap_usd: Number($("frontier-cap").value || 0),
           cache_dir: $("cache-dir-input").value.trim() || customCacheDir || null,
           install_ocu: Boolean($("chk-ocu").checked),
@@ -423,6 +426,7 @@
 
   $("voice-engine-select")?.addEventListener("change", () => { if (!installing) { selectedVoiceEngine = $("voice-engine-select").value; updateVoiceUi(); updateFooterButton(); } });
   $("chk-moonshine")?.addEventListener("change", () => { if (!installing) { includeMoonshine = Boolean($("chk-moonshine").checked); updateVoiceUi(); updateFooterButton(); } });
+  $("byom-provider")?.addEventListener("change", () => { if (!installing) { selectedByomProvider = $("byom-provider").value; updateRouterUi(); } });
   $("mic-select").addEventListener("change", updateMicWarning);
   $("frontier-cap").addEventListener("change", updateFrontierUi);
   $("btn-apply-dir").addEventListener("click", () => { const v = $("cache-dir-input").value.trim(); if (v) { customCacheDir = v; void runScan(v); } });

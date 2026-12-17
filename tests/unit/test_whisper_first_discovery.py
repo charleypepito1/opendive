@@ -287,7 +287,7 @@ def test_doctor_dashboard_voice_states_and_recommended_pc_summary(tmp_path: Path
     assert "Whisper large-v3-turbo not installed yet (best accuracy for natural voice commands)" in v_none["summary"]
     assert v_none["fix"] == "Run: uv run opendive doctor --fix"
 
-    # Full dashboard renders Recommended for Your PC (Closest to Skydive / Freefall)
+    # Full dashboard renders Local-First · Zero Quota recommendation ahead of optional cloud fallback
     dash_text = format_doctor_dashboard(
         cfg,
         report,
@@ -297,8 +297,10 @@ def test_doctor_dashboard_voice_states_and_recommended_pc_summary(tmp_path: Path
     )
     assert "[WARN] Found whisper-server on your PC (/opt/homebrew/bin/whisper-server)" in dash_text
     assert "Fix: Run: uv run opendive doctor --fix" in dash_text
-    assert "Recommended for Your PC (Closest to Skydive / Freefall)" in dash_text
+    assert "Recommended for Your PC (Local-First · Zero Quota)" in dash_text
+    assert "Local First: Whisper large-v3-turbo + Local llama-server (100% Free · Zero Quota)" in dash_text
     assert "open YouTube, play that video, scroll down, reply to this" in dash_text
+    assert "$0 extra" not in dash_text.lower()
     assert "Already ready" in dash_text
     assert "1-click setup" in dash_text
 
@@ -306,6 +308,7 @@ def test_doctor_dashboard_voice_states_and_recommended_pc_summary(tmp_path: Path
         cfg, report, env={"OPENAI_API_KEY": "sk-fake-test"}, probe_local=False, whisper_info=ready_info
     )
     assert snap["voice_stt"]["ok"] is True
+    assert "Local AI" in snap["recommended"]["already_ready"]
     assert "Voice (STT)" in snap["recommended"]["already_ready"]
     assert "Vision Brain" in snap["recommended"]["already_ready"]
     assert warm_stt.find_whisper_server_binary is not None
