@@ -32,23 +32,33 @@
         client.sendHudFocusChanged(true);
       }
     });
-    const activateHudFromHotkey = () => {
+    // Auto-detect Tap (<250 ms = toggle + "thank you") vs Hold (>=250 ms = Push-to-Talk)
+    // without stealing foreground focus from Chrome or the active desktop app.
+    let armedByThisPress = false;
+    tauriEvent?.listen("hotkey-ctrl-space", () => {
       const current = hud.getState();
-      if (current.commandOpen && current.isHudFocused) {
-        hud.setCommand(false);
-        if (current.state === "ARMED") client.sendAbortRequest("hotkey");
-        else client.sendHudFocusChanged(false);
-        return;
+      if (current.daemonState === "IDLE") {
+        armedByThisPress = true;
+        client.sendVoiceTrigger("arm");
+      } else if (current.daemonState === "ARMED") {
+        armedByThisPress = false;
+        client.sendVoiceTrigger("toggle");
+      } else {
+        armedByThisPress = false;
+        client.sendAbortRequest("hotkey");
       }
-      hud.focus();
-      hud.setCommand(true);
-      client.sendHudFocusChanged(true);
-    };
-    tauriEvent?.listen("hotkey-ctrl-space", activateHudFromHotkey);
+    });
+    tauriEvent?.listen("hotkey-ctrl-space-release", ({ payload }) => {
+      if (payload === "ptt_release" && armedByThisPress) {
+        client.sendVoiceTrigger("ptt_release");
+      }
+      armedByThisPress = false;
+    });
+    const tauriInvoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
     tauriEvent?.listen("tray-show-hud", () => {
+      if (typeof tauriInvoke === "function") Promise.resolve(tauriInvoke("set_hud_focus", { focused: true })).catch(() => {});
       hud.focus();
       hud.setCommand(true);
-      client.sendHudFocusChanged(true);
     });
     tauriEvent?.listen("tray-abort", () => {
       client.sendAbortRequest("user_click");

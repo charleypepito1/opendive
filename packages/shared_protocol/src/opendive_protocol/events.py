@@ -212,6 +212,16 @@ class ModeChangedEvent(StrictProtocolModel):
     reason: str = ""
 
 
+class StatusUpdateEvent(StrictProtocolModel):
+    """Optimistic live progress update shown on hud-pill before/during blocking steps."""
+
+    type: Literal["status_update"] = "status_update"
+    phase: str
+    detail: str
+    step_index: int | None = Field(default=None, ge=1)
+    total_steps: int | None = Field(default=None, ge=1)
+
+
 ServerEvent = Annotated[
     StateChangedEvent
     | AudioLevelEvent
@@ -223,7 +233,8 @@ ServerEvent = Annotated[
     | QaAnswerEvent
     | BlindfoldStatusEvent
     | ActionResultEvent
-    | ModeChangedEvent,
+    | ModeChangedEvent
+    | StatusUpdateEvent,
     Field(discriminator="type"),
 ]
 
@@ -271,12 +282,20 @@ class SetModeEvent(StrictProtocolModel):
     scoped_app: str | None = None
 
 
+class VoiceTriggerEvent(StrictProtocolModel):
+    """Explicit voice trigger lifecycle from hotkey (supports tap-toggle and push-to-talk)."""
+
+    type: Literal["voice_trigger"] = "voice_trigger"
+    action: Literal["arm", "ptt_release", "toggle", "cancel"]
+
+
 ClientEvent = Annotated[
     TypedCommandEvent
     | ConfirmDecisionEvent
     | AbortRequestEvent
     | HudFocusChangedEvent
-    | SetModeEvent,
+    | SetModeEvent
+    | VoiceTriggerEvent,
     Field(discriminator="type"),
 ]
 
@@ -292,11 +311,13 @@ WsEvent = Annotated[
     | BlindfoldStatusEvent
     | ActionResultEvent
     | ModeChangedEvent
+    | StatusUpdateEvent
     | TypedCommandEvent
     | ConfirmDecisionEvent
     | AbortRequestEvent
     | HudFocusChangedEvent
-    | SetModeEvent,
+    | SetModeEvent
+    | VoiceTriggerEvent,
     Field(discriminator="type"),
 ]
 

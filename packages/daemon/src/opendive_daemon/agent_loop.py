@@ -16,9 +16,11 @@ from opendive_daemon.agent_backends import (
     run_qa_turn,
 )
 from opendive_daemon.app_notes import AppNotesStore
+from opendive_daemon.browser_bridge import BrowserBridgeServer
 from opendive_daemon.telemetry import LatencyLogger
 from opendive_daemon.visual_executor import run_visual_task
 from opendive_mcp.ax_pruner import prune_ax_snapshot
+from opendive_mcp.codex_app_server import close_all_codex_clients, warm_start_codex_client
 from opendive_mcp.line_parser import build_byom_planner_endpoints
 from opendive_mcp.ocu_client import OcuClient
 from opendive_mcp.planner_llm import PlannerLlmClient, PlannerLlmError
@@ -64,6 +66,7 @@ class LiveAgentLoop:
         adapter: OSAdapter | None = None,
         ocu_client: OcuClient | None = None,
         playwright_client: PlaywrightClient | None = None,
+        browser_bridge: BrowserBridgeServer | None = None,
         qa_engine: ScreenQaEngine | None = None,
         steerer: MidTaskSteerer | None = None,
         vision_budget: FrontierBurstBudget | None = None,
@@ -80,6 +83,7 @@ class LiveAgentLoop:
         self._adapter = adapter
         self._ocu = ocu_client
         self._playwright = playwright_client
+        self.browser_bridge = browser_bridge
         self._qa_engine = qa_engine
         self.steerer = steerer or MidTaskSteerer()
         self.vision_budget = vision_budget or FrontierBurstBudget(self.config.vision)
@@ -142,7 +146,19 @@ class LiveAgentLoop:
         except Exception:
             return None
 
+    async def warm_start_vision(self) -> bool:
+        """Pre-warm persistent ``codex app-server`` in background while user speaks."""
+        ep = resolve_vision_planner_endpoint(self.config, probe_local=False)
+        if ep is not None and ep.wire_format == "codex_cli":
+            return await warm_start_codex_client(ep.url)
+        return False
+
     async def close(self) -> None:
+        if self._visual_planner is not None:
+            with contextlib.suppress(Exception):
+                await self._visual_planner.close()
+        with contextlib.suppress(Exception):
+            await close_all_codex_clients()
         if self._ocu is not None and self._ocu_started:
             with contextlib.suppress(Exception):
                 await self._ocu.close()
@@ -265,6 +281,27 @@ class LiveAgentLoop:
         notes = self.app_notes.get_for_app(probe.active_app)
         goal = utterance if not notes else f"{utterance}\nApp notes: {'; '.join(notes)}"
 
+        # Turbo Browser Mode: try zero-screenshot loopback MV3 DOM bridge first on browser tabs.
+        if (
+            self.browser_bridge is not None
+            and self.browser_bridge.is_connected
+            and mode != ExecutionMode.DRY_RUN
+            and self._is_browser_probe(probe)
+        ):
+            with contextlib.suppress(Exception):
+                fast_dom = await self.browser_bridge.try_fast_browser_goal(
+                    utterance, probe, safety=self.config.safety, adapter=self._adapter
+                )
+                if fast_dom is not None:
+                    dom_ok, dom_msg = fast_dom
+                    return AgentRunResult(
+                        status="ok" if dom_ok else "blocked",
+                        message=dom_msg,
+                        tier=ExecutionTier.TIER2,
+                        steps_taken=1,
+                        history=[dom_msg],
+                    )
+
         # Prefer the universal multimodal Vision+Native-OS loop whenever a Vision model
         # (Cloud BYOM key or local Ollama/LM Studio Vision) is available, unless a text
         # planner was explicitly injected for deterministic AX-only testing.
@@ -273,6 +310,7 @@ class LiveAgentLoop:
             v_ep = resolve_vision_planner_endpoint(self.config, probe_local=True)
             if v_ep is not None:
                 v_planner = VisualPlannerClient(v_ep)
+                self._visual_planner = v_planner
         if v_planner is not None:
             return await run_visual_task(
                 goal,

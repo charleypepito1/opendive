@@ -161,21 +161,36 @@ mod fallback {
     use super::{HUD_FOCUS_CHANGED_EVENT, HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT};
     use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-    pub fn configure_overlay_panels<R: Runtime>(_app: &AppHandle<R>) -> Result<(), String> {
-        Ok(())
+    pub fn configure_overlay_panels<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            return crate::panel_win::configure_windows_overlay(app);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = app;
+            Ok(())
+        }
     }
 
     pub fn show_hud_panel<R: Runtime>(app: &AppHandle<R>, make_key: bool) -> Result<(), String> {
-        let window = app
-            .get_webview_window(HUD_PILL_LABEL)
-            .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
-        let _ = window.unminimize();
-        window.show().map_err(|err| err.to_string())?;
-        if make_key {
-            window.set_focus().map_err(|err| err.to_string())?;
-            let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, true);
+        #[cfg(target_os = "windows")]
+        {
+            return crate::panel_win::show_hud_panel_win(app, make_key);
         }
-        Ok(())
+        #[cfg(not(target_os = "windows"))]
+        {
+            let window = app
+                .get_webview_window(HUD_PILL_LABEL)
+                .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+            let _ = window.unminimize();
+            window.show().map_err(|err| err.to_string())?;
+            if make_key {
+                window.set_focus().map_err(|err| err.to_string())?;
+                let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, true);
+            }
+            Ok(())
+        }
     }
 
     pub fn hide_hud_panel<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -190,18 +205,25 @@ mod fallback {
         app: &AppHandle<R>,
         focused: bool,
     ) -> Result<(), String> {
-        let window = app
-            .get_webview_window(HUD_PILL_LABEL)
-            .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
-        if focused {
-            window.show().map_err(|err| err.to_string())?;
-            window.set_focus().map_err(|err| err.to_string())?;
-            let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, true);
-        } else {
-            let _ = app.emit_to(HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT, ());
-            let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, false);
+        #[cfg(target_os = "windows")]
+        {
+            return crate::panel_win::set_hud_panel_focus_win(app, focused);
         }
-        Ok(())
+        #[cfg(not(target_os = "windows"))]
+        {
+            let window = app
+                .get_webview_window(HUD_PILL_LABEL)
+                .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+            if focused {
+                window.show().map_err(|err| err.to_string())?;
+                window.set_focus().map_err(|err| err.to_string())?;
+                let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, true);
+            } else {
+                let _ = app.emit_to(HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT, ());
+                let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, false);
+            }
+            Ok(())
+        }
     }
 }
 

@@ -34,6 +34,7 @@ from opendive_audio.moonshine_stt import (
     sanitize_keyterms,
     validate_moonshine_model_dir,
 )
+from opendive_audio.noise_escape import NoiseEscapeTracker, rms_dbfs
 from opendive_audio.smart_turn import (
     SmartTurnV3,
     TurnPrediction,
@@ -47,6 +48,12 @@ from opendive_audio.speech_branch import (
     SpeechBranch,
     UtteranceResult,
     default_silero_vad_path,
+)
+from opendive_audio.warm_stt import (
+    HybridStreamingTranscriber,
+    WarmWhisperServerTranscriber,
+    encode_wav_bytes,
+    find_whisper_server_binary,
 )
 from opendive_audio.whisper_stt import (
     WhisperCppTranscriber,
@@ -63,9 +70,11 @@ __all__ = [
     "DuplexAudioStream",
     "EarconKind",
     "FrameRechunker",
+    "HybridStreamingTranscriber",
     "LazyKokoroTts",
     "MoonshineArchName",
     "MoonshineTranscriberWrapper",
+    "NoiseEscapeTracker",
     "OptionalWakeWordDetector",
     "SileroVadOnnx",
     "SmartTurnV3",
@@ -76,6 +85,7 @@ __all__ = [
     "Stage1Result",
     "TurnPrediction",
     "UtteranceResult",
+    "WarmWhisperServerTranscriber",
     "WhisperCppTranscriber",
     "YamnetOnnxScorer",
     "coerce_1d_int16",
@@ -83,11 +93,14 @@ __all__ = [
     "default_silero_vad_path",
     "default_smart_turn_path",
     "earcon_cache_bytes",
+    "encode_wav_bytes",
     "extract_whisper_log_mel",
     "find_whisper_cli_and_model",
+    "find_whisper_server_binary",
     "is_bluetooth_hfp",
     "is_builtin_device",
     "is_wired_usb_device",
+    "rms_dbfs",
     "sanitize_keyterms",
     "select_pinned_devices",
     "synthesize_earcon",

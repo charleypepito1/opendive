@@ -682,6 +682,59 @@
       "title": "StateChangedEvent",
       "type": "object"
     },
+    "StatusUpdateEvent": {
+      "additionalProperties": false,
+      "description": "Optimistic live progress update shown on hud-pill before/during blocking steps.",
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "phase": {
+          "title": "Phase",
+          "type": "string"
+        },
+        "step_index": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step Index"
+        },
+        "total_steps": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Total Steps"
+        },
+        "type": {
+          "const": "status_update",
+          "default": "status_update",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "phase",
+        "detail"
+      ],
+      "title": "StatusUpdateEvent",
+      "type": "object"
+    },
     "Tier0FlashEvent": {
       "additionalProperties": false,
       "description": "Instant offline fast-path feedback badge for Tier 0 commands.",
@@ -799,6 +852,34 @@
       ],
       "title": "TypedCommandEvent",
       "type": "object"
+    },
+    "VoiceTriggerEvent": {
+      "additionalProperties": false,
+      "description": "Explicit voice trigger lifecycle from hotkey (supports tap-toggle and push-to-talk).",
+      "properties": {
+        "action": {
+          "enum": [
+            "arm",
+            "ptt_release",
+            "toggle",
+            "cancel"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "type": {
+          "const": "voice_trigger",
+          "default": "voice_trigger",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "action"
+      ],
+      "title": "VoiceTriggerEvent",
+      "type": "object"
     }
   },
   "$id": "https://opendive.dev/schemas/ws_events.v1.schema.json",
@@ -822,9 +903,11 @@
           "qa_answer": "#/$defs/QaAnswerEvent",
           "set_mode": "#/$defs/SetModeEvent",
           "state_changed": "#/$defs/StateChangedEvent",
+          "status_update": "#/$defs/StatusUpdateEvent",
           "tier0_flash": "#/$defs/Tier0FlashEvent",
           "transcript_update": "#/$defs/TranscriptUpdateEvent",
-          "typed_command": "#/$defs/TypedCommandEvent"
+          "typed_command": "#/$defs/TypedCommandEvent",
+          "voice_trigger": "#/$defs/VoiceTriggerEvent"
         },
         "propertyName": "type"
       },
@@ -863,6 +946,9 @@
           "$ref": "#/$defs/ModeChangedEvent"
         },
         {
+          "$ref": "#/$defs/StatusUpdateEvent"
+        },
+        {
           "$ref": "#/$defs/TypedCommandEvent"
         },
         {
@@ -876,6 +962,9 @@
         },
         {
           "$ref": "#/$defs/SetModeEvent"
+        },
+        {
+          "$ref": "#/$defs/VoiceTriggerEvent"
         }
       ],
       "title": "Event"

@@ -20,6 +20,7 @@ export const SERVER_EVENT_TYPES = Object.freeze([
   "blindfold_status",
   "action_result",
   "mode_changed",
+  "status_update",
 ]);
 
 export const CLIENT_EVENT_TYPES = Object.freeze([
@@ -28,6 +29,7 @@ export const CLIENT_EVENT_TYPES = Object.freeze([
   "abort_request",
   "hud_focus_changed",
   "set_mode",
+  "voice_trigger",
 ]);
 
 const DEFAULT_RECONNECT_BASE_MS = 250;
@@ -72,6 +74,11 @@ export function createHudFocusChangedEvent(focused) {
 /** @param {"dry_run" | "background" | "drive" | "guide"} mode @param {string | null} [scopedApp] */
 export function createSetModeEvent(mode, scopedApp = null) {
   return { type: "set_mode", mode, scoped_app: scopedApp };
+}
+
+/** @param {"arm" | "ptt_release" | "toggle" | "cancel"} action */
+export function createVoiceTriggerEvent(action) {
+  return { type: "voice_trigger", action };
 }
 
 /**
@@ -252,6 +259,11 @@ export class OpenDiveWsClient {
   /** @param {"dry_run" | "background" | "drive" | "guide"} mode @param {string | null} [scopedApp] */
   sendSetMode(mode, scopedApp = null) {
     return this.sendEvent(createSetModeEvent(mode, scopedApp));
+  }
+
+  /** @param {"arm" | "ptt_release" | "toggle" | "cancel"} action */
+  sendVoiceTrigger(action) {
+    return this.sendEvent(createVoiceTriggerEvent(action));
   }
 
   /** Allow local preview harnesses or devtools to replay a strict WsEnvelope. */

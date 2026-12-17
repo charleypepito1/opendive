@@ -74,7 +74,8 @@ class AudioConfig(StrictProtocolModel):
     ort_intra_op_threads: int = Field(default=1, ge=1)
     ort_inter_op_threads: int = Field(default=1, ge=1)
     moonshine_arch: Literal["small_streaming", "tiny_streaming"] = "small_streaming"
-    stt_engine: Literal["auto", "whisper_cpp", "moonshine"] = "auto"
+    stt_engine: Literal["auto", "hybrid", "whisper_server", "whisper_cpp", "moonshine"] = "auto"
+    bypass_ns_for_stt: bool = True
     keyterm_boost: float = Field(default=2.0, ge=0.0, le=4.5)
     kokoro_quant: Literal["int8"] = "int8"
     kokoro_unload_idle_s: int = Field(default=60, ge=0)
@@ -120,6 +121,7 @@ class RouterConfig(StrictProtocolModel):
     byom_model: str | None = None
     byom_base_url: str | None = None
     ollama_disable_thinking: bool = True
+    skip_systemone_on_explicit_trigger: bool = True
     model_thresholds: dict[str, ModelThresholds] = Field(
         default_factory=default_model_thresholds
     )
@@ -156,6 +158,8 @@ class McpConfig(StrictProtocolModel):
     """Supervised MCP subprocess settings (`ocu mcp` and `@playwright/mcp`)."""
 
     browser_mode: Literal["managed", "extension", "cdp"] = "managed"
+    browser_bridge_enabled: bool = True
+    browser_bridge_port: int = Field(default=18766, ge=0, le=65535)
     cdp_endpoint: str | None = None
     ocu_disable_app_agent_proxy: bool = True
     ocu_visual_cursor: bool = False
@@ -172,6 +176,9 @@ class VisionConfig(StrictProtocolModel):
 
     enabled: bool = True
     letterbox_size: int = Field(default=1024, ge=512, le=2048)
+    jpeg_max_edge: int = Field(default=1280, ge=512, le=2048)
+    jpeg_quality: int = Field(default=80, ge=40, le=95)
+    prefer_jpeg: bool = True
     zoom_crop_enabled: bool = True
     local_vlm_model: str = "qwen3-vl-2b"
     frontier_burst_monthly_cap_usd: float = Field(default=0.0, ge=0.0)

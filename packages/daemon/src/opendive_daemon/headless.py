@@ -32,6 +32,7 @@ from opendive_protocol.events import (
     RiskTier,
     ScreenRect,
     StateChangedEvent,
+    StatusUpdateEvent,
     TriggerSource,
 )
 from opendive_router import (
@@ -525,6 +526,46 @@ class HeadlessDaemon:
             TriggerSource.HOTKEY, TriggerSource.CLAP, TriggerSource.TYPED, TriggerSource.CLI,
         }
         blindfolded = check_blindfold(probe, blindfold_config_from_safety(self.config.safety)).blocked
+        if (
+            explicit_trigger
+            and self.config.router.skip_systemone_on_explicit_trigger
+            and self.agent_loop is not None
+        ):
+            router_ms = (time.perf_counter() - t_route) * 1000.0
+            if blindfolded:
+                return self._finish_routing(
+                    status="rejected", reason="sensitive_app_blindfold", utterance=cleaned,
+                    tier="system1", stt_ms=stt_ms, router_ms=router_ms, started=started,
+                    stage="rejected",
+                )
+            destructive, rule_name = is_destructive_utterance(cleaned)
+            if destructive:
+                red_plan = build_escalated_plan(
+                    cleaned, tier=ExecutionTier.TIER2, risk=RiskTier.RED,
+                    trigger_source=trigger_source,
+                    summary=f"Destructive command ({rule_name}): {cleaned}",
+                    requires_confirmation=True,
+                )
+                decision = check_plan_safety(red_plan, probe, self.config.safety)
+                return self._pause_for_confirmation(
+                    red_plan, decision, probe, trigger_source=trigger_source,
+                    stt_ms=stt_ms, router_ms=router_ms, started=started,
+                )
+            lower_q = cleaned.lower()
+            is_qa = lower_q.endswith("?") or lower_q.startswith(
+                ("what's on", "what is on", "read the screen", "what does this say", "summarize this")
+            )
+            direct_tier = ExecutionTier.QA if is_qa else ExecutionTier.TIER2
+            self._emit(
+                StatusUpdateEvent(
+                    phase="thinking",
+                    detail=f"Checking {probe.active_app or 'screen'}…",
+                )
+            )
+            return self._run_live_agent(
+                cleaned, probe, tier=direct_tier, trigger_source=trigger_source,
+                stt_ms=stt_ms, router_ms=router_ms, started=started,
+            )
         if self.systemone_client is not None:
             try:
                 outcome = self.systemone_client.route_sync(probe)

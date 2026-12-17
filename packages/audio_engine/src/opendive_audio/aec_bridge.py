@@ -65,12 +65,14 @@ class SplitAecBridge:
         min_erle_frames: int = 20,
         low_erle_threshold_db: float = 8.0,
         chime_tail_ms: int = 150,
+        bypass_ns_for_stt: bool = False,
     ) -> None:
         self._cfg = cfg or AudioConfig()
         self.sample_rate: int = self._cfg.sample_rate
         self.blocksize: int = self._cfg.blocksize
         self.stream_delay_ms: int = self._cfg.stream_delay_ms
         self.aec_mode: AecMode = self._cfg.aec_mode
+        self.bypass_ns_for_stt: bool = bool(bypass_ns_for_stt)
 
         self._low_erle_threshold_db = low_erle_threshold_db
         self._min_erle_frames = max(1, min_erle_frames)
@@ -183,11 +185,24 @@ class SplitAecBridge:
             )
 
         # Default: aec_mode == "webrtc"
+        far_active = chime_active or bool(np.any(far_1d))
+        if self.bypass_ns_for_stt and not far_active:
+            # Clean raw PCM pass-through when no speaker playback needs echo cancellation.
+            return SplitAudioFrame(
+                branch_a=near_1d.copy(),
+                branch_b=near_1d.copy(),
+                erle_db=None,
+                chime_muted=False,
+            )
+
         stage1_raw = self._stage1.process(near_1d, far_1d)
         branch_a_out = coerce_1d_int16(np.asarray(stage1_raw), self.blocksize, name="branch_a")
 
-        branch_b_raw = self._branch_b.process(branch_a_out)
-        branch_b_out = coerce_1d_int16(np.asarray(branch_b_raw), self.blocksize, name="branch_b")
+        if self.bypass_ns_for_stt:
+            branch_b_out = branch_a_out.copy()
+        else:
+            branch_b_raw = self._branch_b.process(branch_a_out)
+            branch_b_out = coerce_1d_int16(np.asarray(branch_b_raw), self.blocksize, name="branch_b")
 
         erle_db = self._update_erle(near_1d, far_1d, branch_a_out)
         return SplitAudioFrame(

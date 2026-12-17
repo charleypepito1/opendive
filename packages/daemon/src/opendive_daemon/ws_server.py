@@ -41,6 +41,7 @@ from opendive_protocol.events import (
     ServerEvent,
     SetModeEvent,
     TypedCommandEvent,
+    VoiceTriggerEvent,
     WsEnvelope,
 )
 
@@ -57,6 +58,7 @@ CLIENT_EVENT_TYPES: tuple[type[Any], ...] = (
     AbortRequestEvent,
     HudFocusChangedEvent,
     SetModeEvent,
+    VoiceTriggerEvent,
 )
 
 ClientEventCallback = Callable[[ClientEvent], Awaitable[None] | None]

@@ -10,11 +10,14 @@
 //!   to `hud-pill` frontend focus and is NEVER registered globally).
 
 pub mod panel_macos;
+pub mod panel_win;
 pub mod setup;
 pub mod sidecar;
 pub mod tray;
 
 use std::env;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
@@ -33,6 +36,11 @@ pub const GLOBAL_HOTKEY_LABEL: &str = "Ctrl+Space";
 
 /// Tauri event emitted to `hud-pill` when the user presses global `Ctrl+Space`.
 pub const GLOBAL_HOTKEY_EVENT: &str = "hotkey-ctrl-space";
+
+/// Tauri event emitted to `hud-pill` when the user releases global `Ctrl+Space` (tap vs PTT hold).
+pub const GLOBAL_HOTKEY_RELEASE_EVENT: &str = "hotkey-ctrl-space-release";
+
+const PTT_HOLD_THRESHOLD_MS: u128 = 250;
 
 const HUD_PILL_WIDTH: f64 = 160.0;
 const HUD_PILL_HEIGHT: f64 = 28.0;
@@ -177,12 +185,36 @@ fn configure_window_geometry(app: &AppHandle) -> Result<(), String> {
 
 fn register_global_ctrl_space(app: &AppHandle) -> Result<(), String> {
     // SPEC §3.4 / §3.6: register ONLY Ctrl+Space as an OS-global shortcut.
+    // Auto-detect Tap (<250 ms = toggle + "thank you") vs Hold (>=250 ms = Push-to-Talk)
+    // WITHOUT stealing foreground focus from Chrome or the active desktop app.
     let ctrl_space = Shortcut::new(Some(Modifiers::CONTROL), Code::Space);
+    let pressed_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     app.global_shortcut()
-        .on_shortcut(ctrl_space, |app_handle, _shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                let _ = show_hud_panel(app_handle, true);
-                let _ = app_handle.emit_to(HUD_PILL_LABEL, GLOBAL_HOTKEY_EVENT, ());
+        .on_shortcut(ctrl_space, move |app_handle, _shortcut, event| {
+            match event.state {
+                ShortcutState::Pressed => {
+                    if let Ok(mut guard) = pressed_at.lock() {
+                        if guard.is_none() {
+                            *guard = Some(Instant::now());
+                            let _ = show_hud_panel(app_handle, false);
+                            let _ = app_handle.emit_to(HUD_PILL_LABEL, GLOBAL_HOTKEY_EVENT, "pressed");
+                        }
+                    }
+                }
+                ShortcutState::Released => {
+                    let held_ms = pressed_at
+                        .lock()
+                        .ok()
+                        .and_then(|mut g| g.take())
+                        .map(|t| t.elapsed().as_millis())
+                        .unwrap_or(0);
+                    let kind = if held_ms >= PTT_HOLD_THRESHOLD_MS {
+                        "ptt_release"
+                    } else {
+                        "tap"
+                    };
+                    let _ = app_handle.emit_to(HUD_PILL_LABEL, GLOBAL_HOTKEY_RELEASE_EVENT, kind);
+                }
             }
         })
         .map_err(|err| format!("failed to register global {} shortcut: {}", GLOBAL_HOTKEY_LABEL, err))

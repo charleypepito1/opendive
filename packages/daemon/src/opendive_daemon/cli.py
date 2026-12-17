@@ -84,8 +84,10 @@ def build_parser() -> argparse.ArgumentParser:
     replay_p = subparsers.add_parser("replay", help="Inspect a Six-Clocks JSONL trace file.")
     replay_p.add_argument("trace", type=Path, help="Path to JSONL trace log.")
 
-    bench_p = subparsers.add_parser("bench", help="Compute Six-Clocks p50/p95 latency benchmarks from a JSONL trace.")
-    bench_p.add_argument("trace", type=Path, help="Path to JSONL trace log.")
+    bench_p = subparsers.add_parser("bench", help="Run live Snappy v2 micro-benchmarks or summarize a JSONL trace.")
+    bench_p.add_argument("trace", type=Path, nargs="?", default=None, help="Optional JSONL trace log to summarize.")
+    bench_p.add_argument("--config", type=Path, default=None, help="Path to config.toml.")
+    bench_p.add_argument("--iterations", type=int, default=20, help="Benchmark iterations.")
     bench_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON benchmark summary.")
 
     clap_p = subparsers.add_parser(
@@ -288,10 +290,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "bench":
         import json as _json
 
-        from opendive_daemon.telemetry import load_jsonl_records, summarize_six_clocks
+        if args.trace is not None:
+            from opendive_daemon.telemetry import load_jsonl_records, summarize_six_clocks
 
-        summary = summarize_six_clocks(load_jsonl_records(args.trace))
-        print(_json.dumps(summary, indent=2))
+            summary = summarize_six_clocks(load_jsonl_records(args.trace))
+            print(_json.dumps(summary, indent=2))
+            return EXIT_OK
+        from opendive_daemon.bench import (
+            dump_benchmark_json,
+            format_benchmark_report,
+            run_benchmark,
+        )
+        from opendive_daemon.user_config import resolve_default_config_path
+
+        cfg_path = resolve_default_config_path(args.config)
+        cfg = load_config(cfg_path) if cfg_path is not None else OpenDiveConfig()
+        report = run_benchmark(cfg, iterations=int(args.iterations))
+        print(dump_benchmark_json(report) if args.as_json else format_benchmark_report(report))
         return EXIT_OK
 
     if args.command == "calibrate-clap":

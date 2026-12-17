@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import time
 from dataclasses import dataclass
 
@@ -94,11 +95,33 @@ def mask_outside_window(
     return masked
 
 
+def image_to_jpeg_bytes(
+    image: Image.Image,
+    *,
+    max_edge: int = 1280,
+    quality: int = 80,
+) -> bytes:
+    """Downscale to ``max_edge`` (preserving aspect ratio) and encode as in-memory JPEG."""
+    rgb = image.convert("RGB")
+    w, h = rgb.size
+    longest = max(w, h)
+    if max_edge > 0 and longest > max_edge:
+        scale = max_edge / float(longest)
+        rgb = rgb.resize(
+            (max(1, round(w * scale)), max(1, round(h * scale))),
+            Image.Resampling.BILINEAR,
+        )
+    buf = io.BytesIO()
+    rgb.save(buf, format="JPEG", quality=max(40, min(95, int(quality))), optimize=True)
+    return buf.getvalue()
+
+
 __all__ = [
     "DEFAULT_DIFF_THRESHOLD",
     "DEFAULT_HEARTBEAT_S",
     "THUMBNAIL_SIZE",
     "ChangeGate",
     "ChangeGateDecision",
+    "image_to_jpeg_bytes",
     "mask_outside_window",
 ]

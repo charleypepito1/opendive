@@ -5,37 +5,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import math
-import queue
 import signal
 import sys
 import threading
-import time
 from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
-from opendive_audio import (
-    ClapDetector,
-    DuplexAudioStream,
-    EarconKind,
-    LazyKokoroTts,
-    MoonshineTranscriberWrapper,
-    SileroVadOnnx,
-    SmartTurnV3,
-    SpeechBranch,
-    SplitAecBridge,
-    YamnetOnnxScorer,
-    default_moonshine_model_dir,
-    default_silero_vad_path,
-    default_smart_turn_path,
-    synthesize_earcon,
-)
-from opendive_audio.moonshine_stt import cache_models_root
+from opendive_audio import ClapDetector, DuplexAudioStream, SpeechBranch
 from opendive_daemon.agent_loop import LiveAgentLoop
+from opendive_daemon.audio_bootstrap import build_local_audio_components
+from opendive_daemon.audio_runner import AudioPipelineRunner
+from opendive_daemon.browser_bridge import BrowserBridgeServer
 from opendive_daemon.diag_log import close_daemon_log, init_daemon_log, log_diag
 from opendive_daemon.headless import HeadlessDaemon
 from opendive_daemon.local_llm_manager import LocalLlamaManager, diagnose_router_readiness
@@ -54,7 +35,6 @@ from opendive_protocol.config import OpenDiveConfig, load_config, load_macros
 from opendive_protocol.events import (
     AbortRequestEvent,
     ActionResultEvent,
-    AudioLevelEvent,
     ClientEvent,
     ConfirmDecisionEvent,
     DaemonState,
@@ -64,293 +44,11 @@ from opendive_protocol.events import (
     ModeChangedEvent,
     ServerEvent,
     SetModeEvent,
-    TranscriptUpdateEvent,
     TriggerSource,
     TypedCommandEvent,
+    VoiceTriggerEvent,
 )
 from opendive_router import StructuredChatRouter, SystemOneClient
-
-
-class AudioPipelineRunner:
-    """Binds ``DuplexAudioStream -> SplitAecBridge -> ClapDetector + SpeechBranch -> HeadlessDaemon``."""
-
-    def __init__(
-        self,
-        daemon: HeadlessDaemon,
-        *,
-        stream: DuplexAudioStream | None = None,
-        aec_bridge: SplitAecBridge | None = None,
-        clap_detector: ClapDetector | None = None,
-        speech_branch: SpeechBranch | None = None,
-        tts: LazyKokoroTts | None = None,
-        enable_earcons: bool = True,
-    ) -> None:
-        self.daemon = daemon
-        self.stream = stream
-        self.aec_bridge = aec_bridge or SplitAecBridge(daemon.config.audio)
-        self.clap_detector = clap_detector
-        self.speech_branch = speech_branch
-        self.tts = tts or LazyKokoroTts(daemon.config.audio)
-        self.enable_earcons = enable_earcons
-        self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="opendive-audio")
-        self._dispatch_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="opendive-dispatch")
-        self._stop_event = threading.Event()
-        self._pump_thread: threading.Thread | None = None
-        self._frames_processed = 0
-        self._armed_since_monotonic: float | None = None
-        self._last_speech_monotonic: float = 0.0
-
-    @property
-    def frames_processed(self) -> int:
-        return self._frames_processed
-
-    def play_earcon(self, kind: EarconKind) -> None:
-        if not self.enable_earcons or self.stream is None:
-            return
-        pcm = synthesize_earcon(kind, sample_rate=self.daemon.config.audio.sample_rate)
-        self.stream.enqueue_playback(pcm)
-
-    def reset_arm_timer(self) -> None:
-        now = time.monotonic()
-        self._armed_since_monotonic = now
-        self._last_speech_monotonic = now
-
-    def process_frame_pair(self, near_160: np.ndarray, far_160: np.ndarray) -> None:
-        """Process one 10 ms full-duplex frame pair through AEC3, Branch A, and Branch B."""
-        split = self.aec_bridge.process(near_160, far_160)
-        self._frames_processed += 1
-
-        if self.clap_detector is not None:
-            clap_evt = self.clap_detector.process_frame(split.branch_a)
-            if clap_evt is not None:
-                prev = self.daemon.fsm.state
-                self.daemon.on_double_clap()
-                if prev == DaemonState.IDLE:
-                    self.reset_arm_timer()
-                self.play_earcon("arm" if prev == DaemonState.IDLE else "abort")
-
-        if self.speech_branch is not None:
-            cur_state = self.daemon.fsm.state
-            if cur_state == DaemonState.ARMED:
-                now = time.monotonic()
-                if self._armed_since_monotonic is None:
-                    self._armed_since_monotonic = now
-                    self._last_speech_monotonic = now
-                if getattr(self.speech_branch, "_speech_active", False):
-                    self._last_speech_monotonic = now
-                elif (now - self._last_speech_monotonic) >= float(
-                    self.daemon.config.audio.armed_silence_timeout_s
-                ):
-                    log_diag("audio: armed_silence_timeout -> aborting ARMED")
-                    self._armed_since_monotonic = None
-                    self.daemon.on_abort("armed_silence_timeout")
-                    cur_state = self.daemon.fsm.state
-            else:
-                self._armed_since_monotonic = None
-
-            if (
-                cur_state in {DaemonState.ARMED, DaemonState.DICTATING}
-                and self._frames_processed % 3 == 0
-            ):
-                self._emit_audio_level(split.branch_b)
-            was_speech_active = bool(getattr(self.speech_branch, "_speech_active", False))
-            utterances = (
-                self.speech_branch.process_frame(
-                    split.branch_b, cur_state, raw_frame_160=near_160
-                )
-                if isinstance(self.speech_branch, SpeechBranch)
-                else self.speech_branch.process_frame(split.branch_b, cur_state)
-            )
-            now_speech_active = bool(getattr(self.speech_branch, "_speech_active", False))
-            if (
-                cur_state == DaemonState.ARMED
-                and self.daemon.fsm.state == DaemonState.ARMED
-                and was_speech_active
-                and not now_speech_active
-                and not utterances
-            ):
-                dbg = getattr(getattr(self.speech_branch, "transcriber", None), "last_debug", "")
-                log_diag(f"audio: empty_transcript -> aborting ARMED ({dbg})")
-                self._armed_since_monotonic = None
-                self.daemon.on_abort("empty_transcript")
-                self.play_earcon("unclear")
-                if self.daemon.on_event is not None:
-                    self.daemon.on_event(
-                        ActionResultEvent(
-                            action_id="empty-voice",
-                            status="rejected",
-                            message="Didn't catch that — speak clearly or run `opendive doctor` to check mic",
-                            tier=ExecutionTier.TIER1,
-                            latency_ms=0.0,
-                        )
-                    )
-            for utt in utterances:
-                log_diag(f"audio: utterance={utt.text!r} stt_ms={utt.stt_ms:.1f}")
-                self._armed_since_monotonic = None
-                if self.daemon.on_event is not None:
-                    self.daemon.on_event(
-                        TranscriptUpdateEvent(
-                            text=utt.text,
-                            is_final=True,
-                            source=utt.trigger_source,
-                            latency_ms=max(0.0, float(utt.stt_ms)),
-                        )
-                    )
-                if self.stream is not None:
-                    # Run daemon execution off the audio pump so frames never back up & stutter.
-                    self._dispatch_executor.submit(self._dispatch_utterance, utt)
-                else:
-                    self._dispatch_utterance(utt)
-
-        if self._frames_processed % 100 == 0:
-            self.tts.unload_if_idle()
-            if self.daemon.fsm.state == DaemonState.IDLE:
-                from opendive_os.native_actions import remember_foreground_window
-
-                remember_foreground_window()
-
-    def _dispatch_utterance(self, utt: Any) -> None:
-        try:
-            outcome = self.daemon.on_utterance(
-                utt.text,
-                utt.trigger_source,
-                stt_ms=utt.stt_ms,
-            )
-            log_diag(f"dispatch_done: status={outcome.status} tier={outcome.tier} msg={outcome.message!r}")
-            if outcome.status in {"executed", "dictated"}:
-                self.play_earcon("confirm")
-            elif outcome.status == "rejected":
-                self.play_earcon("unclear")
-        except Exception as exc:
-            log_diag(f"dispatch_error: {exc!r}")
-            self.daemon.on_abort("dispatch_error")
-            if self.daemon.on_event is not None:
-                self.daemon.on_event(
-                    ActionResultEvent(
-                        action_id="err-voice",
-                        status="error",
-                        message=f"Voice command error: {exc}",
-                        tier=ExecutionTier.TIER1,
-                        latency_ms=0.0,
-                    )
-                )
-
-    def _emit_audio_level(self, frame: np.ndarray) -> None:
-        if self.daemon.on_event is None or frame.size == 0:
-            return
-        arr = np.asarray(frame, dtype=np.float32)
-        if np.issubdtype(frame.dtype, np.integer):
-            arr = arr / 32768.0
-        peak = float(min(1.0, np.max(np.abs(arr))))
-        rms = float(np.sqrt(np.mean(arr * arr)))
-        rms_db = 20.0 * math.log10(max(rms, 1e-6))
-        spec = np.abs(np.fft.rfft(arr))
-        bins = np.array_split(spec[1:], 8) if spec.size > 8 else [spec]
-        bands = [float(min(1.0, np.mean(b) * 0.15)) if b.size else 0.0 for b in bins]
-        is_speech = rms > 0.015
-        self.daemon.on_event(
-            AudioLevelEvent(
-                rms_db=round(rms_db, 2),
-                peak=round(peak, 4),
-                bands=[round(v, 4) for v in bands],
-                vad_prob=0.8 if is_speech else 0.1,
-                is_speech=is_speech,
-            )
-        )
-
-    def _pump_loop(self) -> None:
-        assert self.stream is not None
-        while not self._stop_event.is_set():
-            try:
-                near_160, far_160 = self.stream.read_frame(timeout=0.05)
-            except queue.Empty:
-                self.tts.unload_if_idle()
-                continue
-            try:
-                self._executor.submit(self.process_frame_pair, near_160, far_160).result()
-            except Exception as exc:
-                log_diag(f"audio_pump_error: {exc!r}")
-                # Never allow a transient audio/STT error to kill the pump thread permanently.
-                if self.speech_branch is not None:
-                    with contextlib.suppress(Exception):
-                        self.speech_branch.reset()
-                if self.daemon.fsm.state == DaemonState.ARMED:
-                    with contextlib.suppress(Exception):
-                        self.daemon.on_abort("audio_frame_error")
-
-    def start(self) -> None:
-        self._stop_event.clear()
-        if self.stream is not None:
-            self.stream.start()
-            self._pump_thread = threading.Thread(
-                target=self._pump_loop, name="opendive-audio-pump", daemon=True
-            )
-            self._pump_thread.start()
-
-    def stop(self) -> None:
-        self._stop_event.set()
-        if self._pump_thread is not None and self._pump_thread is not threading.current_thread():
-            self._pump_thread.join(timeout=2.0)
-        self._pump_thread = None
-        if self.stream is not None:
-            with contextlib.suppress(Exception):
-                self.stream.stop()
-        self.tts.unload()
-        self._executor.shutdown(wait=True, cancel_futures=True)
-        self._dispatch_executor.shutdown(wait=False, cancel_futures=True)
-
-
-def build_local_audio_components(
-    config: OpenDiveConfig,
-) -> tuple[ClapDetector | None, SpeechBranch | None]:
-    """Load cached ONNX/ORT models if present; return ``(None, None)`` cleanly if absent."""
-    models_root = cache_models_root()
-    yamnet_path = models_root / "yamnet" / "yamnet_wave15600.onnx"
-    clap_detector: ClapDetector | None = None
-    if yamnet_path.is_file():
-        clap_detector = ClapDetector(
-            config.clap,
-            yamnet_scorer=YamnetOnnxScorer(yamnet_path),
-        )
-
-    vad_path = default_silero_vad_path()
-    turn_path = default_smart_turn_path()
-    arch = "tiny_streaming" if config.audio.moonshine_arch == "tiny_streaming" else "small_streaming"
-    moonshine_dir = default_moonshine_model_dir(arch)
-
-    vad = SileroVadOnnx(vad_path, enable_cpu_mem_arena=config.audio.enable_cpu_mem_arena) if vad_path.is_file() else None
-    smart_turn = (
-        SmartTurnV3(turn_path, enable_cpu_mem_arena=config.audio.enable_cpu_mem_arena)
-        if turn_path.is_file()
-        else None
-    )
-    from opendive_audio.whisper_stt import WhisperCppTranscriber, find_whisper_cli_and_model
-
-    transcriber: Any = None
-    if config.audio.stt_engine in {"auto", "whisper_cpp"}:
-        w_bin, w_model = find_whisper_cli_and_model()
-        if w_bin is not None and w_model is not None:
-            transcriber = WhisperCppTranscriber(
-                binary_path=w_bin,
-                model_path=w_model,
-                language=config.audio.stt_language or "en",
-            )
-    if transcriber is None and config.audio.stt_engine != "whisper_cpp":
-        transcriber = (
-            MoonshineTranscriberWrapper(moonshine_dir, audio_cfg=config.audio)
-            if moonshine_dir.is_dir() and list(moonshine_dir.glob("*.ort"))
-            else None
-        )
-    if vad is None and smart_turn is None and transcriber is None:
-        return clap_detector, None
-
-    branch = SpeechBranch(
-        config.audio,
-        vad=vad,
-        smart_turn=smart_turn,
-        transcriber=transcriber,
-    )
-    return clap_detector, branch
 
 
 def run_headless_loop(
@@ -492,7 +190,14 @@ async def run_ws_server_loop(
     macros = load_macros(resolved_macros_path) if resolved_macros_path is not None else MacrosFile()
     resolved_adapter = adapter if adapter is not None else (None if dry_run else get_os_adapter())
     llama_mgr = LocalLlamaManager(config)
-    if not dry_run:
+    should_autostart_llama = (
+        not dry_run
+        and (
+            not config.router.skip_systemone_on_explicit_trigger
+            or config.profile in {"local_8gb", "local_16gb"}
+        )
+    )
+    if should_autostart_llama:
         llama_mgr.ensure_running(wait_s=6.0)
     resolved_client = build_live_systemone_client(config)
     readiness = diagnose_router_readiness(config, auto_started=llama_mgr.auto_started)
@@ -510,8 +215,18 @@ async def run_ws_server_loop(
             loop.call_soon_threadsafe(lambda: asyncio.create_task(srv.broadcast(event)))
 
     lat_logger = LatencyLogger(latency_log)
+    browser_bridge: BrowserBridgeServer | None = None
+    if config.mcp.browser_bridge_enabled and not dry_run:
+        browser_bridge = BrowserBridgeServer(port=config.mcp.browser_bridge_port)
+        with contextlib.suppress(OSError):
+            await browser_bridge.start()
+            log_diag(f"browser_bridge_started: port={browser_bridge.bound_port}")
     agent_loop = LiveAgentLoop(
-        config=config, adapter=resolved_adapter, telemetry=lat_logger, on_event=_on_daemon_event
+        config=config,
+        adapter=resolved_adapter,
+        browser_bridge=browser_bridge,
+        telemetry=lat_logger,
+        on_event=_on_daemon_event,
     )
     daemon_ref: list[HeadlessDaemon] = []
 
@@ -584,19 +299,12 @@ async def run_ws_server_loop(
                         latency_ms=0.0,
                     )
                 )
+        elif isinstance(event, VoiceTriggerEvent) and audio_runner_ref[0] is not None:
+            audio_runner_ref[0].handle_voice_trigger(event.action)
         elif isinstance(event, HudFocusChangedEvent) and audio_runner_ref[0] is not None:
             ar = audio_runner_ref[0]
-            if event.focused:
-                if daemon.fsm.state == DaemonState.IDLE:
-                    daemon._armed_trigger = TriggerSource.HOTKEY
-                    ar.reset_arm_timer()
-                    _on_daemon_event(daemon.fsm.arm(TriggerSource.HOTKEY, reason="hotkey_ctrl_space"))
-                    ar.play_earcon("arm")
-                elif daemon.fsm.state == DaemonState.ARMED:
-                    daemon._armed_trigger = TriggerSource.HOTKEY
-                    ar.reset_arm_timer()
-                    if ar.speech_branch is not None:
-                        ar.speech_branch.reset()
+            if event.focused and daemon.fsm.state == DaemonState.IDLE:
+                ar.handle_voice_trigger("arm")
 
     bind_port = config.overlay.ws_port if port is None else port
     server = LoopbackWsServer(
@@ -657,6 +365,11 @@ async def run_ws_server_loop(
                 reason="startup",
             )
         )
+        warm_task: asyncio.Task[bool] | None = None
+        if not dry_run:
+            # Pre-warm persistent codex app-server in background so first visual turn is snappy.
+            warm_task = loop.create_task(agent_loop.warm_start_vision())
+            _ = warm_task
         if not readiness.ready and not dry_run:
             _on_daemon_event(
                 ActionResultEvent(
@@ -675,6 +388,8 @@ async def run_ws_server_loop(
             audio_runner.stop()
         live_guard.stop()
         llama_mgr.stop()
+        if browser_bridge is not None:
+            await browser_bridge.stop()
         await agent_loop.close()
         daemon.on_abort("shutdown")
         await server.stop()

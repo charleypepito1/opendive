@@ -23,6 +23,7 @@ from opendive_audio.moonshine_stt import (
     sanitize_keyterms,
     validate_moonshine_model_dir,
 )
+from opendive_audio.noise_escape import NoiseEscapeTracker
 from opendive_audio.smart_turn import SmartTurnV3
 from opendive_protocol.config import AudioConfig
 from opendive_protocol.events import DaemonState, TriggerSource
@@ -205,6 +206,9 @@ class SpeechBranch:
         silence_chunks_for_turn_check: int = 16,
         max_silence_chunks_fallback: int = 36,
         preroll_chunks: int = 10,
+        partial_interval_chunks: int = 5,
+        enable_noise_escape: bool = True,
+        on_partial: Callable[[str, float], None] | None = None,
         on_utterance: Callable[[UtteranceResult], None] | None = None,
         on_wakeword: Callable[[], None] | None = None,
     ) -> None:
@@ -228,12 +232,18 @@ class SpeechBranch:
         self.max_silence_chunks_fallback = max(
             self.silence_chunks_for_turn_check, max_silence_chunks_fallback
         )
+        self.partial_interval_chunks = max(1, int(partial_interval_chunks))
+        self.enable_noise_escape = bool(enable_noise_escape)
+        self.on_partial = on_partial
         self.on_utterance = on_utterance
         self.on_wakeword = on_wakeword
         self._speech_active = False
         self._speech_chunks: list[np.ndarray] = []
         self._preroll: deque[np.ndarray] = deque(maxlen=max(0, int(preroll_chunks)))
         self._silence_chunks = 0
+        self._active_chunks = 0
+        self._last_partial = ""
+        self._noise_escape = NoiseEscapeTracker(sample_rate=self.audio_cfg.sample_rate)
 
     def set_keyterms(self, terms: Sequence[str]) -> None:
         if self.transcriber is not None:
@@ -246,10 +256,41 @@ class SpeechBranch:
         self._speech_chunks.clear()
         self._preroll.clear()
         self._silence_chunks = 0
+        self._active_chunks = 0
+        self._last_partial = ""
+        self._noise_escape.reset_utterance()
         if self.vad is not None:
             self.vad.reset()
         if self.transcriber is not None:
             self.transcriber.stop()
+
+    def force_finalize(self, *, is_dictation: bool = False) -> UtteranceResult | None:
+        """Immediately finalize buffered speech (e.g. Push-to-Talk key release)."""
+        if not self._speech_active and not self._speech_chunks:
+            if not self._preroll:
+                return None
+            for pre in self._preroll:
+                self._speech_chunks.append(pre)
+                if self.transcriber is not None:
+                    self.transcriber.add_audio(pre, self.audio_cfg.sample_rate)
+            self._preroll.clear()
+        return self._finalize(is_dictation=is_dictation, turn_prob=1.0, turn_ms=0.0)
+
+    def _poll_streaming_partial(self) -> tuple[str, bool]:
+        """Poll live partial text from streaming transcribers and detect early goodbye cues."""
+        getter = getattr(self.transcriber, "get_partial_text", None)
+        if not callable(getter):
+            return ("", False)
+        raw_partial = str(getter() or "").strip()
+        if not raw_partial:
+            return ("", False)
+        cleaned, had_goodbye = strip_goodbye_word(raw_partial)
+        display = cleaned if had_goodbye and cleaned else raw_partial
+        if display != self._last_partial:
+            self._last_partial = display
+            if self.on_partial is not None:
+                self.on_partial(display, float(self._active_chunks) * 32.0)
+        return (display, bool(had_goodbye and cleaned))
 
     def _finalize(
         self, *, is_dictation: bool, turn_prob: float, turn_ms: float
@@ -260,6 +301,9 @@ class SpeechBranch:
         self._speech_active = False
         self._speech_chunks.clear()
         self._silence_chunks = 0
+        self._active_chunks = 0
+        self._last_partial = ""
+        self._noise_escape.reset_utterance()
         if self.vad is not None:
             self.vad.reset()
         if not text:
@@ -327,18 +371,40 @@ class SpeechBranch:
                     self._preroll.clear()
                 self._speech_active = True
                 self._silence_chunks = 0
+                self._active_chunks += 1
                 self._speech_chunks.append(stt_f32)
                 if self.transcriber is not None:
                     self.transcriber.add_audio(stt_f32, self.audio_cfg.sample_rate)
+                noise_escaped = (
+                    self.enable_noise_escape
+                    and self._noise_escape.observe_active(stt_f32, speech_detected=True)
+                )
+                goodbye_hit = False
+                if self._active_chunks % self.partial_interval_chunks == 0:
+                    _, goodbye_hit = self._poll_streaming_partial()
+                if (goodbye_hit or noise_escaped) and (
+                    res := self._finalize(is_dictation=is_dictation, turn_prob=1.0, turn_ms=0.0)
+                ):
+                    emitted.append(res)
                 continue
             if not self._speech_active:
+                if self.enable_noise_escape:
+                    self._noise_escape.observe_idle(stt_f32)
                 self._preroll.append(stt_f32)
                 continue
 
             self._silence_chunks += 1
+            self._active_chunks += 1
             self._speech_chunks.append(stt_f32)
             if self.transcriber is not None:
                 self.transcriber.add_audio(stt_f32, self.audio_cfg.sample_rate)
+            if self._active_chunks % self.partial_interval_chunks == 0:
+                _, goodbye_hit = self._poll_streaming_partial()
+                if goodbye_hit and (
+                    res := self._finalize(is_dictation=is_dictation, turn_prob=1.0, turn_ms=0.0)
+                ):
+                    emitted.append(res)
+                    continue
             if self._silence_chunks < self.silence_chunks_for_turn_check:
                 continue
 

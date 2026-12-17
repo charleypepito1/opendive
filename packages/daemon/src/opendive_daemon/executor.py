@@ -126,17 +126,27 @@ def _execute_step(step: PlannedStep, adapter: OSAdapter) -> AdapterResult:
             raw_steps = step.params.get("steps", 12)
             steps = int(raw_steps) if isinstance(raw_steps, (int, float)) else 12
             return slow_scroll(direction, steps=steps)
-        if raw_cmd in {"next_tab", "prev_tab", "zoom_in", "zoom_out", "new_tab", "close_tab"}:
+        combo_map = {
+            "next_tab": "ctrl+tab",
+            "prev_tab": "ctrl+shift+tab",
+            "zoom_in": "ctrl++",
+            "zoom_out": "ctrl+-",
+            "zoom_reset": "ctrl+0",
+            "new_tab": "ctrl+t",
+            "close_tab": "ctrl+w",
+            "reopen_tab": "ctrl+shift+t",
+            "browser_back": "alt+left",
+            "browser_forward": "alt+right",
+            "browser_reload": "ctrl+r",
+            "browser_find": "ctrl+f",
+            "undo": "ctrl+z",
+            "copy": "ctrl+c",
+            "scroll_top": "home",
+            "scroll_bottom": "end",
+        }
+        if raw_cmd in combo_map:
             from opendive_os.native_actions import press_hotkey
 
-            combo_map = {
-                "next_tab": "ctrl+tab",
-                "prev_tab": "ctrl+shift+tab",
-                "zoom_in": "ctrl++",
-                "zoom_out": "ctrl+-",
-                "new_tab": "ctrl+t",
-                "close_tab": "ctrl+w",
-            }
             return press_hotkey(combo_map[raw_cmd])
         win_cmd = _WINDOW_ALIASES.get(raw_cmd)
         if win_cmd is None:

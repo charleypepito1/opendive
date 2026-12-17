@@ -110,7 +110,7 @@ class MoonshineTranscriberWrapper:
         audio_cfg: AudioConfig | None = None,
         arch: str | None = None,
         keyterm_boost: float | None = None,
-        update_interval: float = 0.5,
+        update_interval: float = 0.16,
         sample_rate: int = SAMPLE_RATE,
         backend: Any = None,
     ) -> None:
@@ -182,6 +182,16 @@ class MoonshineTranscriberWrapper:
         if not self._stream_active:
             self.start()
         self._backend.add_audio(chunk_to_float32(chunk).tolist(), sr)
+
+    def get_partial_text(self) -> str:
+        """Read current streaming partial transcript without stopping the active stream."""
+        if not self._stream_active or not hasattr(self._backend, "update_transcription"):
+            return ""
+        try:
+            transcript = self._backend.update_transcription()
+        except Exception:
+            return ""
+        return _extract_transcript_text(transcript)
 
     def finalize_stream(self) -> tuple[str, float]:
         """Pull final transcript, stop the stream, and return ``(text, stt_ms)``."""
