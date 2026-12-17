@@ -26,19 +26,10 @@ from opendive_mcp.mouse_guard import (
 from opendive_protocol.config import OpenDiveConfig, ProfileName
 
 CheckStatus = Literal["ok", "warn", "fail", "skip"]
-
 MIN_PYTHON = (3, 12)
-FORBIDDEN_PACKAGES: frozenset[str] = frozenset(
-    {"torch", "torchvision", "torchaudio", "transformers", "scipy", "kokoro-onnx", "phonemizer", "espeakng-loader"}
-)
-FORBIDDEN_LICENSE_RE = re.compile(
-    r"\b(agpl|gplv?\d|gnu general public license|gnu lesser|lgpl|cpml|cc-by-nc|non-commercial|noncommercial)\b",
-    re.IGNORECASE,
-)
-PERMISSIVE_LICENSE_RE = re.compile(
-    r"\b(mit|apache|bsd|isc|psf|python software foundation|mpl|unlicense|0bsd)\b",
-    re.IGNORECASE,
-)
+FORBIDDEN_PACKAGES: frozenset[str] = frozenset({"torch", "torchvision", "torchaudio", "transformers", "scipy", "kokoro-onnx", "phonemizer", "espeakng-loader"})
+FORBIDDEN_LICENSE_RE = re.compile(r"\b(agpl|gplv?\d|gnu general public license|gnu lesser|lgpl|cpml|cc-by-nc|non-commercial|noncommercial)\b", re.IGNORECASE)
+PERMISSIVE_LICENSE_RE = re.compile(r"\b(mit|apache|bsd|isc|psf|python software foundation|mpl|unlicense|0bsd)\b", re.IGNORECASE)
 DUAL_PERMISSIVE_ALLOW: frozenset[str] = frozenset({"packaging", "filelock", "chardet"})
 BLUETOOTH_HFP_TRANSPORTS: frozenset[str] = frozenset({"blue", "blea"})
 BLUETOOTH_NAME_TOKENS: tuple[str, ...] = ("airpods", "bluetooth", "hfp", "hands-free", "hands free", "ag audio")
@@ -85,16 +76,10 @@ class DoctorReport:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "ok": self.ok,
-            "has_warnings": self.has_warnings,
-            "platform": self.platform,
-            "arch": self.arch,
-            "python_version": self.python_version,
-            "total_ram_gb": round(self.total_ram_gb, 2),
-            "configured_profile": self.configured_profile,
-            "recommended_profile": self.recommended_profile,
-            "profile_rationale": self.profile_rationale,
-            "checks": [check.to_dict() for check in self.checks],
+            "ok": self.ok, "has_warnings": self.has_warnings, "platform": self.platform, "arch": self.arch,
+            "python_version": self.python_version, "total_ram_gb": round(self.total_ram_gb, 2),
+            "configured_profile": self.configured_profile, "recommended_profile": self.recommended_profile,
+            "profile_rationale": self.profile_rationale, "checks": [check.to_dict() for check in self.checks],
         }
 
     def to_json(self, *, indent: int = 2) -> str:
@@ -106,8 +91,7 @@ class DoctorReport:
             "OpenDive Doctor Preflight",
             f"Host: {self.platform} ({self.arch}) | Python {self.python_version} | RAM {self.total_ram_gb:.1f} GB",
             f"Recommended profile: {self.recommended_profile} (configured: {self.configured_profile})",
-            f"Rationale: {self.profile_rationale}",
-            "",
+            f"Rationale: {self.profile_rationale}", "",
         ]
         for check in self.checks:
             lines.append(f"[{badges[check.status]}] {check.name}: {check.summary}")
@@ -127,21 +111,10 @@ def recommend_profile_with_rationale(total_ram_gb: float, *, offline: bool = Fal
             return "local_16gb", f"{ram:.1f} GB RAM supports fully local routing plus 4B VLM ('local_16gb')."
         return "local_8gb", f"{ram:.1f} GB RAM fits offline 4B Q4_K_M routing + 2B VLM ('local_8gb')."
     if ram >= 16.0:
-        return (
-            "local_16gb",
-            f"{ram:.1f} GB RAM (>= 16 GB) has headroom for fully local 'local_16gb' "
-            "(or 'paid_hybrid' for lowest-latency cloud routing).",
-        )
+        return "local_16gb", f"{ram:.1f} GB RAM (>= 16 GB) has headroom for fully local 'local_16gb' (or 'paid_hybrid' for lowest-latency cloud routing)."
     if ram < 12.0:
-        return (
-            "free_hybrid",
-            f"{ram:.1f} GB RAM (< 12 GB) favors zero-cost cloud routing ('free_hybrid') "
-            "to avoid memory pressure (use 'local_8gb' if offline-only).",
-        )
-    return (
-        "free_hybrid",
-        f"{ram:.1f} GB RAM (12-16 GB) fits 'free_hybrid' comfortably (or 'local_8gb' offline).",
-    )
+        return "free_hybrid", f"{ram:.1f} GB RAM (< 12 GB) favors zero-cost cloud routing ('free_hybrid') to avoid memory pressure (use 'local_8gb' if offline-only)."
+    return "free_hybrid", f"{ram:.1f} GB RAM (12-16 GB) fits 'free_hybrid' comfortably (or 'local_8gb' offline)."
 
 
 def recommend_profile(total_ram_gb: float, *, offline: bool = False) -> ProfileName:
@@ -174,52 +147,34 @@ def _parse_python_tuple(version_str: str) -> tuple[int, int]:
 
 
 def _check_python_and_licenses(python_version: str, overrides: Mapping[str, Any]) -> DoctorCheck:
-    issues: list[str] = []
-    if _parse_python_tuple(python_version) < MIN_PYTHON:
-        issues.append(f"Python {python_version} < 3.12")
-
+    issues: list[str] = [f"Python {python_version} < 3.12"] if _parse_python_tuple(python_version) < MIN_PYTHON else []
     raw_pkgs = overrides.get("installed_packages")
     if raw_pkgs is not None:
-        packages = (
-            [(str(k), "override", str(v)) for k, v in raw_pkgs.items()]
-            if isinstance(raw_pkgs, Mapping)
-            else [(str(n), str(v), str(lic)) for n, v, lic in raw_pkgs]
-        )
+        packages = [(str(k), "override", str(v)) for k, v in raw_pkgs.items()] if isinstance(raw_pkgs, Mapping) else [(str(n), str(v), str(lic)) for n, v, lic in raw_pkgs]
     else:
         packages = []
         for dist in importlib_metadata.distributions():
-            name = dist.metadata.get("Name", "")
-            if not name:
+            if not (name := dist.metadata.get("Name", "")):
                 continue
             fields = [
-                dist.metadata.get("License-Expression", "") or "",
-                dist.metadata.get("License", "") or "",
+                dist.metadata.get("License-Expression", "") or "", dist.metadata.get("License", "") or "",
                 *(c for c in (dist.metadata.get_all("Classifier") or []) if c.startswith("License ::")),
             ]
             packages.append((name, dist.version, " | ".join(fields)))
-
     for raw_name, version, lic in packages:
         name = _norm_pkg(raw_name)
         if name in FORBIDDEN_PACKAGES:
             issues.append(f"Forbidden package installed: {name}=={version}")
-            continue
-        if name in DUAL_PERMISSIVE_ALLOW:
-            continue
-        has_perm = bool(PERMISSIVE_LICENSE_RE.search(lic))
-        if FORBIDDEN_LICENSE_RE.search(lic) and not (has_perm and " OR " in lic):
+        elif name not in DUAL_PERMISSIVE_ALLOW and FORBIDDEN_LICENSE_RE.search(lic) and not (PERMISSIVE_LICENSE_RE.search(lic) and " OR " in lic):
             issues.append(f"Non-permissive license on {name}=={version}: {lic[:100]}")
-
     if issues:
         return DoctorCheck(
-            name="python_and_licenses", status="fail",
-            summary=f"{len(issues)} Python/license hygiene issue(s): {issues[0]}",
-            remediation="Use Python >= 3.12 and remove forbidden or copyleft dependencies.",
-            details={"issues": issues, "checked_packages": len(packages)},
+            name="python_and_licenses", status="fail", summary=f"{len(issues)} Python/license hygiene issue(s): {issues[0]}",
+            remediation="Use Python >= 3.12 and remove forbidden or copyleft dependencies.", details={"issues": issues, "checked_packages": len(packages)},
         )
     return DoctorCheck(
         name="python_and_licenses", status="ok",
-        summary=f"Python {python_version}; {len(packages)} packages checked, license hygiene clean",
-        details={"checked_packages": len(packages)},
+        summary=f"Python {python_version}; {len(packages)} packages checked, license hygiene clean", details={"checked_packages": len(packages)},
     )
 
 
@@ -239,9 +194,7 @@ def _check_macos_tcc(host_platform: str, overrides: Mapping[str, Any]) -> list[D
         if granted is True:
             checks.append(DoctorCheck(name=name, status="ok", summary=f"{label}: granted"))
         elif granted is False:
-            checks.append(
-                DoctorCheck(name=name, status="warn", summary=f"{label}: missing", remediation=fix, details={"granted": False})
-            )
+            checks.append(DoctorCheck(name=name, status="warn", summary=f"{label}: missing", remediation=fix, details={"granted": False}))
         else:
             checks.append(DoctorCheck(name=name, status="skip", summary=f"{label}: probe unavailable", details={"granted": None}))
     return checks
@@ -255,11 +208,9 @@ def _probe_live_audio_devices() -> list[dict[str, Any]] | None:
         default_in = sd.default.device[0] if isinstance(sd.default.device, (list, tuple)) else None
         return [
             {
-                "index": idx,
-                "name": str(dev.get("name", f"input-{idx}")),
+                "index": idx, "name": str(dev.get("name", f"input-{idx}")),
                 "max_input_channels": int(dev.get("max_input_channels", 0)),
-                "transport": str(dev.get("transport", "unknown")),
-                "is_default_input": idx == default_in,
+                "transport": str(dev.get("transport", "unknown")), "is_default_input": idx == default_in,
             }
             for idx, dev in enumerate(raw_devices)
             if int(dev.get("max_input_channels", 0)) > 0
@@ -269,17 +220,13 @@ def _probe_live_audio_devices() -> list[dict[str, Any]] | None:
 
 
 def _check_audio_input(overrides: Mapping[str, Any]) -> DoctorCheck:
-    devices: Sequence[Mapping[str, Any]] | None = (
-        overrides["audio_devices"] if "audio_devices" in overrides else _probe_live_audio_devices()
-    )
+    devices: Sequence[Mapping[str, Any]] | None = overrides["audio_devices"] if "audio_devices" in overrides else _probe_live_audio_devices()
     if devices is None:
         return DoctorCheck(name="audio_input", status="skip", summary="Audio device probe unavailable")
     inputs = [d for d in devices if int(d.get("max_input_channels", 1)) > 0]
     if not inputs:
         return DoctorCheck(
-            name="audio_input",
-            status="warn",
-            summary="No audio input devices detected",
+            name="audio_input", status="warn", summary="No audio input devices detected",
             remediation="Connect a built-in or wired USB microphone before starting voice mode.",
         )
     default_dev = next((d for d in inputs if bool(d.get("is_default_input") or d.get("default_input"))), inputs[0])
@@ -287,18 +234,11 @@ def _check_audio_input(overrides: Mapping[str, Any]) -> DoctorCheck:
     details = {"default_input": dev_name, "transport": transport, "input_count": len(inputs)}
     if _is_bluetooth_hfp_device(dev_name, transport):
         return DoctorCheck(
-            name="audio_input",
-            status="warn",
+            name="audio_input", status="warn",
             summary=f"Default input '{dev_name}' is Bluetooth HFP (degrades duplex audio & AEC)",
-            remediation="Pin a built-in or wired USB microphone in config.toml [audio].input_device.",
-            details=details,
+            remediation="Pin a built-in or wired USB microphone in config.toml [audio].input_device.", details=details,
         )
-    return DoctorCheck(
-        name="audio_input",
-        status="ok",
-        summary=f"Default input '{dev_name}' ({len(inputs)} input device(s) available)",
-        details=details,
-    )
+    return DoctorCheck(name="audio_input", status="ok", summary=f"Default input '{dev_name}' ({len(inputs)} input device(s) available)", details=details)
 
 
 def _check_models_cache(models_dir: Path, recommended_profile: ProfileName) -> DoctorCheck:
@@ -313,8 +253,7 @@ def _check_models_cache(models_dir: Path, recommended_profile: ProfileName) -> D
     stray_onnx = [str(p.relative_to(models_dir)) for p in moonshine_dir.rglob("*.onnx") if p.is_file()] if moonshine_dir.exists() else []
     if stray_onnx:
         return DoctorCheck(
-            name="models_cache", status="fail",
-            summary=f"Forbidden .onnx files under moonshine cache: {', '.join(stray_onnx)}",
+            name="models_cache", status="fail", summary=f"Forbidden .onnx files under moonshine cache: {', '.join(stray_onnx)}",
             remediation="Remove stray .onnx files under moonshine/ and re-run download_models.py.",
             details={"models_dir": str(models_dir), "stray_moonshine_onnx": stray_onnx},
         )
@@ -325,8 +264,7 @@ def _check_models_cache(models_dir: Path, recommended_profile: ProfileName) -> D
             details={"models_dir": str(models_dir), "exists": True, "file_count": 0},
         )
     return DoctorCheck(
-        name="models_cache", status="ok",
-        summary=f"{len(model_files)} model artifact(s) cached in {models_dir}",
+        name="models_cache", status="ok", summary=f"{len(model_files)} model artifact(s) cached in {models_dir}",
         details={"models_dir": str(models_dir), "exists": True, "file_count": len(model_files)},
     )
 
@@ -344,10 +282,8 @@ def _check_mcp_binaries(overrides: Mapping[str, Any]) -> DoctorCheck:
     missing = [name for name, path in found.items() if not path]
     if missing:
         return DoctorCheck(
-            name="mcp_binaries", status="warn",
-            summary=f"Missing MCP helper binary(ies): {', '.join(missing)}",
-            remediation="Install Node.js (for npx @playwright/mcp) and `ocu` for Tier-2 MCP agents.",
-            details={"binaries": found},
+            name="mcp_binaries", status="warn", summary=f"Missing MCP helper binary(ies): {', '.join(missing)}",
+            remediation="Install Node.js (for npx @playwright/mcp) and `ocu` for Tier-2 MCP agents.", details={"binaries": found},
         )
     return DoctorCheck(name="mcp_binaries", status="ok", summary="All MCP binaries found (ocu, npx, node)", details={"binaries": found})
 
@@ -364,62 +300,125 @@ def _probe_loopback_port(host: str, port: int, timeout_s: float = 0.05) -> bool:
 
 def _check_local_llm_servers(config: OpenDiveConfig, overrides: Mapping[str, Any]) -> DoctorCheck:
     llama_bin, ollama_bin = _which_binary("llama-server", overrides), _which_binary("ollama", overrides)
-    reach_override = overrides.get("local_llm_reachable")
-    parsed = urlparse(config.router.local_llama_url)
+    reach_override, parsed = overrides.get("local_llm_reachable"), urlparse(config.router.local_llama_url)
     if isinstance(reach_override, Mapping):
         llama_up, ollama_up = bool(reach_override.get("llama-server", False)), bool(reach_override.get("ollama", False))
     else:
         llama_up = _probe_loopback_port(parsed.hostname or "127.0.0.1", parsed.port or 8080)
         ollama_up = _probe_loopback_port("127.0.0.1", 11434)
 
-    details = {
-        "llama_server_bin": llama_bin, "ollama_bin": ollama_bin,
-        "llama_server_reachable": llama_up, "ollama_reachable": ollama_up,
-    }
+    details = {"llama_server_bin": llama_bin, "ollama_bin": ollama_bin, "llama_server_reachable": llama_up, "ollama_reachable": ollama_up}
     present = [
-        label
-        for label, ok in (
+        label for label, ok in (
             ("llama-server (running)", llama_up), ("ollama (running)", ollama_up),
-            ("llama-server (binary)", bool(llama_bin) and not llama_up),
-            ("ollama (binary)", bool(ollama_bin) and not ollama_up),
-        )
-        if ok
+            ("llama-server (binary)", bool(llama_bin) and not llama_up), ("ollama (binary)", bool(ollama_bin) and not ollama_up),
+        ) if ok
     ]
     if present:
         return DoctorCheck(name="local_llm_servers", status="ok", summary=f"Local LLM runtime available: {', '.join(present)}", details=details)
     is_local = config.profile in {"local_8gb", "local_16gb"}
     return DoctorCheck(
-        name="local_llm_servers", status="warn",
-        summary="Neither llama-server nor ollama found on PATH or loopback",
-        remediation=(
-            "Install llama.cpp (`llama-server`) or Ollama for offline System-1 routing."
-            if is_local else "Optional for hybrid profiles; install `llama-server` or `ollama` for offline fallback."
-        ),
+        name="local_llm_servers", status="warn", summary="Neither llama-server nor ollama found on PATH or loopback",
+        remediation=("Install llama.cpp (`llama-server`) or Ollama for offline System-1 routing." if is_local else "Optional for hybrid profiles; install `llama-server` or `ollama` for offline fallback."),
         details=details,
     )
 
 
+def describe_whisper_voice_status(whisper_info: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Build a plain-English Voice (STT) status row from system-wide Whisper discovery."""
+    if whisper_info is None:
+        from opendive_audio.whisper_stt import detect_whisper_installation
+
+        info: Mapping[str, Any] = detect_whisper_installation()
+    else:
+        info = whisper_info
+    srv_bin, cli_bin, model_path = info.get("server_binary"), info.get("cli_binary"), info.get("model_path")
+    model_name = info.get("model_name") or (Path(str(model_path)).name if model_path else None)
+    fix_cmd = "Run: uv run opendive doctor --fix"
+    if srv_bin and model_path:
+        return {"ok": True, "summary": f"Whisper {model_name} (resident whisper-server — already ready on your PC!)", "fix": "", "ready": True, "model_name": model_name, "binary_path": str(srv_bin)}
+    if cli_bin and model_path:
+        return {"ok": True, "summary": f"Whisper {model_name} (whisper-cli — already ready on your PC!)", "fix": "", "ready": True, "model_name": model_name, "binary_path": str(cli_bin)}
+    if srv_bin or cli_bin:
+        bin_label, bin_path = ("whisper-server", srv_bin) if srv_bin else ("whisper-cli", cli_bin)
+        return {"ok": False, "summary": f"Found {bin_label} on your PC ({bin_path}), just needs the ggml-large-v3-turbo-q5_0 model (~574 MB)", "fix": fix_cmd, "ready": False, "model_name": None, "binary_path": str(bin_path)}
+    if model_path:
+        return {"ok": False, "summary": f"Found Whisper model ({model_name}) on your PC, just needs whisper-server/whisper-cli", "fix": fix_cmd, "ready": False, "model_name": model_name, "binary_path": None}
+    return {"ok": False, "summary": "Whisper large-v3-turbo not installed yet (best accuracy for natural voice commands)", "fix": fix_cmd, "ready": False, "model_name": None, "binary_path": None}
+
+
+def build_recommended_setup_summary(snap: Mapping[str, Any], report: DoctorReport) -> dict[str, Any]:
+    """Explain the recommended Whisper + Vision Brain stack for this PC in plain English."""
+    vision = snap.get("vision_brain", {})
+    vision_label = str(vision.get("summary")) if bool(vision.get("ok")) else "ChatGPT gpt-6.1-terra via Codex (or Gemini / Claude / Local VLM)"
+    labels = (("voice_stt", "Voice (STT)"), ("microphone", "Microphone"), ("fast_router", "Fast Router"), ("vision_brain", "Vision Brain"), ("desktop_control", "Desktop Control"))
+    already_ready = [title for key, title in labels if bool(snap.get(key, {}).get("ok"))]
+    one_click = [f"{title} -> {snap[key]['fix']}" for key, title in labels if not bool(snap.get(key, {}).get("ok")) and snap.get(key, {}).get("fix")]
+    return {
+        "title": "Recommended for Your PC (Closest to Skydive / Freefall)",
+        "best_stack": f"Whisper large-v3-turbo + {vision_label}",
+        "why": 'Whisper large-v3-turbo hears natural bilingual commands cleanly, while your Vision Brain sees the screen for multi-step control ("open YouTube, play that video, scroll down, reply to this").',
+        "hardware_note": f"{report.total_ram_gb:.1f} GB RAM -> recommended profile '{report.recommended_profile}'",
+        "already_ready": already_ready,
+        "one_click_setup": one_click,
+    }
+
+
+def build_doctor_dashboard(
+    config: OpenDiveConfig, report: DoctorReport, *,
+    env: Mapping[str, str] | None = None, probe_local: bool = True, whisper_info: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the 5-item status snapshot upgraded with Whisper-first detection and PC recommendation."""
+    from opendive_daemon.doctor_ping import build_status_snapshot
+
+    snap = build_status_snapshot(config, report, env=env, probe_local=probe_local)
+    snap["voice_stt"] = describe_whisper_voice_status(whisper_info)
+    snap["recommended"] = build_recommended_setup_summary(snap, report)
+    return snap
+
+
+def format_doctor_dashboard(
+    config: OpenDiveConfig, report: DoctorReport, *,
+    env: Mapping[str, str] | None = None, probe_local: bool = True, whisper_info: Mapping[str, Any] | None = None,
+) -> str:
+    """Render the plain-English status dashboard + 'Recommended for Your PC' guide."""
+    snap = build_doctor_dashboard(config, report, env=env, probe_local=probe_local, whisper_info=whisper_info)
+    rows = (
+        ("1. Voice (STT)    ", snap["voice_stt"]), ("2. Microphone     ", snap["microphone"]),
+        ("3. Fast Router    ", snap["fast_router"]), ("4. Vision Brain   ", snap["vision_brain"]),
+        ("5. Desktop Control", snap["desktop_control"]),
+    )
+    bar, sep = "=" * 64, "-" * 64
+    lines = [bar, "  OpenDive Status Dashboard", bar]
+    for label, item in rows:
+        lines.append(f"  {label}: [{'OK  ' if item['ok'] else 'WARN'}] {item['summary']}")
+        if item.get("fix"):
+            lines.append(f"                      {'Tip' if item['ok'] else 'Fix'}: {item['fix']}")
+    rec = snap["recommended"]
+    ready_str = ", ".join(rec["already_ready"]) if rec["already_ready"] else "None yet"
+    lines.extend([sep, f"  {rec['title']}", sep, f"  Best stack    : {rec['best_stack']}", f"  Why           : {rec['why']}", f"  Already ready : {ready_str}"])
+    if rec["one_click_setup"]:
+        for idx, step in enumerate(rec["one_click_setup"]):
+            lines.append(f"{'  1-click setup : ' if idx == 0 else '                  '}{step}")
+    else:
+        lines.append("  1-click setup : None — everything is already ready on your PC!")
+    lines.append(bar)
+    return "\n".join(lines)
+
+
 def run_doctor(config: OpenDiveConfig | None = None, *, probe_overrides: dict[str, Any] | None = None) -> DoctorReport:
     """Run all OpenDive environment, TCC, audio, cache, MCP, and local-LLM preflight checks."""
-    cfg = config if config is not None else OpenDiveConfig()
-    overrides: Mapping[str, Any] = probe_overrides or {}
-
+    cfg, overrides = (config if config is not None else OpenDiveConfig()), (probe_overrides or {})
     host_platform = str(overrides.get("platform") or sys.platform)
     host_arch = str(overrides.get("arch") or platform.machine())
     python_version = str(overrides.get("python_version") or platform.python_version())
-    total_ram_gb = (
-        float(overrides["total_ram_gb"])
-        if overrides.get("total_ram_gb") is not None
-        else float(psutil.virtual_memory().total) / float(1024**3)
-    )
+    total_ram_gb = float(overrides["total_ram_gb"]) if overrides.get("total_ram_gb") is not None else float(psutil.virtual_memory().total) / float(1024**3)
     rec_profile, rationale = recommend_profile_with_rationale(total_ram_gb)
     models_dir = _resolve_models_dir(overrides)
     ram_status: CheckStatus = "ok" if total_ram_gb >= 6.0 else "warn"
-
     checks: list[DoctorCheck] = [
         DoctorCheck(
-            name="host_hardware",
-            status=ram_status,
+            name="host_hardware", status=ram_status,
             summary=f"{host_platform} ({host_arch}), {total_ram_gb:.1f} GB RAM -> recommended profile '{rec_profile}'",
             remediation="Host has < 6 GB RAM; use 'free_hybrid' with moonshine_arch='tiny_streaming'." if ram_status == "warn" else None,
             details={"platform": host_platform, "arch": host_arch, "total_ram_gb": round(total_ram_gb, 2), "recommended_profile": rec_profile},
@@ -432,12 +431,6 @@ def run_doctor(config: OpenDiveConfig | None = None, *, probe_overrides: dict[st
         _check_local_llm_servers(cfg, overrides),
     ]
     return DoctorReport(
-        platform=host_platform,
-        arch=host_arch,
-        python_version=python_version,
-        total_ram_gb=total_ram_gb,
-        recommended_profile=rec_profile,
-        profile_rationale=rationale,
-        configured_profile=cfg.profile,
-        checks=tuple(checks),
+        platform=host_platform, arch=host_arch, python_version=python_version, total_ram_gb=total_ram_gb,
+        recommended_profile=rec_profile, profile_rationale=rationale, configured_profile=cfg.profile, checks=tuple(checks),
     )

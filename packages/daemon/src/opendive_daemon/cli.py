@@ -129,6 +129,8 @@ def build_parser() -> argparse.ArgumentParser:
     setup_p.add_argument("--install", action="store_true", help="Download models and write config (NDJSON).")
     setup_p.add_argument("--profile", default="free_hybrid", help="Profile to install.")
     setup_p.add_argument("--moonshine", default="small", help="Moonshine variant (small|tiny).")
+    setup_p.add_argument("--voice-engine", default="whisper_server", help="Voice STT engine (whisper_server|moonshine|hybrid).")
+    setup_p.add_argument("--include-moonshine", action="store_true", help="Also install optional Moonshine live captions.")
     setup_p.add_argument("--input-device", default=None, help="Preferred microphone name.")
     setup_p.add_argument("--allow-bluetooth-hfp", action="store_true", help="Allow Bluetooth HFP mic.")
     setup_p.add_argument("--provider-mode", default=None, help="Router provider mode.")
@@ -191,12 +193,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "doctor":
         import json as _json
 
-        from opendive_daemon.doctor import run_doctor
-        from opendive_daemon.doctor_ping import (
-            build_status_snapshot,
-            format_status_dashboard,
-            run_doctor_ping_sync,
+        from opendive_daemon.doctor import (
+            build_doctor_dashboard,
+            format_doctor_dashboard,
+            run_doctor,
         )
+        from opendive_daemon.doctor_ping import run_doctor_ping_sync
         from opendive_daemon.user_config import resolve_default_config_path
 
         if args.fix:
@@ -214,11 +216,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             ping_data = run_doctor_ping_sync()
             if args.as_json:
                 merged = _json.loads(report.to_json())
-                merged["dashboard"] = build_status_snapshot(cfg, report)
+                merged["dashboard"] = build_doctor_dashboard(cfg, report)
                 merged["ping"] = ping_data
                 print(_json.dumps(merged, indent=2))
             else:
-                print(format_status_dashboard(cfg, report))
+                print(format_doctor_dashboard(cfg, report))
                 print()
                 print(report.format_text())
                 print("\nLive Runtime & Vision Ping:")
@@ -226,10 +228,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             if args.as_json:
                 merged = _json.loads(report.to_json())
-                merged["dashboard"] = build_status_snapshot(cfg, report)
+                merged["dashboard"] = build_doctor_dashboard(cfg, report)
                 print(_json.dumps(merged, indent=2))
             else:
-                print(format_status_dashboard(cfg, report))
+                print(format_doctor_dashboard(cfg, report))
                 print()
                 print(report.format_text())
         return EXIT_OK if report.ok else EXIT_ERROR
@@ -373,6 +375,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 run_setup_install(
                     profile=str(args.profile),
                     moonshine=str(args.moonshine),
+                    voice_engine=str(args.voice_engine),
+                    include_moonshine=bool(args.include_moonshine),
                     input_device=args.input_device,
                     allow_bluetooth_hfp=bool(args.allow_bluetooth_hfp),
                     provider_mode=args.provider_mode,

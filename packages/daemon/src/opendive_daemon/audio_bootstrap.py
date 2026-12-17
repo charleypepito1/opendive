@@ -1,4 +1,4 @@
-"""Local audio component assembly for Snappy v2 (Moonshine streaming + warm whisper-server)."""
+"""Local audio component assembly — Whisper large-v3-turbo first (resident whisper-server -> whisper-cli -> Moonshine)."""
 
 from __future__ import annotations
 
@@ -30,16 +30,14 @@ def build_local_audio_components(
     *,
     on_partial: Callable[[str, float], None] | None = None,
 ) -> tuple[ClapDetector | None, SpeechBranch | None]:
-    """Load cached ONNX/ORT models for zero-cold-start streaming STT + VAD + clap detection.
+    """Load cached models for Whisper-first local STT + VAD + clap detection.
 
-    Priority in ``stt_engine="auto"`` / ``"hybrid"``:
-    1. Moonshine v2 ``.ort`` streaming + resident ``whisper-server`` (if installed) ->
-       ``< 200 ms`` live captions + instant ``"thank you"`` cutoff + GPU-warm finalization.
-    2. Moonshine v2 ``.ort`` streaming alone -> instant ``< 200 ms`` captions & ``~15 ms`` final,
-       never stalling on cold ``whisper-cli.exe`` reloads.
-    3. Resident ``whisper-server`` alone (if Moonshine absent).
-    4. Legacy ``whisper-cli.exe`` fallback only if neither Moonshine nor ``whisper-server`` exists
-       (or explicitly requested via ``stt_engine="whisper_cpp"``).
+    Priority in ``stt_engine="auto"`` (default):
+    1. Resident ``whisper-server`` + GGML model (preferring ``ggml-large-v3-turbo-q5_0.bin``) ->
+       started directly with bilingual ``language="auto"`` (no Moonshine degradation/override).
+    2. ``whisper-cli`` + GGML model (when ``whisper-server`` is absent).
+    3. Moonshine v2 ``.ort`` streaming fallback only if Whisper isn't installed yet.
+    Explicit ``stt_engine="hybrid"`` pairs Moonshine live captions with ``whisper-server`` finalization.
     """
     models_root = cache_models_root()
     yamnet_path = models_root / "yamnet" / "yamnet_wave15600.onnx"
@@ -66,11 +64,12 @@ def build_local_audio_components(
         else None
     )
 
-    moonshine: MoonshineTranscriberWrapper | None = None
-    if moonshine_dir.is_dir() and list(moonshine_dir.glob("*.ort")):
-        moonshine = MoonshineTranscriberWrapper(moonshine_dir, audio_cfg=config.audio)
+    def _load_moonshine() -> MoonshineTranscriberWrapper | None:
+        if moonshine_dir.is_dir() and list(moonshine_dir.glob("*.ort")):
+            return MoonshineTranscriberWrapper(moonshine_dir, audio_cfg=config.audio)
+        return None
 
-    lang = config.audio.stt_language or "en"
+    lang = config.audio.stt_language or "auto"
     w_server_bin = find_whisper_server_binary()
     w_cli_bin, w_model = find_whisper_cli_and_model()
 
@@ -90,23 +89,32 @@ def build_local_audio_components(
                 binary_path=w_cli_bin, model_path=w_model, language=lang
             )
     elif engine == "whisper_server":
-        transcriber = warm_whisper
+        if warm_whisper is not None:
+            warm_whisper.ensure_started(wait_s=4.0)
+            transcriber = warm_whisper
     elif engine == "moonshine":
-        transcriber = moonshine
-    else:
-        # "auto" or "hybrid": always prefer streaming Moonshine (+ warm whisper-server if ready).
+        transcriber = _load_moonshine()
+    elif engine == "hybrid":
+        moonshine = _load_moonshine()
         if moonshine is not None and warm_whisper is not None:
             warm_whisper.ensure_started(wait_s=4.0)
             transcriber = HybridStreamingTranscriber(moonshine, finalizer=warm_whisper)
+        elif warm_whisper is not None:
+            warm_whisper.ensure_started(wait_s=4.0)
+            transcriber = warm_whisper
         elif moonshine is not None:
             transcriber = moonshine
-        elif warm_whisper is not None:
+    else:
+        # "auto" (default): Whisper large-v3-turbo first; Moonshine only if Whisper isn't installed.
+        if warm_whisper is not None:
             warm_whisper.ensure_started(wait_s=4.0)
             transcriber = warm_whisper
         elif w_cli_bin is not None and w_model is not None:
             transcriber = WhisperCppTranscriber(
                 binary_path=w_cli_bin, model_path=w_model, language=lang
             )
+        else:
+            transcriber = _load_moonshine()
 
     if vad is None and smart_turn is None and transcriber is None:
         return clap_detector, None

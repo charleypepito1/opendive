@@ -14,7 +14,7 @@
         <img src="./icons/opendive-icon.svg" width="24" height="24" alt="" aria-hidden="true">
         <div>
           <h1>OpenDive Setup</h1>
-          <p class="muted" id="subtitle">Scanning your PC hardware, drives, microphones, and local models…</p>
+          <p class="muted" id="subtitle">Checking what’s already ready on your PC for fast voice &amp; screen control…</p>
         </div>
       </div>
       <div class="hud-row">
@@ -36,18 +36,38 @@
           <div class="hw-card"><span class="hw-label">Storage</span><strong id="hw-disk">—</strong><small id="hw-cache" class="muted">—</small></div>
         </div>
         <div class="rec-banner" id="rec-banner" hidden>
-          <span class="rec-tag">Recommended for your PC</span>
+          <span class="rec-tag">Recommended Best Setup for Your PC</span>
+          <strong id="best-headline"></strong>
           <p id="rec-rationale"></p>
+          <div id="already-ready-wrap" hidden style="margin-top:7px;">
+            <span class="muted">Already on your PC:</span>
+            <div id="already-ready-badges" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;"></div>
+          </div>
+          <div id="needs-action-wrap" hidden style="margin-top:6px;">
+            <span class="muted" id="needs-action-text"></span>
+          </div>
         </div>
       </section>
 
       <section class="panel" aria-labelledby="h-build">
         <div class="panel-head">
-          <h2 id="h-build">2. Build &amp; Download Location</h2>
-          <div class="seg-toggle" role="group" aria-label="Speech model size">
-            <button type="button" class="seg-btn active" data-moonshine="small">Moonshine Small (Best)</button>
-            <button type="button" class="seg-btn" data-moonshine="tiny">Moonshine Tiny (Lightest)</button>
-          </div>
+          <h2 id="h-build">2. Voice Engine, Build &amp; Download Location</h2>
+          <span class="badge" id="voice-status-badge">Checking Whisper…</span>
+        </div>
+        <div class="drive-box" id="voice-engine-box">
+          <label class="field">
+            <span class="field-label">Voice Engine (Speech-to-Text)</span>
+            <select id="voice-engine-select">
+              <option value="whisper_server">Whisper large-v3-turbo (Best · Bilingual EN/FR)</option>
+              <option value="whisper_cpp">Whisper large-v3-turbo CLI (Zero Idle RAM)</option>
+              <option value="moonshine">Moonshine English-only (Lightest · Lower Accuracy)</option>
+            </select>
+          </label>
+          <small class="muted" id="voice-status-text">Checking existing Whisper install on your PC…</small>
+          <label class="check-row" id="moonshine-opt-row">
+            <input type="checkbox" id="chk-moonshine">
+            <span>Also install Moonshine for live mid-sentence captions (optional)</span>
+          </label>
         </div>
         <div class="profile-grid" id="profile-grid"></div>
 
@@ -95,7 +115,7 @@
           <span id="router-readiness-detail"></span>
         </div>
         <p class="muted">
-          Basic commands (“open Chrome”, “volume up”, double-clap, speech-to-text) always run <strong>100% locally for free</strong>.
+          Basic commands (“open Chrome”, “volume up”, double-clap, Whisper speech-to-text) always run <strong>100% locally for free</strong>.
           Pick how OpenDive handles open-ended natural-language requests:
         </p>
         <div class="router-grid" id="router-grid"></div>
@@ -127,7 +147,7 @@
 
         <div class="note-banner" id="privacy-matrix">
           <strong>What Leaves Your Computer:</strong>
-          Audio (mic, clap, VAD, STT, TTS) &amp; Tier-0 commands stay <strong>100% local on-device CPU</strong>.
+          Audio (mic, clap, VAD, Whisper STT, TTS) &amp; Tier-0 commands stay <strong>100% local on-device</strong>.
           Only text/DOM intents (or RAM-only Vision crops when escalated) go to your chosen AI provider.
         </div>
       </section>
@@ -202,7 +222,7 @@
     <footer class="setup-footer">
       <span class="muted mono" id="footer-summary">Scanning system…</span>
       <div class="footer-actions">
-        <button id="btn-install" class="btn-primary" type="button" disabled>Install Recommended</button>
+        <button id="btn-install" class="btn-primary" type="button" disabled>Download Missing Models &amp; Launch OpenDive</button>
         <button id="btn-launch" class="btn-primary" type="button" hidden>Start OpenDive</button>
       </div>
     </footer>

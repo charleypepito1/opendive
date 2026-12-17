@@ -21,6 +21,7 @@ from typing import Any, Literal
 import httpx
 import numpy as np
 
+from opendive_audio import whisper_stt as _whisper_stt
 from opendive_audio.moonshine_stt import (
     SAMPLE_RATE,
     MoonshineTranscriberWrapper,
@@ -28,7 +29,7 @@ from opendive_audio.moonshine_stt import (
     chunk_to_float32,
     sanitize_keyterms,
 )
-from opendive_audio.whisper_stt import NOISE_ONLY_RE, _search_dirs, find_whisper_cli_and_model
+from opendive_audio.whisper_stt import NOISE_ONLY_RE
 
 GpuBackend = Literal["auto", "cuda", "vulkan", "cpu"]
 _VALID_GPU_BACKENDS: frozenset[str] = frozenset({"auto", "cuda", "vulkan", "cpu"})
@@ -60,11 +61,11 @@ def is_allowlisted_stt_model_path(path: Path | str, *, license_spdx: str | None 
 
 
 def find_whisper_server_binary(override: Path | None = None) -> Path | None:
-    """Locate ``whisper-server.exe`` / ``whisper-server`` next to whisper-cli or on PATH."""
+    """Locate ``whisper-server`` across OpenDive, Homebrew (``/opt/homebrew/bin``, ``/usr/local/bin``), Switchboard, and PATH."""
     if override is not None and override.is_file():
         return override
     names = ("whisper-server.exe", "whisper-server") if sys.platform == "win32" else ("whisper-server",)
-    for d in _search_dirs():
+    for d in _whisper_stt._search_dirs():
         for name in names:
             if (cand := d / name).is_file():
                 return cand
@@ -82,13 +83,13 @@ def find_bilingual_whisper_model(
         if not is_allowlisted_stt_model_path(model_override, license_spdx="MIT"):
             raise ValueError(f"Disallowed STT model path: {model_override}")
         return model_override
-    dirs = list(search_dirs) if search_dirs is not None else _search_dirs()
+    dirs = list(search_dirs) if search_dirs is not None else _whisper_stt._search_dirs()
     for mname in BILINGUAL_WHISPER_MODELS:
         for d in dirs:
-            if (cand := d / mname).is_file() and is_allowlisted_stt_model_path(cand):
+            if (cand := d / mname).is_file() and not cand.name.lower().startswith("for-tests-") and is_allowlisted_stt_model_path(cand):
                 return cand
     if search_dirs is None:
-        _, fallback = find_whisper_cli_and_model()
+        _, fallback = _whisper_stt.find_whisper_cli_and_model()
         if fallback is not None and is_allowlisted_stt_model_path(fallback):
             return fallback
     return None

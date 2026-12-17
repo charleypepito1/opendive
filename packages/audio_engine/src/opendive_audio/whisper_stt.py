@@ -20,6 +20,7 @@ import time
 import wave
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -29,6 +30,8 @@ from opendive_audio.moonshine_stt import (
     chunk_to_float32,
     sanitize_keyterms,
 )
+
+MIN_WHISPER_MODEL_BYTES: int = 5 * 1024 * 1024
 
 PREFERRED_WHISPER_MODELS: tuple[str, ...] = (
     "ggml-large-v3-turbo-q5_0.bin",
@@ -49,67 +52,107 @@ NOISE_ONLY_RE = re.compile(
 
 
 def _search_dirs() -> list[Path]:
+    home = Path.home()
     dirs: list[Path] = [cache_models_root() / "whisper"]
     if sys.platform == "win32":
-        local_app = os.environ.get("LOCALAPPDATA", "").strip()
-        if local_app:
-            dirs.append(Path(local_app) / "Switchboard" / "voice")
-            dirs.append(Path(local_app) / "whisper.cpp")
+        if local_app := os.environ.get("LOCALAPPDATA", "").strip():
+            dirs.extend((Path(local_app) / "Switchboard" / "voice", Path(local_app) / "whisper.cpp"))
+        dirs.extend((home / ".cache" / "whisper", home / ".cache" / "whisper.cpp"))
     elif sys.platform == "darwin":
-        dirs.extend(
-            (
-                Path.home() / "Library" / "Application Support" / "Switchboard" / "voice",
-                Path.home() / ".local" / "share" / "whisper",
-                Path("/opt/homebrew/share/whisper-cpp"),
-            )
-        )
+        dirs.extend((
+            home / "Library" / "Application Support" / "Switchboard" / "voice",
+            home / ".cache" / "whisper",
+            home / ".cache" / "whisper.cpp",
+            home / ".local" / "share" / "whisper",
+            Path("/opt/homebrew/share/whisper.cpp"),
+            Path("/usr/local/share/whisper.cpp"),
+            Path("/opt/homebrew/bin"),
+            Path("/usr/local/bin"),
+        ))
     else:
-        dirs.append(Path.home() / ".local" / "share" / "whisper")
+        dirs.extend((home / ".cache" / "whisper", home / ".local" / "share" / "whisper", Path("/usr/local/bin"), Path("/usr/bin")))
     return dirs
 
 
+def _is_valid_whisper_model_file(path: Path, *, min_model_bytes: int = MIN_WHISPER_MODEL_BYTES) -> bool:
+    if not path.is_file():
+        return False
+    lower_name = path.name.lower()
+    if lower_name.startswith("for-tests-") or "for-tests" in lower_name:
+        return False
+    if min_model_bytes > 0:
+        try:
+            return path.stat().st_size >= min_model_bytes
+        except OSError:
+            return False
+    return True
+
+
+def _find_binary_in_search_dirs(exe_names: Sequence[str], *, override: Path | None = None) -> Path | None:
+    if override is not None and override.is_file():
+        return override
+    for d in _search_dirs():
+        for name in exe_names:
+            if (cand := d / name).is_file():
+                return cand
+    for name in exe_names:
+        if found := shutil.which(name):
+            return Path(found)
+    return None
+
+
+def find_whisper_server_binary(override: Path | None = None) -> Path | None:
+    """Locate ``whisper-server`` / ``whisper-server.exe`` across OpenDive, Homebrew, Switchboard, and PATH."""
+    names = ("whisper-server.exe", "whisper-server") if sys.platform == "win32" else ("whisper-server",)
+    return _find_binary_in_search_dirs(names, override=override)
+
+
 def find_whisper_cli_and_model(
-    *,
-    binary_override: Path | None = None,
-    model_override: Path | None = None,
+    *, binary_override: Path | None = None, model_override: Path | None = None, min_model_bytes: int = MIN_WHISPER_MODEL_BYTES
 ) -> tuple[Path | None, Path | None]:
     """Locate ``whisper-cli`` executable and best available GGML Whisper model."""
     exe_names = ("whisper-cli.exe", "whisper-cli", "main.exe") if sys.platform == "win32" else ("whisper-cli", "whisper-cpp")
-
-    binary: Path | None = binary_override if (binary_override and binary_override.is_file()) else None
-    if binary is None:
-        for d in _search_dirs():
-            for name in exe_names:
-                cand = d / name
-                if cand.is_file():
-                    binary = cand
-                    break
-            if binary is not None:
-                break
-    if binary is None:
-        for name in exe_names:
-            found = shutil.which(name)
-            if found:
-                binary = Path(found)
-                break
+    binary = _find_binary_in_search_dirs(exe_names, override=binary_override)
 
     model: Path | None = model_override if (model_override and model_override.is_file()) else None
     if model is None:
-        for d in _search_dirs():
-            if not d.is_dir():
-                continue
-            for mname in PREFERRED_WHISPER_MODELS:
+        existing_dirs = [d for d in _search_dirs() if d.is_dir()]
+        for mname in PREFERRED_WHISPER_MODELS:
+            for d in existing_dirs:
                 cand = d / mname
-                if cand.is_file():
+                if cand.is_file() and not cand.name.lower().startswith("for-tests-"):
                     model = cand
                     break
-            if model is None:
-                any_ggml = sorted(d.glob("ggml-*.bin"))
-                if any_ggml:
-                    model = any_ggml[0]
             if model is not None:
                 break
+        if model is None:
+            for d in existing_dirs:
+                any_ggml = [p for p in sorted(d.glob("ggml-*.bin")) if _is_valid_whisper_model_file(p, min_model_bytes=min_model_bytes)]
+                if any_ggml:
+                    model = any_ggml[0]
+                    break
     return binary, model
+
+
+def detect_whisper_installation(
+    *, server_override: Path | None = None, binary_override: Path | None = None,
+    model_override: Path | None = None, min_model_bytes: int = MIN_WHISPER_MODEL_BYTES,
+) -> dict[str, Any]:
+    """Inspect system-wide Whisper binary & GGML model availability."""
+    server_binary = find_whisper_server_binary(override=server_override)
+    cli_binary, model_path = find_whisper_cli_and_model(
+        binary_override=binary_override, model_override=model_override, min_model_bytes=min_model_bytes
+    )
+    has_binary, has_model = (server_binary is not None or cli_binary is not None), (model_path is not None)
+    return {
+        "server_binary": server_binary,
+        "cli_binary": cli_binary,
+        "model_path": model_path,
+        "model_name": model_path.name if model_path is not None else None,
+        "has_binary": has_binary,
+        "has_model": has_model,
+        "ready": has_binary and has_model,
+    }
 
 
 def _write_wav_16k(path: Path, samples_f32: np.ndarray, sample_rate: int = SAMPLE_RATE) -> None:
@@ -184,24 +227,12 @@ class WhisperCppTranscriber:
             # Keep Whisper prompt clean (never dump dozens of random installed .exe names
             # into --prompt, which causes Whisper decoder hallucinations).
             cmd = [
-                str(self.binary_path),
-                "-m",
-                str(self.model_path),
-                "-f",
-                str(wav_path),
-                "--no-timestamps",
-                "-np",
-                "-l",
-                self.language,
+                str(self.binary_path), "-m", str(self.model_path), "-f", str(wav_path),
+                "--no-timestamps", "-np", "-l", self.language,
             ]
-
             kwargs: dict[str, object] = {
-                "capture_output": True,
-                "text": True,
-                "encoding": "utf-8",
-                "errors": "replace",
-                "timeout": self.timeout_s,
-                "check": False,
+                "capture_output": True, "text": True, "encoding": "utf-8",
+                "errors": "replace", "timeout": self.timeout_s, "check": False,
             }
             if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
                 kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -233,8 +264,11 @@ class WhisperCppTranscriber:
 
 
 __all__ = [
+    "MIN_WHISPER_MODEL_BYTES",
     "NOISE_ONLY_RE",
     "PREFERRED_WHISPER_MODELS",
     "WhisperCppTranscriber",
+    "detect_whisper_installation",
     "find_whisper_cli_and_model",
+    "find_whisper_server_binary",
 ]

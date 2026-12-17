@@ -36,6 +36,10 @@ pub struct SetupInstallRequest {
     #[serde(default)]
     pub install_ocu: bool,
     #[serde(default)]
+    pub voice_engine: Option<String>,
+    #[serde(default)]
+    pub include_moonshine: bool,
+    #[serde(default)]
     pub secrets: HashMap<String, String>,
 }
 
@@ -201,6 +205,15 @@ pub fn start_setup_install<R: Runtime>(
             }
             if req.install_ocu {
                 cmd.arg("--install-ocu");
+            }
+            if let Some(ref engine) = req.voice_engine {
+                let trimmed = engine.trim();
+                if !trimmed.is_empty() {
+                    cmd.args(["--voice-engine", trimmed]);
+                }
+            }
+            if req.include_moonshine {
+                cmd.arg("--include-moonshine");
             }
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
