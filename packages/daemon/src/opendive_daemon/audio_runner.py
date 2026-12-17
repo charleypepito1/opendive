@@ -174,7 +174,12 @@ class AudioPipelineRunner:
         self.daemon.on_abort("empty_transcript")
         self.play_earcon("unclear")
         self.close_mic_if_trigger_only("empty_transcript")
-        self._emit_error("empty-voice", "rejected", "Didn't catch that — speak clearly or run `opendive doctor` to check mic")
+        msg = (
+            "Mic returned silence — allow OpenDive in System Settings → Privacy & Security → Microphone"
+            if "digital_silence" in dbg
+            else "Didn't catch that — speak clearly or run `opendive doctor` to check mic"
+        )
+        self._emit_error("empty-voice", "rejected", msg)
 
     def handle_voice_trigger(self, action: str) -> None:
         """Handle explicit tap-toggle or push-to-talk hotkey lifecycle without focus theft."""

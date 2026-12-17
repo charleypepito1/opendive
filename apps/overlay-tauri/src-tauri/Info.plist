@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>OpenDive listens locally on-device with Whisper when you trigger voice control.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>OpenDive controls apps and browser tabs on your behalf when you ask.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>OpenDive captures RAM-only screenshots on demand when you ask it to see or click something on screen.</string>
+</dict>
+</plist>

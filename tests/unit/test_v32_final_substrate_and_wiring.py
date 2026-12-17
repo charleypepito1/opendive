@@ -380,7 +380,12 @@ def test_visual_executor_uses_win_native_rpc_capture_and_falls_back() -> None:
     assert rpc_err.capture_calls == 1 and fallback_calls == 1 and cap_fb.backend == "mss_fallback"
 
 
-def test_agent_loop_observe_uses_background_uia_snapshot_and_falls_back() -> None:
+def test_agent_loop_observe_uses_background_uia_snapshot_and_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _none(_self: Any) -> None:
+        return None
+
+    monkeypatch.setattr(LiveAgentLoop, "_ensure_ocu", _none)
+    monkeypatch.setattr(LiveAgentLoop, "_ensure_playwright", _none)
     uia_nodes = (
         UiaNode(id="n1", name="Search", automation_id="SearchBox", control_type=50004, bounds=(10, 20, 200, 30), is_enabled=True, is_password=False, supports_value=True, supports_invoke=False, supports_legacy_value=True),
         UiaNode(id="n2", name="MyPassword123", automation_id="PwdBox", control_type=50004, bounds=(10, 60, 200, 30), is_enabled=True, is_password=True, supports_value=True, supports_invoke=False, supports_legacy_value=False),

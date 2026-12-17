@@ -245,6 +245,10 @@ class WarmWhisperServerTranscriber:
         if samples.size < int(self.sample_rate * 0.12):
             self.last_debug = f"short_audio samples={samples.size}"
             return ("", (time.perf_counter() - started) * 1000.0)
+        peak = float(np.max(np.abs(samples)))
+        if peak < 1e-6:
+            self.last_debug = f"digital_silence_mic_permission samples={samples.size}"
+            return ("", (time.perf_counter() - started) * 1000.0)
         if not self.ensure_started() or not (wav_bytes := encode_wav_bytes(samples, sample_rate=self.sample_rate)):
             return ("", (time.perf_counter() - started) * 1000.0)
         try:
@@ -349,6 +353,10 @@ class SherpaQwen3AsrTranscriber:
         started = time.perf_counter()
         if samples.size < int(self.sample_rate * 0.12):
             self.last_debug = f"short_audio samples={samples.size}"
+            return ("", (time.perf_counter() - started) * 1000.0)
+        peak = float(np.max(np.abs(samples)))
+        if peak < 1e-6:
+            self.last_debug = f"digital_silence_mic_permission samples={samples.size}"
             return ("", (time.perf_counter() - started) * 1000.0)
         if (rec := self._ensure_recognizer()) is None:
             return ("", (time.perf_counter() - started) * 1000.0)
