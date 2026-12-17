@@ -88,7 +88,11 @@ def _execute_visual_action(
     if act == "open_url":
         if adapter is None or not step.text:
             return (False, "Missing URL or OSAdapter")
-        return ((r := adapter.open_url(step.text)).ok, f"Opened {step.text}" if r.ok else r.message)
+        raw_url = step.text.strip()
+        target_url = raw_url if raw_url.lower().startswith(("http://", "https://")) else f"https://{raw_url}"
+        r = adapter.open_url(target_url)
+        log_diag(f"visual_open_url: url={target_url} ok={r.ok} msg={r.message}")
+        return (r.ok, f"Opened {target_url}" if r.ok else r.message)
     if act == "focus_tab":
         return ((r := focus_browser_tab(step.text or step.label)).ok, r.message)
     if act == "read_clipboard":

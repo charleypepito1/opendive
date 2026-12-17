@@ -222,11 +222,18 @@ pub(crate) fn resolve_browser_token_dir() -> Option<PathBuf> {
     if let Ok(cache) = env::var("OPENDIVE_CACHE_DIR") {
         if !cache.trim().is_empty() { return Some(PathBuf::from(cache.trim())); }
     }
-    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
-        if !xdg.trim().is_empty() { return Some(PathBuf::from(xdg.trim()).join("opendive")); }
+    let cfg_dir = env::var("XDG_CONFIG_HOME").ok().filter(|v| !v.trim().is_empty())
+        .map(|v| PathBuf::from(v.trim()).join("opendive"))
+        .or_else(|| env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).map(|h| PathBuf::from(h).join(".config").join("opendive")))?;
+    if let Ok(raw) = std::fs::read_to_string(cfg_dir.join(".env")) {
+        for line in raw.lines() {
+            if let Some(val) = line.trim().strip_prefix("OPENDIVE_CACHE_DIR=") {
+                let cleaned = val.trim().trim_matches(|c| c == '"' || c == '\'');
+                if !cleaned.is_empty() { return Some(PathBuf::from(cleaned)); }
+            }
+        }
     }
-    env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(".config").join("opendive"))
+    Some(cfg_dir)
 }
 
 fn resolve_config_toml_path() -> Option<PathBuf> {

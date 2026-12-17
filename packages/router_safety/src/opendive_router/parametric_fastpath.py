@@ -261,8 +261,14 @@ KNOWN_WEB_SITES: dict[str, str] = {
     "amazon": "https://www.amazon.com", "netflix": "https://www.netflix.com",
     "twitch": "https://www.twitch.tv", "chatgpt": "https://chatgpt.com",
     "claude": "https://claude.ai", "gemini": "https://gemini.google.com",
+    "x": "https://x.com", "twitter": "https://x.com",
 }
 OPEN_SITE_RE = re.compile(r"^(?:open|go\s+to|launch|visit|ouvre|va\s+sur)\s+(?:the\s+)?(" + "|".join(KNOWN_WEB_SITES) + r")(?:\.com|\.org|\.tv|\.ai)?$", re.IGNORECASE)
+OPEN_GLUED_SITE_RE = re.compile(r"^(?:open|ouvre)(" + "|".join(KNOWN_WEB_SITES) + r")\.(?:com|org|tv|ai)$", re.IGNORECASE)
+OPEN_DOMAIN_RE = re.compile(
+    r"^(?:open|go\s+to|launch|visit|ouvre|va\s+sur)\s+(?:https?://)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.(?:com|org|net|io|ai|dev|app|tv|gg|co|ca|fr|me|xyz|edu|gov)(?:/[^\s]*)?)$",
+    re.IGNORECASE,
+)
 
 
 def _tier15_plan(
@@ -335,14 +341,22 @@ def match_parametric(
             params={"command": "set", "level": level}, trigger_source=trigger_source,
         )
 
-    # 1b. Direct website open (`open YouTube`, `Can you open YouTube?`, `ouvre YouTube`).
-    site_match = OPEN_SITE_RE.match(normalized)
+    # 1b. Direct website open (`open YouTube`, `open x.com`, Apple-Speech glued `openx.com`, `open linear.app`).
+    site_match = OPEN_SITE_RE.match(normalized) or OPEN_GLUED_SITE_RE.match(normalized)
     if site_match is not None and not any(m in normalized.lower() for m in (" and ", " then ", " et ", " puis ")):
         site_key = site_match.group(1).lower()
         url = KNOWN_WEB_SITES[site_key]
         return _tier15_plan(
             utterance=utterance, kind=ActionKind.WEB_SEARCH, target=url, summary=f"Open {site_key}",
             params={"site": site_key, "url": url}, trigger_source=trigger_source,
+        )
+    domain_match = OPEN_DOMAIN_RE.match(normalized)
+    if domain_match is not None and not any(m in normalized.lower() for m in (" and ", " then ", " et ", " puis ")):
+        host = domain_match.group(1).strip()
+        url = f"https://{host}"
+        return _tier15_plan(
+            utterance=utterance, kind=ActionKind.OPEN_URL, target=url, summary=f"Open {host}",
+            params={"url": url}, trigger_source=trigger_source,
         )
 
     if should_escalate(utterance):

@@ -289,8 +289,9 @@ async def run_ws_server_loop(
 
     lat_logger = LatencyLogger(latency_log)
     browser_bridge: BrowserBridgeServer | None = None
+    runtime_ctrl_ref: list[RuntimeSettingsController] = []
     if config.mcp.browser_bridge_enabled and not dry_run:
-        browser_bridge = BrowserBridgeServer(port=config.mcp.browser_bridge_port, safety=config.safety, allowed_extension_ids=config.mcp.browser_bridge_allowed_extension_ids or None)
+        browser_bridge = BrowserBridgeServer(port=config.mcp.browser_bridge_port, safety=config.safety, allowed_extension_ids=config.mcp.browser_bridge_allowed_extension_ids or None, on_status_change=lambda _c: runtime_ctrl_ref[0].broadcast_runtime_settings() if runtime_ctrl_ref else None)
         with contextlib.suppress(OSError):
             await browser_bridge.start()
             log_diag(f"browser_bridge_started: port={browser_bridge.bound_port}")
@@ -298,7 +299,6 @@ async def run_ws_server_loop(
     agent_loop = LiveAgentLoop(config=config, adapter=resolved_adapter, browser_bridge=browser_bridge, telemetry=lat_logger, win_native_rpc=win_rpc, on_event=_on_daemon_event)
     daemon_ref: list[HeadlessDaemon] = []
     audio_runner_ref: list[AudioPipelineRunner | None] = [None]
-    runtime_ctrl_ref: list[RuntimeSettingsController] = []
 
     def _on_guard_abort(reason: str) -> None:
         if not daemon_ref:

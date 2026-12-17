@@ -16,7 +16,7 @@ import json
 import os
 import re
 import secrets
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
@@ -27,6 +27,7 @@ import websockets.asyncio.server as ws_server_mod
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
+from opendive_daemon.diag_log import log_diag
 from opendive_os.base import OSAdapter
 from opendive_protocol.actions import ContextProbe
 from opendive_protocol.config import SafetyConfig
@@ -36,20 +37,15 @@ LOOPBACK_HOST, DEFAULT_BRIDGE_PORT, DEFAULT_EXTENSION_ID = "127.0.0.1", 18766, "
 WS_CLOSE_UNAUTHORIZED, DEFAULT_AUTH_TIMEOUT_S, TOKEN_FILENAME = 4401, 2.0, "browser_bridge_token"
 STRUCTURED_ERROR_CODES = frozenset({"target_stale", "tab_identity_changed", "blindfold_blocked"})
 MUTATING_RPC_METHODS = frozenset({"click_text", "type_text", "insert_text", "scroll_page", "youtube_action"})
-_CLICK_VIDEO_OR_LINK_RE = re.compile(
-    r"^(?:open|click(?:\s+on)?|play|watch)\s+(?:that\s+|the\s+)?(.+?)(?:\s+(?:video|link|button|right\s+there))?$",
-    flags=re.IGNORECASE,
-)
+_CLICK_VIDEO_OR_LINK_RE = re.compile(r"^(?:open|click(?:\s+on)?|play|watch)\s+(?:that\s+|the\s+)?(.+?)(?:\s+(?:video|link|button|right\s+there))?$", flags=re.IGNORECASE)
 
 
 class BlindfoldBlockedError(RuntimeError):
     """Raised when daemon-side or extension-side Blindfold blocks a browser action."""
-
     error_code: str = "blindfold_blocked"
 
 
-def _opt_int(val: Any) -> int | None:
-    return val if isinstance(val, int) and not isinstance(val, bool) else None
+def _opt_int(val: Any) -> int | None: return val if isinstance(val, int) and not isinstance(val, bool) else None
 
 
 def _parse_json_dict(raw: str | bytes | bytearray) -> dict[str, Any] | None:
@@ -181,6 +177,7 @@ class BrowserBridgeServer:
         self, *, port: int = DEFAULT_BRIDGE_PORT, pairing_token: str | None = None,
         token_path: Path | None = None, safety: SafetyConfig | None = None,
         allowed_extension_ids: Sequence[str] | None = None, auth_timeout_s: float = DEFAULT_AUTH_TIMEOUT_S,
+        on_status_change: Callable[[bool], Any] | None = None,
     ) -> None:
         if not (0 <= port <= 65535):
             raise ValueError(f"port must be in 0..65535, got {port}")
@@ -203,6 +200,7 @@ class BrowserBridgeServer:
         self._next_id, self._pending = 0, {}
         self._pins_by_tab: dict[int, PinnedTabIdentity] = {}
         self._last_pin: PinnedTabIdentity | None = None
+        self._on_status_change = on_status_change
 
     @property
     def is_connected(self) -> bool: return self._client is not None
@@ -232,8 +230,10 @@ class BrowserBridgeServer:
         port = self._bound_port if self._bound_port is not None else self._requested_port
         hosts, origins = request.headers.get_all("Host"), request.headers.get_all("Origin")
         if len(hosts) != 1 or hosts[0].strip().lower() not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+            log_diag(f"browser_bridge_rejected: bad_host={hosts!r}")
             return connection.respond(HTTPStatus.FORBIDDEN, "Forbidden host\n")
         if len(origins) != 1 or origins[0].strip() not in self._allowed_origins:
+            log_diag(f"browser_bridge_rejected: bad_origin={origins!r}")
             return connection.respond(HTTPStatus.FORBIDDEN, "Forbidden origin\n")
         return None
 
@@ -274,16 +274,24 @@ class BrowserBridgeServer:
             return False
         presented = msg.get("token")
         if not isinstance(presented, str) or not hmac.compare_digest(presented, self._pairing_token):
+            log_diag(f"browser_bridge_auth_failed: invalid_pairing_token token_path={self._token_path}")
             await ws.close(code=WS_CLOSE_UNAUTHORIZED, reason="invalid_pairing_token")
             return False
         ack = {"type": "auth_ack", "ok": True, "protocol_version": "1.0", "blindfold": build_blindfold_policy_snapshot(self._safety)}
         await ws.send(json.dumps(ack, separators=(",", ":")))
         return True
 
+    def _notify_status(self, connected: bool) -> None:
+        if self._on_status_change is not None:
+            with contextlib.suppress(Exception):
+                self._on_status_change(connected)
+
     async def _handle_connection(self, ws: ws_server_mod.ServerConnection) -> None:
         if not await self._authenticate_client(ws):
             return
         self._client = ws
+        log_diag("browser_bridge_connected")
+        self._notify_status(True)
         try:
             async for raw in ws:
                 msg = _parse_json_dict(raw)
@@ -306,6 +314,8 @@ class BrowserBridgeServer:
                 self._client = None
                 self._pins_by_tab.clear()
                 self._last_pin = None
+                log_diag("browser_bridge_disconnected")
+                self._notify_status(False)
 
     def check_tab_blindfold(self, *, url: str | None = None, title: str | None = None, incognito: bool = False, safety: SafetyConfig | None = None, base_probe: ContextProbe | None = None) -> tuple[bool, str]:
         bf_cfg = blindfold_config_from_safety(safety or self._safety)
