@@ -86,6 +86,13 @@
     #result-heard { font: 11.5px var(--mono); color: var(--tx-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     #result-fix { font-size: 11.5px; color: var(--amber); line-height: 1.35; white-space: normal; }
     #result-close { margin-left: auto; border: 1px solid var(--line-3); padding: 0 6px; height: 20px; font-size: 11px; color: var(--tx-2); }
+    #qa-card[data-kind="question"] { border: 1.5px solid #38bdf8; border-left: 4px solid #38bdf8; background: #0f1722; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65); padding-bottom: 10px; }
+    #qa-card[data-kind="question"] #qa-source { background: rgba(56, 189, 248, 0.16); border: 1px solid #38bdf8; color: #7dd3fc; padding: 2px 7px; font-family: var(--mono); font-size: 11px; letter-spacing: .08em; }
+    #qa-card[data-kind="question"] #qa-answer { font-size: 14px; font-weight: 550; color: #f8fafc; line-height: 1.45; }
+    #qa-citations .qa-option-btn, .qa-option-btn { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; margin-top: 6px; border: 1px solid rgba(125, 211, 252, 0.35); background: rgba(56, 189, 248, 0.08); color: #f1f5f9; font-family: var(--font); font-size: 12.5px; line-height: 1.4; text-align: left; cursor: pointer; }
+    #qa-citations .qa-option-btn:hover, .qa-option-btn:hover { background: rgba(56, 189, 248, 0.22); border-color: #38bdf8; color: #ffffff; }
+    #qa-citations .qa-option-num, .qa-option-num { font: 11px var(--mono); color: #7dd3fc; flex: none; }
+    .qa-question-hint { margin-top: 8px; font: 11px var(--mono); color: #94a3b8; }
   </style>
 </head>
 <body>

@@ -351,15 +351,11 @@ class CodexAppServerClient:
                                 args = json.loads(args)
                         if name == TOOL_NAME and isinstance(args, dict):
                             tool_json = str(args.get("actions_json") or "").strip()
-                            await self._reply(
-                                msg,
-                                result={"success": True, "contentItems": [{"type": "inputText", "text": "ok"}]},
-                            )
+                            await self._reply(msg, result={"success": True, "contentItems": [{"type": "inputText", "text": "ok"}]})
+                            if tool_json:
+                                break
                         else:
-                            await self._reply(
-                                msg,
-                                result={"success": False, "contentItems": [{"type": "inputText", "text": "denied"}]},
-                            )
+                            await self._reply(msg, result={"success": False, "contentItems": [{"type": "inputText", "text": "denied"}]})
                         continue
                     if method in {"item/agentMessage/delta", "agentMessage/delta"}:
                         delta = params.get("delta")

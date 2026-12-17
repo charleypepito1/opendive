@@ -16,15 +16,10 @@ function createHud(stage, client, timers = window) {
 
   // Static markup only. All daemon content is inserted as text.
   stage.innerHTML = `
-    <button id="btn-command" aria-label="Type a command" aria-keyshortcuts="Meta+D Control+D">
-      <span><kbd>${globalHotkeyHint}</kbd><kbd>${modKey}</kbd></span>
-    </button>
+    <button id="btn-command" aria-label="Type a command" aria-keyshortcuts="Meta+D Control+D"><span><kbd>${globalHotkeyHint}</kbd><kbd>${modKey}</kbd></span></button>
     <div id="hud-pill" class="hud-strip" role="status" hidden>
-      <canvas id="voice-trace" aria-hidden="true"></canvas>
-      <canvas id="work-trace" aria-hidden="true"></canvas>
-      <b id="state-label"></b>
-      <span id="transcript-text"></span>
-      <code id="step-count"></code>
+      <canvas id="voice-trace" aria-hidden="true"></canvas><canvas id="work-trace" aria-hidden="true"></canvas>
+      <b id="state-label"></b><span id="transcript-text"></span><code id="step-count"></code>
       <button id="btn-abort">Stop <kbd>Esc×2</kbd></button>
     </div>
     <div id="result" class="hud-strip" role="status" hidden><div id="result-heard" hidden></div><div class="result-top"><b id="result-message"></b><time id="result-meta"></time><button type="button" id="result-close" aria-label="Dismiss" hidden>×</button></div><div id="result-fix" hidden></div></div>
@@ -61,21 +56,11 @@ function createHud(stage, client, timers = window) {
       <div id="countdown-track"><div id="countdown-fill"></div></div>
     </section>
     <article id="qa-card" class="hud-sheet" hidden>
-      <header class="hud-row">
-        <b id="qa-source"></b><span id="qa-tts">Speaking</span>
-        <button id="qa-close">Dismiss <kbd>Esc</kbd></button>
-      </header>
-      <div class="qa-body" tabindex="0">
-        <p id="qa-answer" role="status"></p>
-        <div id="qa-citations"></div>
-      </div>
+      <header class="hud-row"><b id="qa-source"></b><span id="qa-tts">Speaking</span><button id="qa-close">Dismiss <kbd>Esc</kbd></button></header>
+      <div class="qa-body" tabindex="0"><p id="qa-answer" role="status"></p><div id="qa-citations"></div></div>
     </article>
     <section id="blindfold" class="hud-sheet" role="status" hidden>
-      <div class="hud-row">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-             stroke-width="1.5" aria-hidden="true"><path d="M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3"/></svg>
-        <b id="blindfold-app"></b>
-      </div>
+      <div class="hud-row"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3"/></svg><b id="blindfold-app"></b></div>
       <p id="blindfold-message"></p>
     </section>${planMod ? planMod.PLAN_AND_HOLD_HTML : ""}`;
 
@@ -123,10 +108,7 @@ function createHud(stage, client, timers = window) {
     const wave = canvas === voice;
     const w = wave ? 48 : 16, h = wave ? 18 : 16;
     const scale = Math.max(2, devicePixelRatio);
-    if (canvas.width !== Math.round(w * scale)) {
-      canvas.width = Math.round(w * scale);
-      canvas.height = Math.round(h * scale);
-    }
+    if (canvas.width !== Math.round(w * scale)) { canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale); }
     ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = ctx.strokeStyle = "#e8e6e3";
@@ -136,8 +118,7 @@ function createHud(stage, client, timers = window) {
         const speed = target[i] > levels[i] ? .28 : .13;
         levels[i] += (target[i] - levels[i]) * (reduced.matches ? 1 : speed);
       }
-      ctx.beginPath();
-      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.lineWidth = 1;
       for (let x = 0; x <= w; x += .25) {
         const u = x / w, i = u * (levels.length - 1), f = i % 1;
         const level = levels[Math.floor(i)] * (1 - f) + levels[Math.ceil(i)] * f;
@@ -148,13 +129,10 @@ function createHud(stage, client, timers = window) {
       ctx.stroke();
     } else {
       // Fit the study's 21-point figure eight into 16px without clipping its head.
-      ctx.translate(8, 8);
-      ctx.scale(16 / 21, 16 / 21);
+      ctx.translate(8, 8); ctx.scale(16 / 21, 16 / 21);
       for (let i = 0; i <= 110; i++) {
         const u = i / 110, a = tau * (sec / 3 + .12 - .85 * (1 - u)), r = .28 + 1.9 * u ** 1.5;
-        ctx.beginPath();
-        ctx.arc(7.65 * Math.sin(a), 4.15 * Math.sin(2 * a), r, 0, tau);
-        ctx.fill();
+        ctx.beginPath(); ctx.arc(7.65 * Math.sin(a), 4.15 * Math.sin(2 * a), r, 0, tau); ctx.fill();
       }
     }
   }
@@ -201,7 +179,7 @@ function createHud(stage, client, timers = window) {
     transcript.title = transcript.textContent;
     transcript.scrollLeft = partial && listening ? transcript.scrollWidth : 0;
     const hasSheet = Boolean(pending || answer || paused || hasHold || hasPlan || hasSurface || (feedback && feedbackError));
-    const sheetHeight = hasSurface ? 360 : (hasPlan ? 350 : (hasHold ? 220 : (feedback && feedbackError ? 132 : 300)));
+    const sheetHeight = hasSurface ? 360 : (hasPlan ? 350 : (hasHold ? 220 : (answer ? 320 : (feedback && feedbackError ? 132 : 300))));
     syncWindowSize(hasSheet, Boolean(active || command || feedback), Boolean((active && command) || command), sheetHeight);
   }
 
@@ -244,21 +222,32 @@ function createHud(stage, client, timers = window) {
     const row = document.createElement("button");
     row.innerHTML = `<span></span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M5.5 5.5h8v9h-8zM3 11H1.5v-9h8V4"/></svg>`;
     row.firstChild.textContent = String(index + 1).padStart(2, "0");
-    const label = document.createTextNode(value);
-    row.insertBefore(label, row.lastChild);
-    row.title = "Copy citation";
+    const label = document.createTextNode(value); row.insertBefore(label, row.lastChild); row.title = "Copy citation";
     let restore;
     row.onclick = async () => {
       try {
         await navigator.clipboard.writeText(value);
-        label.data = "Copied"; clearTimeout(restore);
-        restore = setTimeout(() => { label.data = value; }, 1100);
+        label.data = "Copied"; clearTimeout(restore); restore = setTimeout(() => { label.data = value; }, 1100);
       } catch {
         const range = document.createRange(); range.selectNodeContents(label);
         const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
       }
     };
     return row;
+  }
+
+  function questionOption(value, index) {
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.className = "qa-option-btn";
+    const num = document.createElement("span");
+    num.className = "qa-option-num"; num.textContent = `[${String(index + 1).padStart(2, "0")}]`;
+    btn.appendChild(num); btn.appendChild(document.createTextNode(value));
+    btn.onclick = () => {
+      client.sendTypedCommand(value, "hud_pill");
+      answer = partial = finished = false; phaseLabel = "Thinking"; state = "ROUTING"; text = value;
+      render();
+    };
+    return btn;
   }
 
   function blindfold(active, app, message) {
@@ -327,15 +316,25 @@ function createHud(stage, client, timers = window) {
         confirm(event); render();
         if (focused) $("confirm-card").focus({ preventScroll: true });
         return;
-      case "qa_answer":
+      case "qa_answer": {
+        const isQuestion = typeof event.query === "string" && event.query.startsWith("Question");
         answer = finished = true;
         $("qa-card").setAttribute("aria-label", event.query);
-        $("qa-source").textContent = sources[event.source];
+        $("qa-card").dataset.kind = isQuestion ? "question" : "answer";
+        $("qa-source").textContent = isQuestion ? "QUESTION" : (sources[event.source] || "Answer");
         $("qa-tts").hidden = !event.speaking_tts;
         $("qa-answer").textContent = event.answer;
-        $("qa-citations").replaceChildren(...(event.citations || []).map(citation));
+        if (isQuestion) {
+          const hint = document.createElement("div");
+          hint.className = "qa-question-hint";
+          hint.textContent = `Speak (${globalHotkeyHint}) or click an option · Esc to dismiss`;
+          $("qa-citations").replaceChildren(...(event.citations || []).map(questionOption), hint);
+        } else {
+          $("qa-citations").replaceChildren(...(event.citations || []).map(citation));
+        }
         stage.querySelector(".qa-body").scrollTop = 0;
         break;
+      }
       case "mode_changed": execMode = event.mode || "background"; scopedApp = event.scoped_app || null; allowDrive = Boolean(event.allow_drive_mode); break;
       case "surface_card": command = feedback = false; surfaceCtrl?.onSurfaceCard(event); break;
       case "runtime_settings": rt = { ...rt, ...event }; break;
@@ -394,10 +393,8 @@ function createHud(stage, client, timers = window) {
   };
   $("command-close").onclick = () => { setCommand(false, { clear: true }); if (state === "ARMED") client.sendAbortRequest("user_click"); };
   $("btn-abort").onclick = () => client.sendAbortRequest("user_click");
-  $("btn-approve").onclick = () => decide("approve");
-  $("btn-veto").onclick = () => decide("veto");
-  $("btn-cancel").onclick = () => decide("cancel");
-  $("qa-close").onclick = dismiss;
+  $("btn-approve").onclick = () => decide("approve"); $("btn-veto").onclick = () => decide("veto");
+  $("btn-cancel").onclick = () => decide("cancel"); $("qa-close").onclick = dismiss;
   $("command-bar").onsubmit = event => {
     event.preventDefault();
     const value = input.value.trim();

@@ -9,6 +9,7 @@ import time
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
+import opendive_router as _rtr
 from opendive_daemon.agent_backends import AgentRunResult, dispatch_mcp_step, dispatch_vision_step
 from opendive_daemon.cli import execute_plan
 from opendive_daemon.dispatch_helpers import (
@@ -20,26 +21,18 @@ from opendive_daemon.dispatch_helpers import (
 from opendive_daemon.substrate import build_whyline_response, is_whyline_query
 from opendive_daemon.verification import OutcomeCode
 from opendive_os import AdapterResult
+from opendive_protocol import events as ev
 from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe
 from opendive_protocol.events import (
     ActionResultEvent,
-    ConfirmRequestEvent,
     DaemonState,
     ExecutionMode,
     ExecutionTier,
     RiskTier,
     ScreenRect,
-    StatusUpdateEvent,
     TriggerSource,
 )
-from opendive_router import (
-    SafetyDecision,
-    SystemOneError,
-    check_plan_safety,
-    evaluate_systemone,
-    is_destructive_utterance,
-)
-from opendive_router.safety_gate import blindfold_config_from_safety, check_blindfold
+from opendive_router import safety_gate as _sg
 from opendive_router.tier0_fastpath import find_fuzzy_launch_ties
 
 if TYPE_CHECKING:
@@ -69,7 +62,7 @@ def normalize_utterance_text(text: str, trigger_source: TriggerSource) -> tuple[
 
 
 def pause_for_confirmation(
-    daemon: HeadlessDaemon, plan: ActionPlan, decision: SafetyDecision, probe: ContextProbe, *,
+    daemon: HeadlessDaemon, plan: ActionPlan, decision: _rtr.SafetyDecision, probe: ContextProbe, *,
     trigger_source: TriggerSource, stt_ms: float, router_ms: float, started: float,
     target_bounds: ScreenRect | None = None, pending_step: Any | None = None, verified_evidence: str = "",
 ) -> DispatchOutcome:
@@ -85,7 +78,7 @@ def pause_for_confirmation(
     target = getattr(pending_step, "target_ref", None) or (first_step.target if first_step else plan.utterance)
     approval = daemon.control_plane.issue_approval(task_id=plan.action_id, op=str(op), target=str(target), risk=risk, params={"op": str(op), "target": str(target), "summary": plan.summary}, precondition=decision.reason, scope=probe.active_app or "desktop", pending_change=plan.summary, verified_evidence=verified_evidence, approval_id=plan.action_id)
     daemon._pending_approval_id = approval.approval_id
-    daemon._emit(ConfirmRequestEvent(action_id=plan.action_id, risk="red" if risk == RiskTier.RED else "yellow", title=f"Confirm {risk.value} action", summary=plan.summary, details=decision.reason, countdown_ms=decision.veto_countdown_ms, target_bounds=target_bounds))
+    daemon._emit(ev.ConfirmRequestEvent(action_id=plan.action_id, risk="red" if risk == RiskTier.RED else "yellow", title=f"Confirm {risk.value} action", summary=plan.summary, details=decision.reason, countdown_ms=decision.veto_countdown_ms, target_bounds=target_bounds))
     if risk == RiskTier.RED:
         daemon._emit(approval.to_plan_card_event())
     total_ms = stt_ms + (time.perf_counter() - started) * 1000.0
@@ -156,7 +149,7 @@ def handle_confirm_red(
         daemon.latency_logger.log(stage="red_rejected", utterance=pending.plan.utterance, tier=pending.plan.tier.value, total_ms=(time.perf_counter() - started) * 1000.0)
         return DispatchOutcome(status="rejected", state=daemon.fsm.state, action_id=action_id, tier=pending.plan.tier.value, message="red_rejected_by_user", plan=pending.plan)
 
-    decision = check_plan_safety(pending.plan, pending.probe, daemon.config.safety, human_approved=True)
+    decision = _rtr.check_plan_safety(pending.plan, pending.probe, daemon.config.safety, human_approved=True)
     task_id = approval.task_id if approval is not None else pending.action_id
     check_epoch = epoch if epoch is not None else (approval.epoch if approval is not None else cp.current_epoch(task_id))
     gate_dec = cp.gate.authorize(task_id, check_epoch, op=approval.op if approval else "confirm_red", target=approval.target if approval else pending.plan.utterance, blindfold_blocked=decision.blocked_by_blindfold, approval_id=action_id, requires_approval=True, risk=RiskTier.RED, now_ms=now_ms, redeem=True)
@@ -222,12 +215,19 @@ def run_live_agent_controlled(
         if daemon.fsm.state == DaemonState.EXECUTING:
             daemon._emit(daemon.fsm.steer_mid_task("needs_red_confirm"))
         red_plan = build_escalated_plan(utterance, tier=res.tier, risk=RiskTier.RED, trigger_source=trigger_source, summary=res.message, requires_confirmation=True)
-        dec = SafetyDecision(accepted=False, risk=RiskTier.RED, requires_confirmation=True, veto_countdown_ms=None, reason=res.message, escalation_tier=res.tier, forced_red_override=True)
+        dec = _rtr.SafetyDecision(accepted=False, risk=RiskTier.RED, requires_confirmation=True, veto_countdown_ms=None, reason=res.message, escalation_tier=res.tier, forced_red_override=True)
         return pause_for_confirmation(daemon, red_plan, dec, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, target_bounds=res.target_bounds, pending_step=res.pending_step, verified_evidence="; ".join(res.history[-3:]))
     if daemon.fsm.state == DaemonState.HELD:
         return DispatchOutcome(status="aborted", state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message="held_by_user", total_ms=total_ms)
     if daemon.fsm.state == DaemonState.EXECUTING and daemon._active_task_id in {None, resolved_id}:
         daemon._emit(daemon.fsm.complete(res.status))
+    if res.status == "ask_user" and daemon._active_task_id in {None, resolved_id}:
+        from opendive_daemon.headless import PendingQuestion
+
+        daemon._pending_question = PendingQuestion(original_goal=utterance, question=res.message, options=res.question_options, asked_at=time.monotonic())
+        daemon._emit(ev.QaAnswerEvent(query=f"Question · {utterance}", answer=res.message, citations=list(res.question_options), source="general", speaking_tts=False))
+        daemon.recent_actions.append(res.message)
+        return DispatchOutcome(status="executed", state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message=res.message, total_ms=total_ms)
     superseded = (
         daemon.fsm.state != DaemonState.IDLE
         or (daemon._active_task_id is not None and daemon._active_task_id != resolved_id)
@@ -268,7 +268,7 @@ def execute_verified_plan(
 def finish_routing(
     daemon: HeadlessDaemon, *, status: Literal["rejected", "escalated", "aborted"], reason: str,
     utterance: str, tier: str, stt_ms: float, router_ms: float, started: float, stage: str,
-    decision: SafetyDecision | None = None, plan: ActionPlan | None = None,
+    decision: _rtr.SafetyDecision | None = None, plan: ActionPlan | None = None,
 ) -> DispatchOutcome:
     """Complete a non-executing routing outcome, emit HUD result, and record telemetry."""
     daemon._emit(daemon.fsm.complete(reason))
@@ -302,7 +302,7 @@ def dispatch_fastpath(
     router_ms = (time.perf_counter() - t_route) * 1000.0
     if plan.steps and all(step.kind == ActionKind.CANCEL for step in plan.steps):
         return daemon._finish_routing(status="aborted", reason="cancelled", utterance=cleaned, tier=plan.tier.value, stt_ms=stt_ms, router_ms=router_ms, started=started, stage="cancelled", plan=plan)
-    decision = check_plan_safety(plan, probe, daemon.config.safety)
+    decision = _rtr.check_plan_safety(plan, probe, daemon.config.safety)
     if decision.blocked_by_blindfold:
         return daemon._finish_routing(status="rejected", reason=decision.reason, utterance=cleaned, tier=plan.tier.value, stt_ms=stt_ms, router_ms=router_ms, started=started, stage="rejected", decision=decision, plan=plan)
     if decision.risk in {RiskTier.RED, RiskTier.YELLOW}:
@@ -314,11 +314,11 @@ def _pause_destructive_if_needed(
     daemon: HeadlessDaemon, probe: ContextProbe, cleaned: str, trigger_source: TriggerSource,
     stt_ms: float, router_ms: float, started: float,
 ) -> DispatchOutcome | None:
-    destructive, rule_name = is_destructive_utterance(cleaned)
+    destructive, rule_name = _rtr.is_destructive_utterance(cleaned)
     if not destructive:
         return None
     red_plan = build_escalated_plan(cleaned, tier=ExecutionTier.TIER2, risk=RiskTier.RED, trigger_source=trigger_source, summary=f"Destructive command ({rule_name}): {cleaned}", requires_confirmation=True)
-    decision = check_plan_safety(red_plan, probe, daemon.config.safety)
+    decision = _rtr.check_plan_safety(red_plan, probe, daemon.config.safety)
     return daemon._pause_for_confirmation(red_plan, decision, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
 
 
@@ -390,7 +390,7 @@ def dispatch_systemone(
         return daemon._finish_routing(status="rejected", reason=f"Ambiguous app launch — did you mean {options}?", utterance=cleaned, tier=ExecutionTier.TIER0.value, stt_ms=stt_ms, router_ms=router_ms, started=started, stage="clarification_needed")
 
     explicit_trigger = trigger_source in _EXPLICIT_TRIGGERS
-    blindfolded = check_blindfold(probe, blindfold_config_from_safety(daemon.config.safety)).blocked
+    blindfolded = _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(daemon.config.safety)).blocked
     if explicit_trigger and daemon.config.router.skip_systemone_on_explicit_trigger and daemon.agent_loop is not None:
         router_ms = (time.perf_counter() - t_route) * 1000.0
         if blindfolded:
@@ -398,7 +398,7 @@ def dispatch_systemone(
         if (paused := _pause_destructive_if_needed(daemon, probe, cleaned, trigger_source, stt_ms, router_ms, started)) is not None:
             return paused
         is_qa = _is_screen_qa_utterance(cleaned)
-        daemon._emit(StatusUpdateEvent(phase="thinking", detail=f"Checking {probe.active_app or 'screen'}…"))
+        daemon._emit(ev.StatusUpdateEvent(phase="thinking", detail=f"Checking {probe.active_app or 'screen'}…"))
         return daemon._run_live_agent(cleaned, probe, tier=ExecutionTier.QA if is_qa else ExecutionTier.TIER2, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
 
     if daemon.systemone_client is not None:
@@ -419,14 +419,14 @@ def _dispatch_via_systemone_client(
     assert daemon.systemone_client is not None
     try:
         outcome = daemon.systemone_client.route_sync(probe)
-    except SystemOneError as exc:
+    except _rtr.SystemOneError as exc:
         router_ms = (time.perf_counter() - t_route) * 1000.0
-        destructive, _ = is_destructive_utterance(cleaned)
+        destructive, _ = _rtr.is_destructive_utterance(cleaned)
         if explicit_trigger and daemon.agent_loop is not None and not blindfolded and not destructive:
             return daemon._run_live_agent(cleaned, probe, tier=ExecutionTier.TIER2, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
         return daemon._finish_routing(status="rejected", reason=str(exc), utterance=cleaned, tier="system1", stt_ms=stt_ms, router_ms=router_ms, started=started, stage="error")
     router_ms = (time.perf_counter() - t_route) * 1000.0
-    decision = evaluate_systemone(outcome.result, probe, outcome.thresholds, daemon.config.safety)
+    decision = _rtr.evaluate_systemone(outcome.result, probe, outcome.thresholds, daemon.config.safety)
     if decision.risk == RiskTier.RED and (decision.accepted or decision.forced_red_override):
         red_plan = build_escalated_plan(cleaned, tier=decision.escalation_tier or ExecutionTier.TIER2, risk=RiskTier.RED, trigger_source=trigger_source, summary=f"Destructive action: {cleaned}", requires_confirmation=True)
         return daemon._pause_for_confirmation(red_plan, decision, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)

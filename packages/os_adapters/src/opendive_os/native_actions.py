@@ -10,19 +10,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from opendive_os import macos_input as _mi
 from opendive_os.base import AdapterResult
-from opendive_os.macos_input import (
-    CG_HID_EVENT_TAP,
-    OPENDIVE_EVENT_TAG,
-    bind_c_func,
-    make_macos_event_source,
-    stamp_macos_event,
-)
 from opendive_os.tab_switcher import scroll_viewport
 
 _LOCK = threading.Lock()
-_LAST_NON_HUD_HWND: int = 0
-_LAST_NON_HUD_APP: str = ""
+_LAST_NON_HUD_HWND, _LAST_NON_HUD_APP = 0, ""
+_LAST_AGENT_CLICK_XY: tuple[float, float] | None = None
+_UNSET = object()
 _CORE_GRAPHICS_PATH = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 _CORE_FOUNDATION_PATH = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 _CG_MOUSE_EVENT_CLICK_STATE_FIELD = 1
@@ -30,27 +25,19 @@ _HUD_TITLE_MARKERS: tuple[str, ...] = ("opendive hud", "opendive overlay", "open
 _MACOS_AX_MSG = "macOS Accessibility permission is off — enable OpenDive in System Settings → Privacy & Security → Accessibility, then reopen OpenDive."
 
 _WIN_VK_MAP: dict[str, int] = {
-    "ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "option": 0x12, "win": 0x5B, "meta": 0x5B, "super": 0x5B,
-    "cmd": 0x11, "command": 0x11, "enter": 0x0D, "return": 0x0D, "tab": 0x09, "space": 0x20, "esc": 0x1B, "escape": 0x1B,
-    "backspace": 0x08, "delete": 0x2E, "del": 0x2E, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
-    "home": 0x24, "end": 0x23, "pageup": 0x21, "page_up": 0x21, "pagedown": 0x22, "page_down": 0x22,
-    "plus": 0xBB, "=": 0xBB, "+": 0xBB, "minus": 0xBD, "-": 0xBD,
+    "ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "option": 0x12, "win": 0x5B, "meta": 0x5B, "super": 0x5B, "cmd": 0x11, "command": 0x11, "enter": 0x0D, "return": 0x0D, "tab": 0x09, "space": 0x20, "esc": 0x1B, "escape": 0x1B,
+    "backspace": 0x08, "delete": 0x2E, "del": 0x2E, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "home": 0x24, "end": 0x23, "pageup": 0x21, "page_up": 0x21, "pagedown": 0x22, "page_down": 0x22, "plus": 0xBB, "=": 0xBB, "+": 0xBB, "minus": 0xBD, "-": 0xBD,
     **{f"f{i}": 0x6F + i for i in range(1, 13)},
 }
 _MACOS_MODIFIER_FLAGS: dict[str, tuple[int, int]] = {
     "cmd": (0x00100000, 55), "command": (0x00100000, 55), "meta": (0x00100000, 55), "super": (0x00100000, 55),
-    "ctrl": (0x00040000, 59), "control": (0x00040000, 59), "alt": (0x00080000, 58), "option": (0x00080000, 58),
-    "shift": (0x00020000, 56),
+    "ctrl": (0x00040000, 59), "control": (0x00040000, 59), "alt": (0x00080000, 58), "option": (0x00080000, 58), "shift": (0x00020000, 56),
 }
 _MACOS_KEYCODE_MAP: dict[str, int] = {
-    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14,
-    "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "equal": 24, "+": 24, "plus": 24,
-    "9": 25, "7": 26, "-": 27, "minus": 27, "8": 28, "0": 29, "]": 30, "rightbracket": 30, "rbracket": 30, "o": 31, "u": 32,
-    "[": 33, "leftbracket": 33, "lbracket": 33, "i": 34, "p": 35, "return": 36, "enter": 36, "l": 37, "j": 38, "'": 39, "quote": 39,
-    "k": 40, ";": 41, "semicolon": 41, "\\": 42, "backslash": 42, ",": 43, "comma": 43, "/": 44, "slash": 44, "n": 45, "m": 46,
-    ".": 47, "period": 47, "tab": 48, "space": 49, "`": 50, "grave": 50, "backspace": 51, "delete": 51, "esc": 53, "escape": 53,
-    "home": 115, "pageup": 116, "page_up": 116, "del": 117, "forwarddelete": 117, "end": 119, "pagedown": 121, "page_down": 121,
-    "left": 123, "right": 124, "down": 125, "up": 126,
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "equal": 24, "+": 24, "plus": 24,
+    "9": 25, "7": 26, "-": 27, "minus": 27, "8": 28, "0": 29, "]": 30, "rightbracket": 30, "rbracket": 30, "o": 31, "u": 32, "[": 33, "leftbracket": 33, "lbracket": 33, "i": 34, "p": 35, "return": 36, "enter": 36, "l": 37, "j": 38, "'": 39, "quote": 39,
+    "k": 40, ";": 41, "semicolon": 41, "\\": 42, "backslash": 42, ",": 43, "comma": 43, "/": 44, "slash": 44, "n": 45, "m": 46, ".": 47, "period": 47, "tab": 48, "space": 49, "`": 50, "grave": 50, "backspace": 51, "delete": 51, "esc": 53, "escape": 53,
+    "home": 115, "pageup": 116, "page_up": 116, "del": 117, "forwarddelete": 117, "end": 119, "pagedown": 121, "page_down": 121, "left": 123, "right": 124, "down": 125, "up": 126,
     "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
 }
 
@@ -63,23 +50,20 @@ class _WinPoint(ctypes.Structure):
     _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
 
-def _make_macos_event_source(cg: Any | None = None, *, tag: int = OPENDIVE_EVENT_TAG) -> Any:
-    return make_macos_event_source(cg=cg, tag=tag)
+def _make_macos_event_source(cg: Any | None = None, *, tag: int = _mi.OPENDIVE_EVENT_TAG) -> Any:
+    return _mi.make_macos_event_source(cg=cg, tag=tag)
 
 
 def _load_macos_libs(cg: Any | None = None, cf: Any | None = None) -> tuple[Any, Any]:
-    return (
-        cg if cg is not None else ctypes.CDLL(_CORE_GRAPHICS_PATH),
-        cf if cf is not None else ctypes.CDLL(_CORE_FOUNDATION_PATH),
-    )
+    return (cg if cg is not None else ctypes.CDLL(_CORE_GRAPHICS_PATH), cf if cf is not None else ctypes.CDLL(_CORE_FOUNDATION_PATH))
 
 
 def _post_tagged(ev: Any, cg: Any, post: Any, release: Any, *, prepare: Callable[[Any], None] | None = None) -> None:
     try:
         if prepare is not None:
             prepare(ev)
-        stamp_macos_event(ev, cg=cg)
-        post(CG_HID_EVENT_TAP, ev)
+        _mi.stamp_macos_event(ev, cg=cg)
+        post(_mi.CG_HID_EVENT_TAP, ev)
     finally:
         release(ev)
 
@@ -97,12 +81,12 @@ def _get_cursor_pos() -> tuple[float, float] | None:
     if sys.platform == "darwin":
         with contextlib.suppress(Exception):
             cg, cf = _load_macos_libs()
-            if ev := bind_c_func(cg, "CGEventCreate", [ctypes.c_void_p], ctypes.c_void_p)(None):
+            if ev := _mi.bind_c_func(cg, "CGEventCreate", [ctypes.c_void_p], ctypes.c_void_p)(None):
                 try:
-                    pt = bind_c_func(cg, "CGEventGetLocation", [ctypes.c_void_p], _CGPoint)(ev)
+                    pt = _mi.bind_c_func(cg, "CGEventGetLocation", [ctypes.c_void_p], _CGPoint)(ev)
                     return (float(pt.x), float(pt.y))
                 finally:
-                    bind_c_func(cf, "CFRelease", [ctypes.c_void_p])(ev)
+                    _mi.bind_c_func(cf, "CFRelease", [ctypes.c_void_p])(ev)
     elif sys.platform == "win32":
         with contextlib.suppress(Exception):
             pt = _WinPoint()
@@ -115,11 +99,8 @@ def _get_main_screen_size() -> tuple[float, float] | None:
     if sys.platform == "darwin":
         with contextlib.suppress(Exception):
             cg, _ = _load_macos_libs()
-            did = bind_c_func(cg, "CGMainDisplayID", [], ctypes.c_uint32)()
-            return (
-                float(bind_c_func(cg, "CGDisplayPixelsWide", [ctypes.c_uint32], ctypes.c_size_t)(did)),
-                float(bind_c_func(cg, "CGDisplayPixelsHigh", [ctypes.c_uint32], ctypes.c_size_t)(did)),
-            )
+            did = _mi.bind_c_func(cg, "CGMainDisplayID", [], ctypes.c_uint32)()
+            return (float(_mi.bind_c_func(cg, "CGDisplayPixelsWide", [ctypes.c_uint32], ctypes.c_size_t)(did)), float(_mi.bind_c_func(cg, "CGDisplayPixelsHigh", [ctypes.c_uint32], ctypes.c_size_t)(did)))
     elif sys.platform == "win32":
         with contextlib.suppress(Exception):
             u32 = ctypes.windll.user32  # type: ignore[attr-defined]
@@ -128,11 +109,10 @@ def _get_main_screen_size() -> tuple[float, float] | None:
 
 
 def _resolve_safe_scroll_point(
-    x: float | None, y: float | None, *,
-    cursor_pos_fn: Callable[[], tuple[float, float] | None] | None = None,
-    screen_size_fn: Callable[[], tuple[float, float] | None] | None = None,
+    x: float | None, y: float | None, *, cursor_pos_fn: Callable[[], tuple[float, float] | None] | None = None,
+    screen_size_fn: Callable[[], tuple[float, float] | None] | None = None, last_agent_click: tuple[float, float] | object | None = _UNSET,
 ) -> tuple[float, float] | None:
-    """Return safe scroll coords, moving out of chrome/tab/dock/edge zones into page center."""
+    """Return safe scroll coords, moving out of chrome/tab/dock/edge/agent-sidebar zones into page center."""
     if x is not None and y is not None:
         return (float(x), float(y))
     size = (screen_size_fn or _get_main_screen_size)()
@@ -140,7 +120,9 @@ def _resolve_safe_scroll_point(
     if size is None or pos is None:
         return None
     cx, cy, sw, sh = pos[0], pos[1], size[0], size[1]
-    return (round(sw * 0.5, 1), round(sh * 0.5, 1)) if (cy < 150 or cy > sh - 85 or cx < 24 or cx > sw - 24) else None
+    lac: tuple[float, float] | None = _LAST_AGENT_CLICK_XY if last_agent_click is _UNSET else last_agent_click  # type: ignore[assignment]
+    in_agent_sidebar = lac is not None and abs(cx - lac[0]) <= 28.0 and abs(cy - lac[1]) <= 28.0 and cx < max(260.0, sw * 0.22)
+    return (round(sw * 0.5, 1), round(sh * 0.5, 1)) if (cy < 150 or cy > sh - 85 or cx < 24 or cx > sw - 24 or in_agent_sidebar) else None
 
 
 def parse_hotkey_combo(combo: str) -> list[str]:
@@ -239,21 +221,36 @@ def _macos_ax_trusted() -> bool:
         return True
     try:
         app_svc = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
-        return bool(bind_c_func(app_svc, "AXIsProcessTrusted", [], ctypes.c_bool)())
+        return bool(_mi.bind_c_func(app_svc, "AXIsProcessTrusted", [], ctypes.c_bool)())
     except Exception:
         return True
 
 
-def _click_point_macos(
-    ix: int, iy: int, *, btn: str, count: int, cg: Any | None = None, cf: Any | None = None
-) -> AdapterResult:
+def _macos_event_ctx(cg: Any | None = None, cf: Any | None = None) -> tuple[Any, Any, Any, Any]:
     lib_cg, lib_cf = _load_macos_libs(cg, cf)
-    create = bind_c_func(lib_cg, "CGEventCreateMouseEvent", [ctypes.c_void_p, ctypes.c_uint32, _CGPoint, ctypes.c_uint32], ctypes.c_void_p)
-    set_field = bind_c_func(lib_cg, "CGEventSetIntegerValueField", [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64])
-    post = bind_c_func(lib_cg, "CGEventPost", [ctypes.c_uint32, ctypes.c_void_p])
-    release = bind_c_func(lib_cf, "CFRelease", [ctypes.c_void_p])
-    if not (src := _make_macos_event_source(lib_cg)):
+    return (lib_cg, _mi.bind_c_func(lib_cg, "CGEventPost", [ctypes.c_uint32, ctypes.c_void_p]), _mi.bind_c_func(lib_cf, "CFRelease", [ctypes.c_void_p]), _make_macos_event_source(lib_cg))
+
+
+def _move_pointer_macos(ix: int, iy: int, *, cg: Any | None = None, cf: Any | None = None) -> AdapterResult:
+    lib_cg, post, release, src = _macos_event_ctx(cg, cf)
+    if not src:
+        return AdapterResult(ok=False, code="move_error", message="Failed to allocate macOS CGEventSource")
+    create = _mi.bind_c_func(lib_cg, "CGEventCreateMouseEvent", [ctypes.c_void_p, ctypes.c_uint32, _CGPoint, ctypes.c_uint32], ctypes.c_void_p)
+    try:
+        if not (ev := create(src, 5, _CGPoint(float(ix), float(iy)), 0)):
+            return AdapterResult(ok=False, code="move_error", message="CGEventCreateMouseEvent returned NULL")
+        _post_tagged(ev, lib_cg, post, release)
+        return AdapterResult(ok=True, code="ok", message=f"Moved pointer to ({ix}, {iy})")
+    finally:
+        release(src)
+
+
+def _click_point_macos(ix: int, iy: int, *, btn: str, count: int, cg: Any | None = None, cf: Any | None = None) -> AdapterResult:
+    lib_cg, post, release, src = _macos_event_ctx(cg, cf)
+    if not src:
         return AdapterResult(ok=False, code="click_error", message="Failed to allocate macOS CGEventSource")
+    create = _mi.bind_c_func(lib_cg, "CGEventCreateMouseEvent", [ctypes.c_void_p, ctypes.c_uint32, _CGPoint, ctypes.c_uint32], ctypes.c_void_p)
+    set_field = _mi.bind_c_func(lib_cg, "CGEventSetIntegerValueField", [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64])
     pt, (down_ev_t, up_ev_t, mb) = _CGPoint(float(ix), float(iy)), (3, 4, 1) if btn == "right" else (1, 2, 0)
     try:
         if ev_mv := create(src, 5, pt, 0):
@@ -275,13 +272,11 @@ def _press_hotkey_macos(combo: str, *, cg: Any | None = None, cf: Any | None = N
     if (resolved := resolve_macos_hotkey(combo)) is None:
         return AdapterResult(ok=False, code="unknown_key", message=f"Unsupported key combo: {combo}")
     keycode, mod_flags = resolved
-    lib_cg, lib_cf = _load_macos_libs(cg, cf)
-    create_kb = bind_c_func(lib_cg, "CGEventCreateKeyboardEvent", [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool], ctypes.c_void_p)
-    set_flags = bind_c_func(lib_cg, "CGEventSetFlags", [ctypes.c_void_p, ctypes.c_uint64])
-    post = bind_c_func(lib_cg, "CGEventPost", [ctypes.c_uint32, ctypes.c_void_p])
-    release = bind_c_func(lib_cf, "CFRelease", [ctypes.c_void_p])
-    if not (src := _make_macos_event_source(lib_cg)):
+    lib_cg, post, release, src = _macos_event_ctx(cg, cf)
+    if not src:
         return AdapterResult(ok=False, code="hotkey_error", message="Failed to allocate macOS CGEventSource")
+    create_kb = _mi.bind_c_func(lib_cg, "CGEventCreateKeyboardEvent", [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool], ctypes.c_void_p)
+    set_flags = _mi.bind_c_func(lib_cg, "CGEventSetFlags", [ctypes.c_void_p, ctypes.c_uint64])
     try:
         ev_d, ev_u = create_kb(src, keycode, True), create_kb(src, keycode, False)
         if not ev_d or not ev_u:
@@ -301,24 +296,21 @@ def _scroll_macos_tagged(
     cg: Any | None = None, cf: Any | None = None,
 ) -> AdapterResult:
     down = direction.strip().lower() != "up"
-    ticks = max(1, min(30, round(max(120, abs(int(amount))) / 120)))
-    lines = -max(3, ticks * 2) if down else max(3, ticks * 2)
-    lib_cg, lib_cf = _load_macos_libs(cg, cf)
-    post = bind_c_func(lib_cg, "CGEventPost", [ctypes.c_uint32, ctypes.c_void_p])
-    release = bind_c_func(lib_cf, "CFRelease", [ctypes.c_void_p])
-    if not (src := _make_macos_event_source(lib_cg)):
+    lines = (-1 if down else 1) * max(3, max(1, min(30, round(max(120, abs(int(amount))) / 120))) * 2)
+    lib_cg, post, release, src = _macos_event_ctx(cg, cf)
+    if not src:
         return AdapterResult(ok=False, code="scroll_error", message="Failed to allocate macOS CGEventSource")
     try:
         if x is not None and y is not None:
-            create_mouse = bind_c_func(lib_cg, "CGEventCreateMouseEvent", [ctypes.c_void_p, ctypes.c_uint32, _CGPoint, ctypes.c_uint32], ctypes.c_void_p)
+            create_mouse = _mi.bind_c_func(lib_cg, "CGEventCreateMouseEvent", [ctypes.c_void_p, ctypes.c_uint32, _CGPoint, ctypes.c_uint32], ctypes.c_void_p)
             if ev_move := create_mouse(src, 5, _CGPoint(float(round(x)), float(round(y))), 0):
                 _post_tagged(ev_move, lib_cg, post, release)
                 time.sleep(0.01)
         if hasattr(lib_cg, "CGEventCreateScrollWheelEvent2"):
-            create_scroll = bind_c_func(lib_cg, "CGEventCreateScrollWheelEvent2", [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32], ctypes.c_void_p)
+            create_scroll = _mi.bind_c_func(lib_cg, "CGEventCreateScrollWheelEvent2", [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32], ctypes.c_void_p)
             px_total = max(180, min(1400, abs(int(amount))))
             steps = max(3, min(6, px_total // 120))
-            step_px = -max(40, px_total // steps) if down else max(40, px_total // steps)
+            step_px = (-1 if down else 1) * max(40, px_total // steps)
             for idx in range(steps):
                 if not (ev := create_scroll(src, 0, 1, step_px, 0, 0)):
                     return AdapterResult(ok=False, code="scroll_error", message="CGEventCreateScrollWheelEvent2 returned NULL")
@@ -326,7 +318,7 @@ def _scroll_macos_tagged(
                 if idx + 1 < steps:
                     time.sleep(0.015)
         else:
-            create_scroll = bind_c_func(lib_cg, "CGEventCreateScrollWheelEvent", [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32], ctypes.c_void_p)
+            create_scroll = _mi.bind_c_func(lib_cg, "CGEventCreateScrollWheelEvent", [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32], ctypes.c_void_p)
             if not (ev := create_scroll(src, 1, 1, lines)):
                 return AdapterResult(ok=False, code="scroll_error", message="CGEventCreateScrollWheelEvent returned NULL")
             _post_tagged(ev, lib_cg, post, release)
@@ -342,8 +334,24 @@ def _win_move_cursor(x: float | None, y: float | None) -> None:
             time.sleep(0.02)
 
 
+def move_pointer(x: float, y: float) -> AdapterResult:
+    """Move the native mouse cursor to logical screen coordinates (x, y) without clicking."""
+    global _LAST_AGENT_CLICK_XY
+    ix, iy, _LAST_AGENT_CLICK_XY = round(float(x)), round(float(y)), None
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.user32.SetCursorPos(ix, iy)  # type: ignore[attr-defined]
+            return AdapterResult(ok=True, code="ok", message=f"Moved pointer to ({ix}, {iy})")
+        except Exception as exc:
+            return AdapterResult(ok=False, code="move_error", message=f"Move pointer failed: {exc}")
+    if sys.platform == "darwin":
+        return _run_macos_action("move_error", "Move pointer", lambda: _move_pointer_macos(ix, iy))
+    return AdapterResult(ok=False, code="move_unavailable", message=f"Unsupported platform: {sys.platform}")
+
+
 def click_point(x: float, y: float, *, button: str = "left", clicks: int = 1) -> AdapterResult:
     """Click logical screen coordinates (x, y) natively on Windows/macOS."""
+    global _LAST_AGENT_CLICK_XY
     ix, iy = round(float(x)), round(float(y))
     btn, count = button.strip().lower(), max(1, min(3, int(clicks)))
     if sys.platform == "win32":
@@ -357,19 +365,21 @@ def click_point(x: float, y: float, *, button: str = "left", clicks: int = 1) ->
                 user32.mouse_event(up_flag, 0, 0, 0, 0)
                 if idx + 1 < count:
                     time.sleep(0.06)
+            _LAST_AGENT_CLICK_XY = (float(ix), float(iy))
             return AdapterResult(ok=True, code="ok", message=f"Clicked ({ix}, {iy})")
         except Exception as exc:
             return AdapterResult(ok=False, code="click_error", message=f"Click failed: {exc}")
     if sys.platform == "darwin":
-        return _run_macos_action("click_error", "Click", lambda: _click_point_macos(ix, iy, btn=btn, count=count))
+        res = _run_macos_action("click_error", "Click", lambda: _click_point_macos(ix, iy, btn=btn, count=count))
+        if res.ok:
+            _LAST_AGENT_CLICK_XY = (float(ix), float(iy))
+        return res
     return AdapterResult(ok=False, code="click_unavailable", message=f"Unsupported platform: {sys.platform}")
 
 
 def _resolve_win_vk(token: str) -> int | None:
     t = token.strip().lower()
-    if t in _WIN_VK_MAP:
-        return _WIN_VK_MAP[t]
-    return ord(t.upper()) if len(t) == 1 and ("A" <= t.upper() <= "Z" or "0" <= t <= "9") else None
+    return _WIN_VK_MAP[t] if t in _WIN_VK_MAP else (ord(t.upper()) if len(t) == 1 and ("A" <= t.upper() <= "Z" or "0" <= t <= "9") else None)
 
 
 def press_hotkey(combo: str) -> AdapterResult:
@@ -398,9 +408,7 @@ def press_hotkey(combo: str) -> AdapterResult:
     return AdapterResult(ok=False, code="hotkey_unavailable", message=f"Hotkey unsupported on {sys.platform}")
 
 
-def scroll_with_focus_restore(
-    direction: str = "down", amount: int = 360, *, x: float | None = None, y: float | None = None
-) -> AdapterResult:
+def scroll_with_focus_restore(direction: str = "down", amount: int = 360, *, x: float | None = None, y: float | None = None) -> AdapterResult:
     """Restore focus to the user's real app, safely position cursor in content area, and scroll."""
     restore_non_hud_focus()
     sx, sy = _resolve_safe_scroll_point(x, y) or (None, None)
@@ -422,11 +430,7 @@ def slow_scroll(
     for idx in range(n_steps):
         if abort_check is not None and abort_check():
             return AdapterResult(ok=True, code="aborted", message=f"Stopped slow scroll after {completed} steps")
-        res = (
-            _scroll_macos_tagged(direction, step_amount, x=sx if idx == 0 else None, y=sy if idx == 0 else None)
-            if sys.platform == "darwin"
-            else scroll_viewport(direction, step_amount)
-        )
+        res = _scroll_macos_tagged(direction, step_amount, x=sx if idx == 0 else None, y=sy if idx == 0 else None) if sys.platform == "darwin" else scroll_viewport(direction, step_amount)
         if not res.ok:
             return res
         completed += 1
@@ -439,7 +443,6 @@ def slow_scroll(
 
 
 __all__ = [
-    "click_point", "last_remembered_window_title", "parse_hotkey_combo", "press_hotkey",
-    "remember_foreground_window", "resolve_macos_hotkey", "restore_non_hud_focus",
-    "scroll_with_focus_restore", "slow_scroll",
+    "click_point", "last_remembered_window_title", "move_pointer", "parse_hotkey_combo", "press_hotkey",
+    "remember_foreground_window", "resolve_macos_hotkey", "restore_non_hud_focus", "scroll_with_focus_restore", "slow_scroll",
 ]

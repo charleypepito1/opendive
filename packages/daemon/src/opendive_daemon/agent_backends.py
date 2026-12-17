@@ -62,6 +62,7 @@ class AgentRunResult:
     status: Literal[
         "ok",
         "dry_run",
+        "ask_user",
         "needs_confirmation",
         "blocked",
         "aborted",
@@ -77,6 +78,7 @@ class AgentRunResult:
     target_bounds: ScreenRect | None = None
     qa_event: QaAnswerEvent | None = None
     whyline_receipt: WhylineReceipt | None = None
+    question_options: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:

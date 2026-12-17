@@ -6,53 +6,29 @@ import concurrent.futures
 import contextlib
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
+import opendive_router as _rtr
+from opendive_daemon import context_binding as _cb
+from opendive_daemon import headless_dispatch as _hd
 from opendive_daemon.agent_loop import LiveAgentLoop
-from opendive_daemon.context_binding import (
-    ContextBinder,
-    DeicticResolution,
-    TriggerContextRef,
-    resolve_deictic_reference,
-)
 from opendive_daemon.control_plane import ControlPlane, PlanRevisionResult, RevisionSlot
 from opendive_daemon.dispatch_helpers import DispatchOutcome, KeytermTarget, PendingConfirmation
-from opendive_daemon.headless_dispatch import (
-    dispatch_fastpath,
-    dispatch_systemone,
-    dispatch_whyline_query,
-    execute_verified_plan,
-    finish_routing,
-    handle_confirm_red,
-    normalize_utterance_text,
-    pause_for_confirmation,
-    run_live_agent_controlled,
-)
 from opendive_daemon.telemetry import LatencyLogger, LatencyRecord, current_rss_mb
 from opendive_mcp.mouse_guard import PhysicalOverrideGuard
 from opendive_mcp.mouse_hook import release_all_modifiers
 from opendive_os import AdapterResult, AppEntry, OSAdapter
-from opendive_protocol.actions import ActionPlan, ContextProbe, MacrosFile
+from opendive_protocol import events as ev
+from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe, MacrosFile
 from opendive_protocol.config import OpenDiveConfig
 from opendive_protocol.events import (
     DaemonState,
     ExecutionMode,
     ExecutionTier,
-    HoldStateEvent,
-    ModeChangedEvent,
     RiskTier,
     ScreenRect,
-    StateChangedEvent,
     TriggerSource,
-)
-from opendive_router import (
-    DaemonStateMachine,
-    RecentActionMemory,
-    SafetyDecision,
-    StructuredChatRouter,
-    SystemOneClient,
-    match_fastpath,
 )
 
 _DICTATION_STOP_PHRASES: frozenset[str] = frozenset(
@@ -60,17 +36,27 @@ _DICTATION_STOP_PHRASES: frozenset[str] = frozenset(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class PendingQuestion:
+    """One-use clarifying question awaiting a short follow-up answer from the user."""
+
+    original_goal: str
+    question: str
+    options: tuple[str, ...] = ()
+    asked_at: float = 0.0
+
+
 class HeadlessDaemon:
     """Headless orchestrator wiring FSM, control plane, context binding, safety gate, and telemetry."""
 
     def __init__(
         self, config: OpenDiveConfig | None = None, *, macros: MacrosFile | None = None,
-        adapter: OSAdapter | None = None, systemone_client: SystemOneClient | StructuredChatRouter | None = None,
+        adapter: OSAdapter | None = None, systemone_client: _rtr.SystemOneClient | _rtr.StructuredChatRouter | None = None,
         speech_branch: KeytermTarget | None = None, latency_logger: LatencyLogger | None = None,
         dry_run: bool = False, apps: Sequence[AppEntry] = (), on_event: Callable[[Any], None] | None = None,
         agent_loop: LiveAgentLoop | None = None, execution_mode: ExecutionMode | None = None,
         input_guard: PhysicalOverrideGuard | None = None, control_plane: ControlPlane | None = None,
-        context_binder: ContextBinder | None = None,
+        context_binder: _cb.ContextBinder | None = None,
     ) -> None:
         self.config, self.macros, self.adapter = config or OpenDiveConfig(), macros or MacrosFile(), adapter
         self.systemone_client, self.speech_branch = systemone_client, speech_branch
@@ -78,24 +64,25 @@ class HeadlessDaemon:
         self.execution_mode = execution_mode if execution_mode is not None else (ExecutionMode.DRY_RUN if dry_run else self.config.safety.execution_mode)
         self.dry_run, self.apps, self.on_event = dry_run or self.execution_mode == ExecutionMode.DRY_RUN, list(apps), on_event
         self.agent_loop, self.input_guard = agent_loop, input_guard
-        self.control_plane, self.context_binder = control_plane or ControlPlane(), context_binder or ContextBinder()
-        self.fsm = DaemonStateMachine()
+        self.control_plane, self.context_binder = control_plane or ControlPlane(), context_binder or _cb.ContextBinder()
+        self.fsm = _rtr.DaemonStateMachine()
         self.pending_confirmation: PendingConfirmation | None = None
+        self._pending_question: PendingQuestion | None = None
         self._pending_gated_step: Any | None = None
         self._pending_approval_id: str | None = None
         self._active_task_id: str | None = None
         self._suppress_abort_task_id: str | None = None
         self._active_future: concurrent.futures.Future[Any] | None = None
         self._remaining_steps: list[Any] = []
-        self._last_trigger_ref: TriggerContextRef | None = None
-        self._last_deictic: DeicticResolution | None = None
+        self._last_trigger_ref: _cb.TriggerContextRef | None = None
+        self._last_deictic: _cb.DeicticResolution | None = None
         self.recent_actions: list[str] = []
-        self.action_memory = RecentActionMemory()
+        self.action_memory = _rtr.RecentActionMemory()
         self._armed_trigger: TriggerSource | None = None
 
     def set_mode(
         self, mode: ExecutionMode, *, scoped_app: str | None = None, reason: str = "user_request"
-    ) -> ModeChangedEvent:
+    ) -> ev.ModeChangedEvent:
         """Switch Four-Mode Trust Ladder mode & optional Single-App scope while idle."""
         if self.fsm.state != DaemonState.IDLE:
             raise RuntimeError(f"Cannot switch execution mode while {self.fsm.state.value}")
@@ -109,7 +96,7 @@ class HeadlessDaemon:
         self.config = self.config.model_copy(update={"safety": new_safety})
         if self.agent_loop is not None:
             self.agent_loop.config = self.config
-        evt = ModeChangedEvent(
+        evt = ev.ModeChangedEvent(
             mode=self.execution_mode, scoped_app=self.config.safety.scoped_app,
             allow_drive_mode=self.config.safety.allow_drive_mode, reason=reason,
         )
@@ -122,7 +109,7 @@ class HeadlessDaemon:
 
     def capture_trigger_context(
         self, source: TriggerSource, pointer: tuple[float, float] | None = None
-    ) -> TriggerContextRef:
+    ) -> _cb.TriggerContextRef:
         """Capture target app/window/URL & optional pointer coordinates at trigger onset."""
         ref = self.context_binder.capture_at_trigger(self.adapter, source, pointer=pointer)
         if not self.dry_run and self.agent_loop is not None and source in {TriggerSource.HOTKEY, TriggerSource.CLAP, TriggerSource.VOICE}:
@@ -137,7 +124,7 @@ class HeadlessDaemon:
     def _build_probe(self, utterance: str, trigger_source: TriggerSource) -> ContextProbe:
         ref = self.context_binder.consume_for_probe(utterance)
         self._last_trigger_ref = ref
-        self._last_deictic = resolve_deictic_reference(utterance, ref)
+        self._last_deictic = _cb.resolve_deictic_reference(utterance, ref)
         recent, apps_sample = self.recent_actions[-5:], [app.name for app in self.apps[:20]]
         if ref is not None and (ref.app_name or ref.window_title or ref.active_url):
             return ContextProbe(
@@ -173,19 +160,19 @@ class HeadlessDaemon:
             self.speech_branch.set_keyterms(terms)
         return terms
 
-    def start_dictating(self, trigger: TriggerSource = TriggerSource.HOTKEY) -> StateChangedEvent:
+    def start_dictating(self, trigger: TriggerSource = TriggerSource.HOTKEY) -> ev.StateChangedEvent:
         event = self.fsm.start_dictating(trigger, reason=f"dictate:{trigger}")
         self._emit(event)
         return event
 
-    def stop_dictating(self) -> StateChangedEvent | None:
+    def stop_dictating(self) -> ev.StateChangedEvent | None:
         if self.fsm.state != DaemonState.DICTATING:
             return None
         event = self.fsm.complete("dictation_stopped")
         self._emit(event)
         return event
 
-    def on_double_clap(self) -> StateChangedEvent | None:
+    def on_double_clap(self) -> ev.StateChangedEvent | None:
         """Arm in ``IDLE`` (capturing trigger-time context); instant abort in active states."""
         if self.fsm.state == DaemonState.IDLE:
             self._armed_trigger = TriggerSource.CLAP
@@ -198,8 +185,9 @@ class HeadlessDaemon:
             return None
         return self.on_abort("double_clap")
 
-    def on_abort(self, reason: str = "abort") -> StateChangedEvent | None:
+    def on_abort(self, reason: str = "abort") -> ev.StateChangedEvent | None:
         """Abort any active non-IDLE state immediately back to ``IDLE``."""
+        self._pending_question = None
         if self.agent_loop is not None and hasattr(self.agent_loop, "speculative_capture"):
             self.agent_loop.speculative_capture.clear()
         if self.fsm.state == DaemonState.IDLE:
@@ -228,7 +216,7 @@ class HeadlessDaemon:
 
     def handle_mouse_takeover(
         self, reason: str = "mouse_override", *, observation: Mapping[str, Any] | None = None
-    ) -> HoldStateEvent | None:
+    ) -> ev.HoldStateEvent | None:
         """Latch ``HOLD`` on user mouse takeover without wiping completed steps or task context."""
         if self.fsm.state == DaemonState.HELD:
             snap = self.control_plane.hold_snapshot
@@ -280,7 +268,7 @@ class HeadlessDaemon:
             self._remaining_steps.clear()
             self._emit(self.fsm.abort(f"hold_cancelled:{task_id}"))
             self._emit(
-                HoldStateEvent(
+                ev.HoldStateEvent(
                     held=False, reason="cancelled", task_id=task_id, epoch=self.control_plane.current_epoch(task_id),
                     completed_steps=len(released.completed_steps) if released else 0, next_step="",
                 )
@@ -294,7 +282,7 @@ class HeadlessDaemon:
         satisfied = step_satisfied_fn or (lambda _step, _obs: False)
         soft = self.control_plane.compute_soft_takeover_resume(obs, satisfied, task_id=task_id, expected_epoch=epoch)
         self._emit(
-            HoldStateEvent(
+            ev.HoldStateEvent(
                 held=False, reason="resumed", task_id=task_id, epoch=soft.epoch,
                 completed_steps=len(snap.completed_steps) + len(soft.skipped_steps),
                 next_step=str(soft.next_steps[0])[:160] if soft.next_steps else "",
@@ -365,29 +353,29 @@ class HeadlessDaemon:
         self.latency_logger.log(stage="dictation", utterance=cleaned, tier=ExecutionTier.DICTATION.value, total_ms=total_ms, stt_ms=stt_ms, exec_ms=exec_ms)
         return DispatchOutcome(status="dictated" if res.ok else "rejected", state=self.fsm.state, tier=ExecutionTier.DICTATION.value, message=res.message, result=res, total_ms=total_ms)
 
-    def _pause_for_confirmation(self, plan: ActionPlan, decision: SafetyDecision, probe: ContextProbe, *, trigger_source: TriggerSource, stt_ms: float, router_ms: float, started: float, target_bounds: ScreenRect | None = None) -> DispatchOutcome:
-        return pause_for_confirmation(self, plan, decision, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, target_bounds=target_bounds)
+    def _pause_for_confirmation(self, plan: ActionPlan, decision: _rtr.SafetyDecision, probe: ContextProbe, *, trigger_source: TriggerSource, stt_ms: float, router_ms: float, started: float, target_bounds: ScreenRect | None = None) -> DispatchOutcome:
+        return _hd.pause_for_confirmation(self, plan, decision, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, target_bounds=target_bounds)
 
     def _run_live_agent(self, utterance: str, probe: ContextProbe, *, tier: ExecutionTier, trigger_source: TriggerSource, stt_ms: float, router_ms: float, started: float, human_approved: bool = False, action_id: str | None = None) -> DispatchOutcome:
-        return run_live_agent_controlled(self, utterance, probe, tier=tier, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, human_approved=human_approved, action_id=action_id)
+        return _hd.run_live_agent_controlled(self, utterance, probe, tier=tier, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, human_approved=human_approved, action_id=action_id)
 
     def _execute_verified_plan(self, plan: ActionPlan, *, risk: RiskTier, human_approved: bool, stt_ms: float, router_ms: float, started: float, stage: str, probe: ContextProbe | None = None) -> DispatchOutcome:
-        return execute_verified_plan(self, plan, risk=risk, human_approved=human_approved, stt_ms=stt_ms, router_ms=router_ms, started=started, stage=stage, probe=probe)
+        return _hd.execute_verified_plan(self, plan, risk=risk, human_approved=human_approved, stt_ms=stt_ms, router_ms=router_ms, started=started, stage=stage, probe=probe)
 
-    def _finish_routing(self, *, status: Literal["rejected", "escalated", "aborted"], reason: str, utterance: str, tier: str, stt_ms: float, router_ms: float, started: float, stage: str, decision: SafetyDecision | None = None, plan: ActionPlan | None = None) -> DispatchOutcome:
-        return finish_routing(self, status=status, reason=reason, utterance=utterance, tier=tier, stt_ms=stt_ms, router_ms=router_ms, started=started, stage=stage, decision=decision, plan=plan)
+    def _finish_routing(self, *, status: Literal["rejected", "escalated", "aborted"], reason: str, utterance: str, tier: str, stt_ms: float, router_ms: float, started: float, stage: str, decision: _rtr.SafetyDecision | None = None, plan: ActionPlan | None = None) -> DispatchOutcome:
+        return _hd.finish_routing(self, status=status, reason=reason, utterance=utterance, tier=tier, stt_ms=stt_ms, router_ms=router_ms, started=started, stage=stage, decision=decision, plan=plan)
 
     def _dispatch_fastpath(self, plan: ActionPlan, probe: ContextProbe, cleaned: str, trigger_source: TriggerSource, stt_ms: float, t_route: float, started: float) -> DispatchOutcome:
-        return dispatch_fastpath(self, plan, probe, cleaned, trigger_source, stt_ms, t_route, started)
+        return _hd.dispatch_fastpath(self, plan, probe, cleaned, trigger_source, stt_ms, t_route, started)
 
     def _dispatch_systemone(self, probe: ContextProbe, cleaned: str, trigger_source: TriggerSource, stt_ms: float, t_route: float, started: float) -> DispatchOutcome:
-        return dispatch_systemone(self, probe, cleaned, trigger_source, stt_ms, t_route, started)
+        return _hd.dispatch_systemone(self, probe, cleaned, trigger_source, stt_ms, t_route, started)
 
     def on_utterance(
         self, text: str, trigger_source: TriggerSource = TriggerSource.VOICE, *, stt_ms: float = 0.0
     ) -> DispatchOutcome:
         """Route and execute (or pause for confirmation) a finalized utterance."""
-        cleaned, _had_goodbye = normalize_utterance_text(text, trigger_source)
+        cleaned, _had_goodbye = _hd.normalize_utterance_text(text, trigger_source)
         if not cleaned:
             if _had_goodbye and self.fsm.state == DaemonState.EXECUTING:
                 self.on_abort("user_done")
@@ -420,26 +408,38 @@ class HeadlessDaemon:
                 self.agent_loop.steerer.cancelled_event.set()
             self._emit(self.fsm.steer_mid_task("spoken_steer"))
 
+        skip_fastpath = False
+        if (pq := self._pending_question) is not None:
+            if (time.monotonic() - pq.asked_at) > 90.0:
+                self._pending_question = None
+            else:
+                cancel_plan = _rtr.match_tier0(cleaned, trigger_source=effective_source)
+                self._pending_question = None
+                if not (cancel_plan is not None and cancel_plan.steps and all(s.kind == ActionKind.CANCEL for s in cancel_plan.steps)):
+                    cleaned = f"{pq.original_goal} (Clarification — Assistant asked: {pq.question} | User answered: {cleaned})"
+                    skip_fastpath = True
+
         probe = self._build_probe(cleaned, effective_source)
         t_route = time.perf_counter()
-        if (why_out := dispatch_whyline_query(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
-            return why_out
-        plan = self.action_memory.match_followup(cleaned, trigger_source=effective_source) or match_fastpath(
-            cleaned, macros=self.macros, apps=self.apps, trigger_source=effective_source,
-            min_score=float(self.config.router.tier0_rapidfuzz_min),
-        )
-        if plan is not None:
-            return self._dispatch_fastpath(plan, probe, cleaned, effective_source, stt_ms, t_route, started)
+        if not skip_fastpath:
+            if (why_out := _hd.dispatch_whyline_query(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
+                return why_out
+            plan = self.action_memory.match_followup(cleaned, trigger_source=effective_source) or _rtr.match_fastpath(
+                cleaned, macros=self.macros, apps=self.apps, trigger_source=effective_source,
+                min_score=float(self.config.router.tier0_rapidfuzz_min),
+            )
+            if plan is not None:
+                return self._dispatch_fastpath(plan, probe, cleaned, effective_source, stt_ms, t_route, started)
         return self._dispatch_systemone(probe, cleaned, effective_source, stt_ms, t_route, started)
 
     def confirm_red(
         self, action_id: str, *, approved: bool, epoch: int | None = None, now_ms: int | None = None
     ) -> DispatchOutcome:
         """Explicit human decision gate redeeming a one-use epoch-bound ``RED`` approval."""
-        return handle_confirm_red(self, action_id, approved=approved, epoch=epoch, now_ms=now_ms)
+        return _hd.handle_confirm_red(self, action_id, approved=approved, epoch=epoch, now_ms=now_ms)
 
 
 __all__ = [
     "DispatchOutcome", "HeadlessDaemon", "KeytermTarget", "LatencyLogger",
-    "LatencyRecord", "PendingConfirmation", "current_rss_mb",
+    "LatencyRecord", "PendingConfirmation", "PendingQuestion", "current_rss_mb",
 ]

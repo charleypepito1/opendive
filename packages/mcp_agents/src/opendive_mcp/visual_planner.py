@@ -54,7 +54,7 @@ DEFAULT_GEMINI_VISION_MODEL = "gemini-2.5-flash"
 DEFAULT_OPENROUTER_VISION_MODEL = "openai/gpt-6.1-terra"
 
 VisualActionKind = Literal[
-    "click", "double_click", "right_click", "type", "press", "scroll", "slow_scroll",
+    "click", "double_click", "right_click", "move", "type", "press", "scroll", "slow_scroll",
     "open_url", "focus_tab", "read_clipboard", "wait", "ask_user", "done",
 ]
 
@@ -70,10 +70,10 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "Choose the best next action (or a short JSON array of up to 4 predictable compound actions, "
     "such as click search box -> type query -> press enter) to accomplish the user's goal. "
     "Respond ONLY with a JSON object or JSON array of objects:\n"
-    '{"action": "click|double_click|right_click|type|press|scroll|slow_scroll|open_url|focus_tab|read_clipboard|wait|ask_user|done", '
+    '{"action": "click|double_click|right_click|move|type|press|scroll|slow_scroll|open_url|focus_tab|read_clipboard|wait|ask_user|done", '
     '"x": number|null, "y": number|null, "target_ref": string|null, '
     '"text": string|null, "direction": "down"|"up"|null, "amount": integer|null, '
-    '"submit": boolean, "label": string, "reasoning": string, "is_destructive_ui": boolean}.\n'
+    '"submit": boolean, "label": string, "reasoning": string, "is_destructive_ui": boolean, "options": string[]}.\n'
     "Guidelines:\n"
     "- Check 'Completed steps so far' (including '[VERIFIED: major screen/page transition]', '[LOCAL UI CHANGE]', and '[NO visual change]') BEFORE picking another action.\n"
     "- Clicking a link, video timestamp/chapter, or nav button often jumps/scrolls the page away from the list you clicked (e.g. YouTube jumps back to the video player). If '[VERIFIED: major screen/page transition]' appears for your target click and the goal is now satisfied, emit action='done' immediately—do NOT scroll back to re-click it.\n"
@@ -86,6 +86,8 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "- To inspect copied text (e.g. a video description), copy with action='press' (cmd+c on macOS, ctrl+c on Windows/Linux), then action='read_clipboard'.\n"
     "- To search the web or open a site in a new tab, emit a 2-step batch [open_url_step, {\"action\": \"done\", \"text\": \"Opened ...\"}] with a full https:// URL.\n"
     "- FAST SINGLE-CLICK COMPLETION: For single-click navigation/open goals (open History, Watch Later, Home, a tab, a video, or a visible timestamp), emit a 2-step JSON array [click_step, {\"action\": \"done\", \"text\": \"Opened ...\"}] so OpenDive finishes immediately once the click visually changes the screen (OpenDive automatically drops done and retries if the click misses). For closing a window or multi-step goals, emit one step and verify on the next screenshot.\n"
+    "- For 'move the pointer/cursor to ...' without clicking, use action='move' with (x, y) and emit a 2-step batch [{\"action\": \"move\", \"x\": ..., \"y\": ..., \"label\": \"...\"}, {\"action\": \"done\", \"text\": \"Moved pointer ...\"}] so it finishes immediately.\n"
+    "- When asking a clarifying question (action='ask_user'), keep text crisp and short (1 sentence) and populate \"options\": [\"Option 1\", \"Option 2\", ...] with 2-4 short clickable/speakable choices.\n"
     "- Set is_destructive_ui=true for send, delete, purchase, pay, submit, publish, or security actions.\n"
     "- When the goal is visibly complete on screen, emit action='done' with a concise summary in text."
 )
@@ -105,6 +107,7 @@ class VisualPlanStep(StrictProtocolModel):
     label: str = ""
     reasoning: str = ""
     is_destructive_ui: bool = False
+    options: list[str] = Field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
