@@ -23,14 +23,8 @@
   let customCacheDir = "";
   let installing = false;
 
-  const showError = (msg) => {
-    $("error-message").textContent = msg;
-    $("error-panel").hidden = false;
-  };
-  const clearError = () => {
-    $("error-panel").hidden = true;
-    $("error-message").textContent = "";
-  };
+  const showError = (msg) => { $("error-message").textContent = msg; $("error-panel").hidden = false; };
+  const clearError = () => { $("error-panel").hidden = true; $("error-message").textContent = ""; };
 
   function formatMb(bytes) {
     if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
@@ -38,15 +32,8 @@
     return `${(bytes / 1024).toFixed(0)} KiB`;
   }
 
-  function selectedMicObj() {
-    const val = $("mic-select").value;
-    return (scan?.microphones || []).find((m) => m.name === val) || null;
-  }
-
-  function updateMicWarning() {
-    const mic = selectedMicObj();
-    $("bt-note").hidden = !(mic && mic.is_bluetooth_hfp);
-  }
+  const selectedMicObj = () => (scan?.microphones || []).find((m) => m.name === $("mic-select").value) || null;
+  const updateMicWarning = () => { const mic = selectedMicObj(); $("bt-note").hidden = !(mic && mic.is_bluetooth_hfp); };
 
   function updateRouterUi() {
     $("secrets-cloudflare").hidden = selectedRouter !== "cloudflare";
@@ -357,23 +344,17 @@
     $("progress-detail").textContent = "Preparing folder and verifying cache…";
 
     const secrets = {};
-    const cfAcc = $("cf-account").value.trim();
-    const cfTok = $("cf-token").value.trim();
-    const orKey = $("or-key").value.trim();
-    const frKey = $("frontier-key").value.trim();
-    const groqKey = $("groq-key").value.trim();
-    if (cfAcc) secrets.CLOUDFLARE_ACCOUNT_ID = cfAcc;
-    if (cfTok) secrets.CLOUDFLARE_API_TOKEN = cfTok;
-    if (orKey) secrets.OPENROUTER_API_KEY = orKey;
+    const addSecret = (id, key) => { const v = ($(id)?.value || "").trim(); if (v) secrets[key] = v; };
+    addSecret("cf-account", "CLOUDFLARE_ACCOUNT_ID");
+    addSecret("cf-token", "CLOUDFLARE_API_TOKEN");
+    addSecret("or-key", "OPENROUTER_API_KEY");
     const byomKey = ($("byom-key")?.value || "").trim();
     if (byomKey && selectedRouter === "openai") secrets.OPENAI_API_KEY = byomKey;
     if (byomKey && selectedRouter === "anthropic") secrets.ANTHROPIC_API_KEY = byomKey;
     if (byomKey && selectedRouter === "gemini") secrets.GEMINI_API_KEY = byomKey;
-    if (frKey) {
-      if (frKey.startsWith("sk-or-")) secrets.OPENROUTER_API_KEY = frKey;
-      else secrets.GEMINI_PAID_API_KEY = frKey;
-    }
-    if (groqKey) secrets.GROQ_API_KEY = groqKey;
+    const frKey = ($("frontier-key")?.value || "").trim();
+    if (frKey) secrets[frKey.startsWith("sk-or-") ? "OPENROUTER_API_KEY" : "GEMINI_PAID_API_KEY"] = frKey;
+    addSecret("groq-key", "GROQ_API_KEY");
 
     const chosenDir = $("cache-dir-input").value.trim() || customCacheDir || null;
     const micObj = selectedMicObj();
@@ -415,6 +396,28 @@
     }
   }
 
+  async function copyBridgeToken() {
+    const btn = $("btn-copy-bridge-token"), status = $("bridge-token-status"), badge = $("bridge-pair-badge");
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      if (typeof invoke !== "function") throw new Error("Open Setup inside the OpenDive desktop app to read the pairing token.");
+      const res = await invoke("get_browser_pairing_token");
+      const token = (typeof res === "string" ? res : res?.token || "").trim();
+      if (!token) throw new Error("Pairing token not created yet — start OpenDive once, then click Copy Pairing Token.");
+      if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(token);
+      btn.textContent = "Copied!";
+      if (badge) { badge.textContent = "Token Copied"; badge.className = "badge ok"; }
+      if (status) status.textContent = "Copied! Click the Chrome extension icon → Save & Pair.";
+      setTimeout(() => { btn.textContent = "Copy Pairing Token"; }, 1800);
+    } catch (err) {
+      if (badge) { badge.textContent = "Not Ready"; badge.className = "badge warn"; }
+      if (status) status.textContent = err?.message ? String(err.message) : "Start OpenDive once to generate your pairing token, then retry.";
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   document.querySelectorAll(".seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (installing) return;
@@ -425,21 +428,12 @@
 
   $("mic-select").addEventListener("change", updateMicWarning);
   $("frontier-cap").addEventListener("change", updateFrontierUi);
-  $("btn-apply-dir").addEventListener("click", () => {
-    const val = $("cache-dir-input").value.trim();
-    if (val) {
-      customCacheDir = val;
-      void runScan(val);
-    }
-  });
+  $("btn-apply-dir").addEventListener("click", () => { const v = $("cache-dir-input").value.trim(); if (v) { customCacheDir = v; void runScan(v); } });
   $("btn-test-mic").addEventListener("click", () => void testMic());
   $("btn-rescan").addEventListener("click", () => void runScan());
   $("btn-install").addEventListener("click", () => void startInstall());
   $("btn-launch").addEventListener("click", () => void launchOpenDive());
-
-  if (typeof listen === "function") {
-    listen("setup-event", ({ payload }) => handleSetupEvent(payload));
-  }
-
+  $("btn-copy-bridge-token")?.addEventListener("click", () => void copyBridgeToken());
+  if (typeof listen === "function") listen("setup-event", ({ payload }) => handleSetupEvent(payload));
   void runScan();
 })();

@@ -21,13 +21,8 @@ const MENU_QUIT: &str = "quit";
 
 /// Build and attach the OpenDive system tray menu.
 pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(
-        app,
-        MENU_SHOW_HUD,
-        "Show / Focus HUD (Ctrl+Space)",
-        true,
-        None::<&str>,
-    )?;
+    let show_label = format!("Show / Focus HUD ({})", crate::GLOBAL_HOTKEY_LABEL);
+    let show_item = MenuItem::with_id(app, MENU_SHOW_HUD, &show_label, true, None::<&str>)?;
     let hide_item = MenuItem::with_id(app, MENU_HIDE_HUD, "Hide HUD", true, None::<&str>)?;
     let abort_item = MenuItem::with_id(
         app,
@@ -116,6 +111,9 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
             }
         }
         MENU_QUIT => {
+            if let Some(rpc) = app.try_state::<crate::native_rpc_win::NativeRpcState>() {
+                rpc.shutdown();
+            }
             if let Some(sidecar) = app.try_state::<SidecarState>() {
                 sidecar.shutdown();
             }

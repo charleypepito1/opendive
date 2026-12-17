@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import shutil
 import time
@@ -31,6 +32,7 @@ from opendive_mcp.vision_helpers import ChangeGate
 from opendive_mcp.vision_tier3 import FrontierBurstBudget
 from opendive_mcp.visual_planner import VisualPlannerClient, resolve_vision_planner_endpoint
 from opendive_os.base import OSAdapter
+from opendive_os.win_native_rpc import UiaNode, WinNativeRpcClient
 from opendive_protocol.actions import ContextProbe
 from opendive_protocol.config import OpenDiveConfig
 from opendive_protocol.events import (
@@ -51,6 +53,19 @@ from opendive_router.safety_gate import (
 from opendive_router.structured_router import scrub_secrets
 
 _BROWSER_APP_HINTS: tuple[str, ...] = ("chrome", "chromium", "brave", "edge", "safari", "firefox", "arc", "opera")
+_UIA_ROLE_MAP: dict[int, str] = {
+    50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "textbox",
+    50005: "link", 50007: "listitem", 50011: "menuitem", 50013: "radio",
+    50015: "slider", 50019: "tab",
+}
+
+
+def _uia_node_role(node: UiaNode) -> str:
+    if node.control_type in _UIA_ROLE_MAP:
+        return _UIA_ROLE_MAP[node.control_type]
+    if node.supports_invoke:
+        return "button"
+    return "textbox" if (node.supports_value or node.supports_legacy_value) else "control"
 
 
 def _extract_pid(payload: Any) -> int | None:
@@ -74,14 +89,14 @@ class LiveAgentLoop:
         steerer: MidTaskSteerer | None = None, vision_budget: FrontierBurstBudget | None = None,
         change_gate: ChangeGate | None = None, app_notes: AppNotesStore | None = None,
         telemetry: LatencyLogger | None = None, outcome_ledger: OutcomeLedger | None = None,
-        whyline_log: WhylineLog | None = None, on_event: Callable[[Any], None] | None = None,
-        max_steps: int = 12,
+        whyline_log: WhylineLog | None = None, win_native_rpc: WinNativeRpcClient | None = None,
+        on_event: Callable[[Any], None] | None = None, max_steps: int = 12,
     ) -> None:
         self.config = config or OpenDiveConfig()
         self._planner, self._planner_explicit = planner, planner is not None
         self._visual_planner, self._adapter = visual_planner, adapter
         self._ocu, self._playwright, self.browser_bridge = ocu_client, playwright_client, browser_bridge
-        self._qa_engine = qa_engine
+        self._qa_engine, self.win_native_rpc = qa_engine, win_native_rpc
         self.steerer = steerer or MidTaskSteerer()
         self.vision_budget = vision_budget or FrontierBurstBudget(self.config.vision)
         self.change_gate, self.app_notes = change_gate or ChangeGate(), app_notes or AppNotesStore()
@@ -174,10 +189,32 @@ class LiveAgentLoop:
         return None
 
     async def observe(
-        self, probe: ContextProbe, *, prefer_browser: bool = False
+        self, probe: ContextProbe, *, prefer_browser: bool = False, mode: ExecutionMode | None = None
     ) -> ObservationSnapshot:
         """Capture and prune active desktop AX tree (or attached browser DOM) into ``#1..#N``."""
         t0 = time.perf_counter()
+        eff_mode = mode if mode is not None else self.config.safety.execution_mode
+        if eff_mode == ExecutionMode.BACKGROUND and self.win_native_rpc is not None and not prefer_browser:
+            with contextlib.suppress(Exception):
+                uia_res = await asyncio.to_thread(self.win_native_rpc.uia_snapshot, max_nodes=self.config.mcp.max_tree_nodes)
+                if uia_res.ok and uia_res.nodes:
+                    lines = [f"App: {probe.active_app or 'windows'}", f"Window: {probe.active_window_title or 'hwnd:' + str(uia_res.hwnd)}"]
+                    node_bounds: list[ScreenRect] = []
+                    for node in uia_res.nodes:
+                        label = "[REDACTED]" if node.is_password else (node.name or node.automation_id or node.id)
+                        bx, by, bw, bh = node.bounds
+                        if bw > 0 and bh > 0:
+                            node_bounds.append(ScreenRect(x=float(bx), y=float(by), width=float(bw), height=float(bh)))
+                        dis = " [disabled]" if not node.is_enabled else ""
+                        lines.append(f'- {_uia_node_role(node)} "{label}" [ref={node.automation_id or node.id}] bounds=({bx},{by},{bw},{bh}){dis}')
+                    snap = prune_ax_snapshot("\n".join(lines), max_tokens=self.config.mcp.max_ax_tokens, max_nodes=self.config.mcp.max_tree_nodes)
+                    bounds = node_bounds or [e.bounds for e in snap.elements.values() if e.bounds is not None]
+                    self.last_observed_bounds = bounds
+                    return ObservationSnapshot(
+                        source="ax", snapshot=snap, bounds=bounds,
+                        observation_ms=(time.perf_counter() - t0) * 1000.0,
+                        owner_app=probe.active_app or None, owner_pid=None,
+                    )
         # Only use Playwright when connected to the user's real browser (extension/cdp)
         # or explicitly requested — never open an empty --isolated window over their real browser!
         use_playwright = prefer_browser or (
@@ -308,6 +345,7 @@ class LiveAgentLoop:
                 change_gate=self.change_gate, telemetry=self.telemetry, emit=self._emit,
                 abort_check=abort_check, human_approved=human_approved,
                 outcome_ledger=self.outcome_ledger, whyline_log=self.whyline_log,
+                win_native_rpc=self.win_native_rpc,
             )
 
         planner = self._ensure_planner()
@@ -321,7 +359,7 @@ class LiveAgentLoop:
                     return AgentRunResult(status="aborted", message="Aborted by user", tier=last_tier, steps_taken=step_idx - 1, history=history)
 
                 t_step = time.perf_counter()
-                obs = await self.observe(probe)
+                obs = await self.observe(probe, mode=mode)
                 t_inf0 = time.perf_counter()
                 try:
                     current_goal = self.steerer.build_updated_goal() or goal
@@ -354,15 +392,12 @@ class LiveAgentLoop:
                 bounds = step.target_bounds or (elem.bounds if elem is not None else None)
                 label = (elem.label if elem and elem.label else step.target_ref or step.action)[:48]
                 if bounds is not None:
-                    self._emit(
-                        OverlayHighlightEvent(
-                            target_id=f"step-{step_idx}", bounds=bounds,
-                            label=f"[dry-run] {label}" if mode == ExecutionMode.DRY_RUN else label,
-                            step_index=step_idx, total_steps=self.max_steps,
-                            style="box" if step.action == "type" else "ring",
-                            ttl_ms=self.config.overlay.highlight_ttl_ms,
-                        )
-                    )
+                    self._emit(OverlayHighlightEvent(
+                        target_id=f"step-{step_idx}", bounds=bounds,
+                        label=f"[dry-run] {label}" if mode == ExecutionMode.DRY_RUN else label,
+                        step_index=step_idx, total_steps=self.max_steps,
+                        style="box" if step.action == "type" else "ring", ttl_ms=self.config.overlay.highlight_ttl_ms,
+                    ))
 
                 if step.text and is_denied_shell_text(step.text):
                     return AgentRunResult(status="blocked", message=f"Blocked by DENY_TEXT safety rule: {step.text[:60]}", tier=last_tier, steps_taken=step_idx, history=history)
@@ -373,11 +408,7 @@ class LiveAgentLoop:
                     or (self.config.safety.confirm_clipboard_paste and is_clipboard_paste_action(step.action, step.text))
                 )
                 if needs_red and not human_approved:
-                    return AgentRunResult(
-                        status="needs_confirmation", message=f"Confirm irreversible action: {step.action} {label}",
-                        tier=last_tier, steps_taken=step_idx - 1, history=history,
-                        pending_step=step, target_bounds=bounds,
-                    )
+                    return AgentRunResult(status="needs_confirmation", message=f"Confirm irreversible action: {step.action} {label}", tier=last_tier, steps_taken=step_idx - 1, history=history, pending_step=step, target_bounds=bounds)
 
                 if mode == ExecutionMode.DRY_RUN:
                     preview = f"[dry-run] Would {step.action} {label}"
@@ -386,36 +417,19 @@ class LiveAgentLoop:
 
                 t_disp0 = time.perf_counter()
                 if step.action == "vision_fallback":
-                    ok, desc, step_tier = await dispatch_vision_step(
-                        step, probe, mode, config=self.config, change_gate=self.change_gate,
-                        ocu=await self._ensure_ocu(), emit=self._emit, owner_app=obs.owner_app,
-                    )
+                    ok, desc, step_tier = await dispatch_vision_step(step, probe, mode, config=self.config, change_gate=self.change_gate, ocu=await self._ensure_ocu(), emit=self._emit, owner_app=obs.owner_app)
                 else:
-                    ok, desc, step_tier = await dispatch_mcp_step(
-                        step, probe, obs, mode,
-                        ocu=await self._ensure_ocu(),
-                        playwright=await self._ensure_playwright() if (obs.source == "dom" or step.action == "navigate") else None,
-                        owner_app=obs.owner_app,
-                    )
-                dispatch_ms = (time.perf_counter() - t_disp0) * 1000.0
-                last_tier = step_tier
-                self.telemetry.log(
-                    stage="agent_step", utterance=utterance, tier=step_tier.value,
-                    total_ms=(time.perf_counter() - t_step) * 1000.0,
-                    observation_ms=obs.observation_ms, inference_ms=inference_ms,
-                    dispatch_ms=dispatch_ms, exec_ms=dispatch_ms,
-                )
+                    pw = await self._ensure_playwright() if (obs.source == "dom" or step.action == "navigate") else None
+                    ok, desc, step_tier = await dispatch_mcp_step(step, probe, obs, mode, ocu=await self._ensure_ocu(), playwright=pw, owner_app=obs.owner_app)
+                dispatch_ms, last_tier = (time.perf_counter() - t_disp0) * 1000.0, step_tier
+                self.telemetry.log(stage="agent_step", utterance=utterance, tier=step_tier.value, total_ms=(time.perf_counter() - t_step) * 1000.0, observation_ms=obs.observation_ms, inference_ms=inference_ms, dispatch_ms=dispatch_ms, exec_ms=dispatch_ms)
                 history.append(desc)
                 self.steerer.record_completed_step(desc)
                 human_approved = False
                 if not ok:
                     return AgentRunResult(status="error", message=desc, tier=last_tier, steps_taken=step_idx, history=history)
 
-            return AgentRunResult(
-                status="max_steps_exhausted",
-                message=f"Exhausted max agent steps ({self.max_steps}) without completing goal",
-                tier=last_tier, steps_taken=self.max_steps, history=history,
-            )
+            return AgentRunResult(status="max_steps_exhausted", message=f"Exhausted max agent steps ({self.max_steps}) without completing goal", tier=last_tier, steps_taken=self.max_steps, history=history)
         finally:
             self.steerer.start_task("")
             self._emit(OverlayClearEvent(target_id=None))

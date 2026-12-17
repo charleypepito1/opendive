@@ -14,6 +14,8 @@ from opendive_daemon.dispatch_helpers import (
     build_escalated_plan,
     run_coro_sync,
 )
+from opendive_daemon.substrate import build_whyline_response, is_whyline_query
+from opendive_daemon.verification import OutcomeCode
 from opendive_os import AdapterResult
 from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe
 from opendive_protocol.events import (
@@ -72,11 +74,8 @@ def pause_for_confirmation(
     """Pause FSM in ``AWAITING_CONFIRM``, issue a one-use approval, and emit HUD confirm/plan cards."""
     risk = RiskTier.RED if decision.risk == RiskTier.RED else RiskTier.YELLOW
     daemon._emit(daemon.fsm.request_confirmation(plan.action_id, risk, reason=decision.reason))
-    daemon.pending_confirmation = PendingConfirmation(
-        plan.action_id, plan, decision, probe, trigger_source, stt_ms, router_ms
-    )
-    daemon._pending_gated_step = pending_step
-    daemon._active_task_id = plan.action_id
+    daemon.pending_confirmation = PendingConfirmation(plan.action_id, plan, decision, probe, trigger_source, stt_ms, router_ms)
+    daemon._pending_gated_step, daemon._active_task_id = pending_step, plan.action_id
     if daemon.control_plane.current_epoch(plan.action_id) < 0:
         daemon.control_plane.begin_task(plan.action_id)
     first_step = plan.steps[0] if plan.steps else None
@@ -84,9 +83,8 @@ def pause_for_confirmation(
     target = getattr(pending_step, "target_ref", None) or (first_step.target if first_step else plan.utterance)
     approval = daemon.control_plane.issue_approval(
         task_id=plan.action_id, op=str(op), target=str(target), risk=risk,
-        params={"op": str(op), "target": str(target), "summary": plan.summary},
-        precondition=decision.reason, scope=probe.active_app or "desktop",
-        pending_change=plan.summary, verified_evidence=verified_evidence, approval_id=plan.action_id,
+        params={"op": str(op), "target": str(target), "summary": plan.summary}, precondition=decision.reason,
+        scope=probe.active_app or "desktop", pending_change=plan.summary, verified_evidence=verified_evidence, approval_id=plan.action_id,
     )
     daemon._pending_approval_id = approval.approval_id
     daemon._emit(ConfirmRequestEvent(action_id=plan.action_id, risk="red" if risk == RiskTier.RED else "yellow", title=f"Confirm {risk.value} action", summary=plan.summary, details=decision.reason, countdown_ms=decision.veto_countdown_ms, target_bounds=target_bounds))
@@ -149,19 +147,13 @@ def handle_confirm_red(
     cp = daemon.control_plane
     approval = cp.get_approval(action_id)
     if approval is not None and approval.redeemed:
-        cp.gate.authorize(
-            approval.task_id, cp.current_epoch(approval.task_id), op=approval.op, target=approval.target,
-            approval_id=action_id, requires_approval=True, risk=RiskTier.RED, now_ms=now_ms,
-        )
+        cp.gate.authorize(approval.task_id, cp.current_epoch(approval.task_id), op=approval.op, target=approval.target, approval_id=action_id, requires_approval=True, risk=RiskTier.RED, now_ms=now_ms)
         return DispatchOutcome(status="rejected", state=daemon.fsm.state, action_id=action_id, message="approval_already_redeemed")
 
     pending = daemon.pending_confirmation
     if daemon.fsm.state != DaemonState.AWAITING_CONFIRM or pending is None or pending.action_id != action_id:
         if approval is not None and not cp.is_epoch_current(approval.task_id, approval.epoch):
-            cp.gate.authorize(
-                approval.task_id, approval.epoch, op=approval.op, target=approval.target,
-                approval_id=action_id, requires_approval=True, risk=RiskTier.RED, now_ms=now_ms,
-            )
+            cp.gate.authorize(approval.task_id, approval.epoch, op=approval.op, target=approval.target, approval_id=action_id, requires_approval=True, risk=RiskTier.RED, now_ms=now_ms)
             return DispatchOutcome(status="rejected", state=daemon.fsm.state, action_id=action_id, message="epoch_stale")
         return DispatchOutcome(status="rejected", state=daemon.fsm.state, action_id=action_id, message="No matching pending confirmation for action_id")
 
@@ -235,22 +227,15 @@ def run_live_agent_controlled(
             daemon._emit(daemon.fsm.steer_mid_task("needs_red_confirm"))
         red_plan = build_escalated_plan(utterance, tier=res.tier, risk=RiskTier.RED, trigger_source=trigger_source, summary=res.message, requires_confirmation=True)
         dec = SafetyDecision(accepted=False, risk=RiskTier.RED, requires_confirmation=True, veto_countdown_ms=None, reason=res.message, escalation_tier=res.tier, forced_red_override=True)
-        return pause_for_confirmation(
-            daemon, red_plan, dec, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms,
-            started=started, target_bounds=res.target_bounds, pending_step=res.pending_step, verified_evidence="; ".join(res.history[-3:]),
-        )
+        return pause_for_confirmation(daemon, red_plan, dec, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, target_bounds=res.target_bounds, pending_step=res.pending_step, verified_evidence="; ".join(res.history[-3:]))
     if daemon.fsm.state == DaemonState.HELD:
         return DispatchOutcome(status="aborted", state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message="held_by_user", total_ms=total_ms)
     if daemon.fsm.state == DaemonState.EXECUTING:
         daemon._emit(daemon.fsm.complete(res.status))
-    evt_status: Literal["ok", "cancelled", "rejected", "error"] = (
-        "ok" if res.status in {"ok", "dry_run"} else ("cancelled" if res.status == "aborted" else ("rejected" if res.status == "blocked" else "error"))
-    )
+    evt_status: Literal["ok", "cancelled", "rejected", "error"] = "ok" if res.status in {"ok", "dry_run"} else ("cancelled" if res.status == "aborted" else ("rejected" if res.status == "blocked" else "error"))
     daemon._emit(ActionResultEvent(action_id=resolved_id, status=evt_status, message=res.message, tier=res.tier, latency_ms=max(0.0, total_ms)))
     daemon.recent_actions.append(res.message)
-    out_status: Literal["executed", "rejected", "aborted"] = (
-        "executed" if res.status in {"ok", "dry_run"} else ("aborted" if res.status == "aborted" else "rejected")
-    )
+    out_status: Literal["executed", "rejected", "aborted"] = "executed" if res.status in {"ok", "dry_run"} else ("aborted" if res.status == "aborted" else "rejected")
     return DispatchOutcome(status=out_status, state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message=res.message, total_ms=total_ms)
 
 
@@ -260,20 +245,12 @@ def execute_verified_plan(
 ) -> DispatchOutcome:
     """Execute a safety-verified Tier-0/1.5 plan or hand off MCP steps to ``LiveAgentLoop``."""
     if all(step.kind in _MCP_KINDS for step in plan.steps) and daemon.agent_loop is not None:
-        resolved_probe = probe or daemon._build_probe(plan.utterance, plan.trigger_source)
-        return daemon._run_live_agent(
-            plan.utterance, resolved_probe, tier=plan.tier, trigger_source=plan.trigger_source,
-            stt_ms=stt_ms, router_ms=router_ms, started=started, human_approved=human_approved, action_id=plan.action_id,
-        )
+        return daemon._run_live_agent(plan.utterance, probe or daemon._build_probe(plan.utterance, plan.trigger_source), tier=plan.tier, trigger_source=plan.trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, human_approved=human_approved, action_id=plan.action_id)
     daemon._active_task_id = plan.action_id
     daemon._emit(daemon.fsm.begin_executing(plan.action_id, risk=risk, human_approved=human_approved))
     t_exec = time.perf_counter()
-    if all(step.kind in _MCP_KINDS for step in plan.steps):
-        res = AdapterResult(ok=True, code="dry_run" if daemon.dry_run else "approved_handoff", message=f"Approved execution: {plan.summary}")
-    else:
-        res = execute_plan(plan, daemon.adapter, dry_run=daemon.dry_run)
-    exec_ms = (time.perf_counter() - t_exec) * 1000.0
-    total_ms = stt_ms + (time.perf_counter() - started) * 1000.0
+    res = AdapterResult(ok=True, code="dry_run" if daemon.dry_run else "approved_handoff", message=f"Approved execution: {plan.summary}") if all(step.kind in _MCP_KINDS for step in plan.steps) else execute_plan(plan, daemon.adapter, dry_run=daemon.dry_run)
+    exec_ms, total_ms = (time.perf_counter() - t_exec) * 1000.0, stt_ms + (time.perf_counter() - started) * 1000.0
     if daemon.fsm.state != DaemonState.EXECUTING:
         return DispatchOutcome(status="aborted", state=daemon.fsm.state, action_id=plan.action_id, tier=plan.tier.value, message="aborted_during_execution", result=res, plan=plan, total_ms=total_ms)
     daemon.recent_actions.append(plan.summary)
@@ -350,11 +327,52 @@ def _pause_destructive_if_needed(
     return daemon._pause_for_confirmation(red_plan, decision, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
 
 
+def dispatch_whyline_query(
+    daemon: HeadlessDaemon, cleaned: str, *, stt_ms: float, t_route: float, started: float
+) -> DispatchOutcome | None:
+    """Answer deterministic EN / ``fr-CA`` 'why didn't it?' queries strictly from logged receipts."""
+    if not is_whyline_query(cleaned):
+        return None
+    task_id = daemon._active_task_id or daemon.control_plane.active_task_id
+    cp_rec = daemon.control_plane.why_didnt_it(task_id)
+    if (cp_rec.outcome != "denied" or cp_rec.reason_code == "unknown") and task_id is not None:
+        cp_rec = daemon.control_plane.why_didnt_it(None)
+    cp_ok = cp_rec.outcome == "denied" and cp_rec.reason_code != "unknown"
+    wl_rec: Any = None
+    wl_log = getattr(daemon.agent_loop, "whyline_log", None) if daemon.agent_loop is not None else None
+    if wl_log is not None:
+        ok_outcomes = {OutcomeCode.VERIFIED_TRANSITION, OutcomeCode.ALREADY_TRUE}
+        cands = ([wl_log.query_why_not(task_id)] if task_id else []) + list(reversed(wl_log.all_receipts()))
+        wl_rec = next((c for c in cands if c.event_id != "wl-none" and c.outcome not in ok_outcomes and c.reason_code.value != "unknown"), None)
+    chosen: Any = (
+        (wl_rec if (wl_rec.epoch > cp_rec.epoch or (wl_rec.epoch == cp_rec.epoch and wl_rec.step_index > cp_rec.step_index)) else cp_rec)
+        if (cp_ok and wl_rec is not None) else (cp_rec if cp_ok else wl_rec)
+    )
+    found = chosen is not None
+    qa_evt, card_evt, answer = build_whyline_response(
+        query=cleaned, task_id=str(chosen.task_id) if found else (task_id or ""),
+        epoch=int(chosen.epoch) if found else max(0, daemon.control_plane.current_epoch(task_id)),
+        component=str(chosen.component) if found else "whyline",
+        reason_code=str(getattr(chosen.reason_code, "value", chosen.reason_code)) if found else "unknown",
+        evidence_fields=dict(chosen.evidence_fields) if found else {}, found=found,
+    )
+    router_ms, total_ms, aid = (time.perf_counter() - t_route) * 1000.0, stt_ms + (time.perf_counter() - started) * 1000.0, f"why-{uuid4().hex[:8]}"
+    daemon._emit(qa_evt)
+    daemon._emit(card_evt)
+    if daemon.fsm.state != DaemonState.IDLE:
+        daemon._emit(daemon.fsm.complete("whyline_answered"))
+    daemon._emit(ActionResultEvent(action_id=aid, status="ok", message=answer, tier=ExecutionTier.QA, latency_ms=max(0.0, total_ms)))
+    daemon.latency_logger.log(stage="whyline_query", utterance=cleaned, tier=ExecutionTier.QA.value, total_ms=total_ms, stt_ms=stt_ms, router_ms=router_ms)
+    return DispatchOutcome(status="executed", state=daemon.fsm.state, action_id=aid, tier=ExecutionTier.QA.value, message=answer, total_ms=total_ms)
+
+
 def dispatch_systemone(
     daemon: HeadlessDaemon, probe: ContextProbe, cleaned: str, trigger_source: TriggerSource,
     stt_ms: float, t_route: float, started: float,
 ) -> DispatchOutcome:
-    """Handle fuzzy launch ties, explicit-trigger fast handoff, and System-1 routing."""
+    """Handle deterministic whyline queries, fuzzy launch ties, explicit-trigger fast handoff, and System-1 routing."""
+    if (why_out := dispatch_whyline_query(daemon, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
+        return why_out
     ties = find_fuzzy_launch_ties(cleaned, macros=daemon.macros, apps=daemon.apps, trigger_source=trigger_source, min_score=float(daemon.config.router.tier0_rapidfuzz_min))
     if ties:
         router_ms = (time.perf_counter() - t_route) * 1000.0
@@ -417,7 +435,7 @@ def _dispatch_via_systemone_client(
 
 
 __all__ = [
-    "VOICE_TRIGGER_SOURCES", "dispatch_fastpath", "dispatch_systemone", "execute_gated_step_direct",
-    "execute_verified_plan", "finish_routing", "handle_confirm_red", "normalize_utterance_text",
-    "pause_for_confirmation", "run_live_agent_controlled",
+    "VOICE_TRIGGER_SOURCES", "dispatch_fastpath", "dispatch_systemone", "dispatch_whyline_query",
+    "execute_gated_step_direct", "execute_verified_plan", "finish_routing", "handle_confirm_red",
+    "normalize_utterance_text", "pause_for_confirmation", "run_live_agent_controlled",
 ]

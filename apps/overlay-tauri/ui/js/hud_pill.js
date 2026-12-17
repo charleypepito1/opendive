@@ -8,6 +8,7 @@ function createHud(stage, client, timers = window) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const $ = id => stage.querySelector("#" + id);
   const planMod = globalThis.OpenDivePlanCard || null;
+  const a2uiMod = globalThis.OpenDiveA2uiCards || null;
 
   const isMac = /mac/i.test(navigator.platform || navigator.userAgent || "");
   const modKey = isMac ? "⌘D" : "Ctrl+D";
@@ -30,12 +31,19 @@ function createHud(stage, client, timers = window) {
       <b id="result-message"></b><time id="result-meta"></time>
     </div>
     <div id="context-strip" class="hud-strip" hidden><span id="context-text"></span></div>
-    <form id="command-bar" class="hud-sheet hud-row" autocomplete="off" hidden>
-      <button type="button" id="btn-mode" title="Click to switch trust mode (Dry-run / Background / Guide)">BG</button>
-      <kbd>${modKey}</kbd>
-      <input id="command-input" aria-label="Command" placeholder="Type a command or speak" spellcheck="false">
-      <button type="submit">Run <kbd>↵</kbd></button>
-      <button type="button" id="command-close" aria-label="Close command bar"><kbd>Esc</kbd></button>
+    <form id="command-bar" class="hud-sheet" autocomplete="off" hidden>
+      <div class="hud-row cmd-main">
+        <button type="button" id="btn-mode" title="Click to switch trust mode (Dry-run / Background / Guide)">BG</button>
+        <kbd>${modKey}</kbd>
+        <input id="command-input" aria-label="Command" placeholder="Type a command or speak" spellcheck="false">
+        <button type="submit">Run <kbd>↵</kbd></button>
+        <button type="button" id="command-close" aria-label="Close command bar"><kbd>Esc</kbd></button>
+      </div>
+      <div id="runtime-strip" class="hud-row runtime-strip">
+        <button type="button" id="btn-mic-privacy" class="rt-pill" data-active="false" title="Toggle microphone privacy mode">Mic: Trigger</button>
+        <button type="button" id="btn-live-mode" class="rt-pill" data-active="false" title="Toggle realtime Gemini Live mode">Live: Off</button>
+        <span id="bridge-dot" class="bridge-dot" data-connected="false" title="Chrome Bridge: Offline">Bridge</span>
+      </div>
     </form>
     <section id="confirm-card" class="hud-sheet" role="alertdialog" tabindex="-1"
              aria-labelledby="confirm-risk confirm-title" aria-describedby="confirm-summary confirm-details" hidden>
@@ -80,10 +88,12 @@ function createHud(stage, client, timers = window) {
   let state, pending, step, resultTimer, countdownTimer, stepTimer, phaseLabel = "";
   let command, answer, paused, feedback, finished, lastEsc, text, partial;
   let execMode = "background", scopedApp = null, allowDrive = false;
+  let rt = { mic_privacy_mode: "mic_only_on_trigger", mic_hardware_open: false, live_mode_enabled: false, active_brain: "", browser_bridge_connected: false, global_hotkey: "" };
   const modeLabels = { dry_run: "DRY-RUN", background: "BG", drive: "DRIVE", guide: "GUIDE" };
   let focused = document.hasFocus();
   let canvas, frame, lastDraw, lastWinW = 0, lastWinH = 0;
   const planCtrl = planMod ? planMod.createPlanAndHoldController(stage, client, timers, () => render()) : null;
+  const surfaceCtrl = a2uiMod ? a2uiMod.createSurfaceCardController(stage, () => render()) : null;
 
   function syncWindowSize(hasSheet, isBar, stackedBar, sheetHeight = 300) {
     const tauriInvoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
@@ -157,19 +167,20 @@ function createHud(stage, client, timers = window) {
 
   function render() {
     stage.dataset.state = state;
-    const hasHold = Boolean(planCtrl?.isHeld()), hasPlan = Boolean(planCtrl?.hasPlan());
+    const hasHold = Boolean(planCtrl?.isHeld()), hasPlan = Boolean(planCtrl?.hasPlan()), hasSurface = Boolean(surfaceCtrl?.hasCard());
     const busy = state !== "IDLE" && !finished;
-    const active = busy && !paused && !pending && !hasHold && !hasPlan && !feedback && !answer;
+    const active = busy && !paused && !pending && !hasHold && !hasPlan && !hasSurface && !feedback && !answer;
     const listening = state === "ARMED" || state === "DICTATING";
-    $("btn-command").hidden = busy || paused || pending != null || hasHold || hasPlan || command || answer || feedback;
+    $("btn-command").hidden = busy || paused || pending != null || hasHold || hasPlan || hasSurface || command || answer || feedback;
     $("blindfold").hidden = !paused;
     $("confirm-card").hidden = !pending || hasHold || hasPlan;
     $("command-bar").hidden = !command || hasHold || hasPlan;
-    $("qa-card").hidden = !answer || command || !!pending || hasHold || hasPlan;
-    $("result").hidden = !feedback || paused || !!pending || hasHold || hasPlan || answer || command;
+    $("qa-card").hidden = !answer || command || !!pending || hasHold || hasPlan || hasSurface;
+    $("result").hidden = !feedback || paused || !!pending || hasHold || hasPlan || hasSurface || answer || command;
     planCtrl?.render(paused);
+    surfaceCtrl?.render(paused || hasHold || hasPlan || Boolean(pending) || command);
     const context = pending ? text : answer && !command ? $("qa-card").getAttribute("aria-label") : "";
-    $("context-strip").hidden = !context || hasHold || hasPlan;
+    $("context-strip").hidden = !context || hasHold || hasPlan || hasSurface;
     $("context-text").textContent = context;
     $("hud-pill").hidden = !active;
     $("state-label").textContent = phaseLabel || states[state];
@@ -183,12 +194,16 @@ function createHud(stage, client, timers = window) {
     $("step-count").textContent = showStep ? `${step.step_index ?? 1}/${step.total_steps ?? 1}` : "";
     $("btn-mode").textContent = (modeLabels[execMode] || "BG") + (scopedApp ? ` · ${scopedApp}` : "");
     stage.dataset.mode = execMode;
+    const micBtn = $("btn-mic-privacy"), liveBtn = $("btn-live-mode"), bridgeDot = $("bridge-dot");
+    if (micBtn) { const on = rt.mic_privacy_mode === "standby_gated"; micBtn.textContent = on ? "Mic: Always-On" : "Mic: Trigger"; micBtn.dataset.active = String(on); }
+    if (liveBtn) { liveBtn.textContent = rt.live_mode_enabled ? "Live: On" : "Live: Off"; liveBtn.dataset.active = String(Boolean(rt.live_mode_enabled)); }
+    if (bridgeDot) { bridgeDot.dataset.connected = String(Boolean(rt.browser_bridge_connected)); bridgeDot.textContent = rt.browser_bridge_connected ? "Bridge: On" : "Bridge"; bridgeDot.title = rt.browser_bridge_connected ? "Chrome Bridge: Connected" : "Chrome Bridge: Offline"; }
     transcript.classList.toggle("partial", partial && listening);
     transcript.textContent = (showStep && step.label) || text || (listening ? "Speak · say 'thank you' or release" : "");
     transcript.title = transcript.textContent;
     transcript.scrollLeft = partial && listening ? transcript.scrollWidth : 0;
-    const sheetHeight = hasPlan ? 350 : (hasHold ? 220 : 300);
-    syncWindowSize(Boolean(pending || answer || paused || hasHold || hasPlan), Boolean(active || command || feedback), Boolean(active && command), sheetHeight);
+    const sheetHeight = hasSurface ? 360 : (hasPlan ? 350 : (hasHold ? 220 : 300));
+    syncWindowSize(Boolean(pending || answer || paused || hasHold || hasPlan || hasSurface), Boolean(active || command || feedback), Boolean((active && command) || command), sheetHeight);
   }
 
   function clearConfirm() { timers.clearTimeout(countdownTimer); pending = null; }
@@ -257,7 +272,7 @@ function createHud(stage, client, timers = window) {
   }
 
   function reset() {
-    clearConfirm(); planCtrl?.reset(); timers.clearTimeout(stepTimer); timers.clearTimeout(resultTimer);
+    clearConfirm(); planCtrl?.reset(); surfaceCtrl?.reset(); timers.clearTimeout(stepTimer); timers.clearTimeout(resultTimer);
     state = "IDLE"; step = null; phaseLabel = "";
     command = answer = feedback = paused = partial = finished = false;
     lastEsc = -Infinity; text = input.value = "";
@@ -265,7 +280,7 @@ function createHud(stage, client, timers = window) {
   }
 
   function dispatchEvent(event) {
-    if (paused && !["state_changed", "blindfold_status"].includes(event.type)) return;
+    if (paused && !["state_changed", "blindfold_status", "runtime_settings"].includes(event.type)) return;
     switch (event.type) {
       case "blindfold_status": blindfold(event.active, event.app_name, event.message); break;
       case "state_changed":
@@ -322,9 +337,9 @@ function createHud(stage, client, timers = window) {
         $("qa-citations").replaceChildren(...(event.citations || []).map(citation));
         stage.querySelector(".qa-body").scrollTop = 0;
         break;
-      case "mode_changed":
-        execMode = event.mode || "background"; scopedApp = event.scoped_app || null; allowDrive = Boolean(event.allow_drive_mode);
-        break;
+      case "mode_changed": execMode = event.mode || "background"; scopedApp = event.scoped_app || null; allowDrive = Boolean(event.allow_drive_mode); break;
+      case "surface_card": command = feedback = false; surfaceCtrl?.onSurfaceCard(event); break;
+      case "runtime_settings": rt = { ...rt, ...event }; break;
       case "tier0_flash":
       case "action_result":
         if (pending && event.action_id === pending.action_id) clearConfirm();
@@ -355,18 +370,20 @@ function createHud(stage, client, timers = window) {
   function resignKey() { focused = false; lastEsc = -Infinity; if (command) setCommand(false); }
 
   // Clicking "Type a command" opens the text input without arming the microphone.
-  $("btn-command").onclick = () => {
-    setCommand(true);
-  };
+  $("btn-command").onclick = () => setCommand(true);
   $("btn-mode").onclick = () => {
     const order = allowDrive ? ["dry_run", "background", "guide", "drive"] : ["dry_run", "background", "guide"];
-    const next = order[(order.indexOf(execMode) + 1) % order.length];
-    if (typeof client.sendSetMode === "function") client.sendSetMode(next, scopedApp);
+    if (typeof client.sendSetMode === "function") client.sendSetMode(order[(order.indexOf(execMode) + 1) % order.length], scopedApp);
   };
-  $("command-close").onclick = () => {
-    setCommand(false, { clear: true });
-    if (state === "ARMED") client.sendAbortRequest("user_click");
+  if ($("btn-mic-privacy")) $("btn-mic-privacy").onclick = () => {
+    const next = rt.mic_privacy_mode === "standby_gated" ? "mic_only_on_trigger" : "standby_gated";
+    if (client.sendUpdateRuntimeSettings?.({ mic_privacy_mode: next })) { rt.mic_privacy_mode = next; render(); }
   };
+  if ($("btn-live-mode")) $("btn-live-mode").onclick = () => {
+    const next = !rt.live_mode_enabled;
+    if (client.sendUpdateRuntimeSettings?.({ live_mode_enabled: next })) { rt.live_mode_enabled = next; render(); }
+  };
+  $("command-close").onclick = () => { setCommand(false, { clear: true }); if (state === "ARMED") client.sendAbortRequest("user_click"); };
   $("btn-abort").onclick = () => client.sendAbortRequest("user_click");
   $("btn-approve").onclick = () => decide("approve");
   $("btn-veto").onclick = () => decide("veto");
@@ -398,20 +415,16 @@ function createHud(stage, client, timers = window) {
       setCommand(!command);
     } else if (event.key === "Escape") {
       event.preventDefault();
-      if (command) {
-        setCommand(false, { clear: true });
-        if (state === "ARMED") client.sendAbortRequest("hotkey");
-      } else if (planCtrl?.hasPlan()) planCtrl.cancelPlan();
+      if (command) { setCommand(false, { clear: true }); if (state === "ARMED") client.sendAbortRequest("hotkey"); }
+      else if (planCtrl?.hasPlan()) planCtrl.cancelPlan();
+      else if (surfaceCtrl?.hasCard()) surfaceCtrl.dismiss();
       else if (pending) decide(pending.risk === "red" ? "cancel" : "veto");
       else if (answer) dismiss();
-      else if (state === "ARMED") {
-        client.sendAbortRequest("hotkey");
-      } else if (state !== "IDLE" && !finished) {
+      else if (state === "ARMED") client.sendAbortRequest("hotkey");
+      else if (state !== "IDLE" && !finished) {
         const now = performance.now();
-        if (now - lastEsc <= 450) {
-          lastEsc = -Infinity;
-          client.sendAbortRequest("double_esc");
-        } else lastEsc = now;
+        if (now - lastEsc <= 450) { lastEsc = -Infinity; client.sendAbortRequest("double_esc"); }
+        else lastEsc = now;
       }
     }
     // RED confirmations can ONLY be approved by clicking #btn-approve or pressing Enter/Space
@@ -423,5 +436,6 @@ function createHud(stage, client, timers = window) {
     daemonState: state, activeConfirm: pending, commandOpen: command, isHudFocused: focused,
     executionMode: execMode, scopedApp,
     holdState: planCtrl?.getHold() ?? null, activePlan: planCtrl?.getPlan() ?? null,
+    activeSurface: surfaceCtrl?.getCard() ?? null, runtimeSettings: { ...rt },
   }) };
 }

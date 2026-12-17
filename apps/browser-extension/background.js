@@ -267,6 +267,17 @@ async function handleRpc(method, params = {}) {
     if (run.failure) return run.failure;
     return { ...(run.result || { ok: false }), documentId: run.documentId, frameId: run.frameId, pin: run.pin || null, tab: run.tab };
   }
+  if (method === "render_lens_highlights") {
+    const items = Array.isArray(params.items) ? params.items : [];
+    const run = await runInTab(domPin.renderAnchoredHighlightsInPage, [items, params.pin ?? null], params.pin ?? null);
+    if (run.failure) return run.failure;
+    return { ...(run.result || { ok: false, count: 0 }), documentId: run.documentId, frameId: run.frameId, pin: run.pin || null, tab: run.tab };
+  }
+  if (method === "clear_lens_highlights") {
+    const run = await runInTab(domPin.clearAnchoredHighlightsInPage, [], params.pin ?? null);
+    if (run.failure) return run.failure;
+    return { ...(run.result || { ok: true, cleared: true }), tab: run.tab };
+  }
   throw new Error(`Unknown RPC method: ${method}`);
 }
 
@@ -312,6 +323,33 @@ async function connectBridge() {
   ws.onerror = () => { try { ws?.close(); } catch { /* ignore */ } };
 }
 
+async function getBridgeStatus() {
+  const { token, port } = await loadPairingConfig();
+  const connected = Boolean(ws && typeof WebSocket !== "undefined" && ws.readyState === WebSocket.OPEN);
+  return { ok: true, connected, authenticated: Boolean(authenticated), hasToken: Boolean(token), extensionId: globalThis.chrome?.runtime?.id || "", port, blindfold: activeBlindfoldPolicy };
+}
+
+async function handleRuntimeMessage(msg) {
+  if (!msg || typeof msg !== "object") return { ok: false, error: "invalid_message" };
+  if (msg.type === "get_status") return await getBridgeStatus();
+  if (msg.type === "set_pairing_token" && typeof msg.token === "string") {
+    await chrome.storage.local.set({ [STORAGE_TOKEN_KEY]: msg.token.trim() });
+    try { ws?.close(); } catch { /* ignore */ }
+    ws = null;
+    authenticated = false;
+    void connectBridge();
+    return { ok: true };
+  }
+  if (msg.type === "reconnect") {
+    try { ws?.close(); } catch { /* ignore */ }
+    ws = null;
+    authenticated = false;
+    void connectBridge();
+    return { ok: true };
+  }
+  return null;
+}
+
 if (typeof chrome !== "undefined") {
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
     if (areaName === "local" && (changes[STORAGE_TOKEN_KEY] || changes[STORAGE_PORT_KEY])) {
@@ -320,13 +358,9 @@ if (typeof chrome !== "undefined") {
     }
   });
   chrome.runtime?.onMessage?.addListener((msg, _sender, sendResponse) => {
-    if (msg?.type === "set_pairing_token" && typeof msg.token === "string") {
-      chrome.storage.local.set({ [STORAGE_TOKEN_KEY]: msg.token.trim() })
-        .then(() => { void connectBridge(); sendResponse({ ok: true }); })
-        .catch((err) => sendResponse({ ok: false, error: String(err) }));
-      return true;
-    }
-    return false;
+    if (!msg || !["get_status", "set_pairing_token", "reconnect"].includes(msg.type)) return false;
+    handleRuntimeMessage(msg).then((res) => sendResponse(res)).catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
   });
   if (chrome.alarms?.create) chrome.alarms.create("opendive-keepalive", { periodInMinutes: 0.5 });
   chrome.alarms?.onAlarm?.addListener(() => void connectBridge());
@@ -336,5 +370,5 @@ if (typeof chrome !== "undefined") {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { handleRpc, normalizePin, resolvePinnedTab, runInTab, buildPin, cacheBlindfoldPolicy, BlindfoldBlockedError };
+  module.exports = { handleRpc, normalizePin, resolvePinnedTab, runInTab, buildPin, cacheBlindfoldPolicy, getBridgeStatus, handleRuntimeMessage, BlindfoldBlockedError };
 }

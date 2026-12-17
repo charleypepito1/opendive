@@ -9,12 +9,13 @@ export const SERVER_EVENT_TYPES = Object.freeze([
   "state_changed", "audio_level", "transcript_update", "tier0_flash",
   "overlay_highlight", "overlay_clear", "confirm_request", "qa_answer",
   "blindfold_status", "action_result", "mode_changed", "status_update",
-  "hold_state", "plan_card",
+  "hold_state", "plan_card", "surface_card", "runtime_settings",
 ]);
 
 export const CLIENT_EVENT_TYPES = Object.freeze([
   "typed_command", "confirm_decision", "abort_request", "hud_focus_changed",
   "set_mode", "voice_trigger", "resume_hold", "revise_plan",
+  "update_runtime_settings",
 ]);
 
 const DEFAULT_RECONNECT_BASE_MS = 250;
@@ -62,6 +63,14 @@ export function createResumeHoldEvent(taskId, epoch, action = "resume") {
 /** @param {string} taskId @param {number} epoch @param {"scope" | "target" | "pending_change"} slot @param {string} value */
 export function createRevisePlanEvent(taskId, epoch, slot, value) {
   return { type: "revise_plan", task_id: String(taskId), epoch: Math.max(0, Math.trunc(epoch)), slot, value: String(value) };
+}
+
+/** @param {{ mic_privacy_mode?: "mic_only_on_trigger" | "standby_gated" | null, live_mode_enabled?: boolean | null }} [options] */
+export function createUpdateRuntimeSettingsEvent(options = {}) {
+  const event = { type: "update_runtime_settings" };
+  if (options && options.mic_privacy_mode !== undefined) event.mic_privacy_mode = options.mic_privacy_mode;
+  if (options && options.live_mode_enabled !== undefined) event.live_mode_enabled = options.live_mode_enabled;
+  return event;
 }
 
 export function formatAuthenticatedWsUrl(info) {
@@ -168,6 +177,7 @@ export class OpenDiveWsClient {
   sendVoiceTrigger(action) { return this.sendEvent(createVoiceTriggerEvent(action)); }
   sendResumeHold(taskId, epoch, action = "resume") { return this.sendEvent(createResumeHoldEvent(taskId, epoch, action)); }
   sendRevisePlan(taskId, epoch, slot, value) { return this.sendEvent(createRevisePlanEvent(taskId, epoch, slot, value)); }
+  sendUpdateRuntimeSettings(options = {}) { return this.sendEvent(createUpdateRuntimeSettingsEvent(options)); }
 
   injectEnvelope(envelope) {
     if (!envelope || envelope.protocol_version !== PROTOCOL_VERSION || !envelope.event?.type) return false;

@@ -22,6 +22,12 @@ pub const DEFAULT_DAEMON_BIN: &str = "opendive";
 /// Environment variable overriding the daemon executable path.
 pub const DAEMON_BIN_ENV: &str = "OPENDIVE_DAEMON_BIN";
 
+/// Environment variable passing the authenticated native RPC base URL to the daemon.
+pub const NATIVE_RPC_URL_ENV: &str = "OPENDIVE_NATIVE_RPC_URL";
+
+/// Environment variable passing the authenticated native RPC bearer token to the daemon.
+pub const NATIVE_RPC_TOKEN_ENV: &str = "OPENDIVE_NATIVE_RPC_TOKEN";
+
 /// Maximum graceful wait after closing stdin before force-killing the sidecar.
 pub const SHUTDOWN_GRACE_MS: u64 = 500;
 
@@ -123,6 +129,11 @@ pub fn resolve_daemon_bin() -> String {
 impl DaemonSidecar {
     /// Spawn `opendive run --ws --port 0` and parse the startup `WsHandshake`.
     pub fn spawn() -> Result<Self, String> {
+        Self::spawn_with_env(None)
+    }
+
+    /// Spawn `opendive run --ws --port 0`, optionally forwarding native RPC credentials.
+    pub fn spawn_with_env(native_rpc: Option<(&str, &str)>) -> Result<Self, String> {
         let bin = resolve_daemon_bin();
 
         let mut cmd = Command::new(&bin);
@@ -130,6 +141,13 @@ impl DaemonSidecar {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+
+        if let Some((url, token)) = native_rpc {
+            if !url.trim().is_empty() && !token.trim().is_empty() {
+                cmd.env(NATIVE_RPC_URL_ENV, url.trim())
+                    .env(NATIVE_RPC_TOKEN_ENV, token.trim());
+            }
+        }
 
         if let Ok(cfg) = env::var("OPENDIVE_CONFIG") {
             let trimmed = cfg.trim();
@@ -293,8 +311,13 @@ impl SidecarState {
 
     /// Shut down the current sidecar and spawn a fresh one (e.g. after Setup finishes).
     pub fn restart(&self) -> Result<WsHandshake, String> {
+        self.restart_with_env(None)
+    }
+
+    /// Shut down the current sidecar and spawn a fresh one with optional native RPC credentials.
+    pub fn restart_with_env(&self, native_rpc: Option<(&str, &str)>) -> Result<WsHandshake, String> {
         self.shutdown();
-        match DaemonSidecar::spawn() {
+        match DaemonSidecar::spawn_with_env(native_rpc) {
             Ok(sidecar) => {
                 let hs = sidecar.handshake();
                 self.set_sidecar(sidecar);
@@ -334,4 +357,23 @@ fn env_flag_enabled(key: &str) -> bool {
         env::var(key).ok().as_deref(),
         Some("1") | Some("true") | Some("TRUE") | Some("yes")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn ws_handshake_validation_and_reader() {
+        let raw = "\n{\"ws_url\":\"ws://127.0.0.1:45678/events\",\"host\":\"127.0.0.1\",\"port\":45678,\"token\":\"tok123\",\"protocol_version\":\"1.0\"}\n";
+        let hs = read_handshake_line(&mut Cursor::new(raw.as_bytes())).expect("valid handshake");
+        assert_eq!(hs.port, 45678);
+        assert_eq!(NATIVE_RPC_URL_ENV, "OPENDIVE_NATIVE_RPC_URL");
+        assert_eq!(NATIVE_RPC_TOKEN_ENV, "OPENDIVE_NATIVE_RPC_TOKEN");
+
+        let mut bad = hs.clone();
+        bad.host = "0.0.0.0".into();
+        assert!(bad.validate().is_err());
+    }
 }

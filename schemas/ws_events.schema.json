@@ -740,6 +740,57 @@
       "title": "RiskTier",
       "type": "string"
     },
+    "RuntimeSettingsEvent": {
+      "additionalProperties": false,
+      "description": "Live runtime status & toggles shown in hud-pill (mic privacy, live mode, bridge).",
+      "properties": {
+        "active_brain": {
+          "default": "",
+          "title": "Active Brain",
+          "type": "string"
+        },
+        "browser_bridge_connected": {
+          "default": false,
+          "title": "Browser Bridge Connected",
+          "type": "boolean"
+        },
+        "global_hotkey": {
+          "default": "",
+          "title": "Global Hotkey",
+          "type": "string"
+        },
+        "live_mode_enabled": {
+          "default": false,
+          "title": "Live Mode Enabled",
+          "type": "boolean"
+        },
+        "mic_hardware_open": {
+          "default": false,
+          "title": "Mic Hardware Open",
+          "type": "boolean"
+        },
+        "mic_privacy_mode": {
+          "default": "mic_only_on_trigger",
+          "enum": [
+            "mic_only_on_trigger",
+            "standby_gated"
+          ],
+          "title": "Mic Privacy Mode",
+          "type": "string"
+        },
+        "type": {
+          "const": "runtime_settings",
+          "default": "runtime_settings",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "RuntimeSettingsEvent",
+      "type": "object"
+    },
     "ScreenPoint": {
       "additionalProperties": false,
       "description": "Logical screen coordinate in OS points.",
@@ -942,6 +993,62 @@
       "title": "StatusUpdateEvent",
       "type": "object"
     },
+    "SurfaceCardEvent": {
+      "additionalProperties": false,
+      "description": "Client-owned 6-primitive A2UI card rendered locally in hud-pill (zero model HTML/JS).",
+      "properties": {
+        "card_id": {
+          "title": "Card Id",
+          "type": "string"
+        },
+        "dismissible": {
+          "default": true,
+          "title": "Dismissible",
+          "type": "boolean"
+        },
+        "epoch": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "primitives": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Primitives",
+          "type": "array"
+        },
+        "subtitle": {
+          "default": "",
+          "title": "Subtitle",
+          "type": "string"
+        },
+        "task_id": {
+          "default": "",
+          "title": "Task Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "type": {
+          "const": "surface_card",
+          "default": "surface_card",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "card_id",
+        "title"
+      ],
+      "title": "SurfaceCardEvent",
+      "type": "object"
+    },
     "Tier0FlashEvent": {
       "additionalProperties": false,
       "description": "Instant offline fast-path feedback badge for Tier 0 commands.",
@@ -1060,6 +1167,51 @@
       "title": "TypedCommandEvent",
       "type": "object"
     },
+    "UpdateRuntimeSettingsEvent": {
+      "additionalProperties": false,
+      "description": "HUD toggle updating mic privacy mode or realtime Gemini Live mode at runtime.",
+      "properties": {
+        "live_mode_enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Live Mode Enabled"
+        },
+        "mic_privacy_mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "mic_only_on_trigger",
+                "standby_gated"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mic Privacy Mode"
+        },
+        "type": {
+          "const": "update_runtime_settings",
+          "default": "update_runtime_settings",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "UpdateRuntimeSettingsEvent",
+      "type": "object"
+    },
     "VoiceTriggerEvent": {
       "additionalProperties": false,
       "description": "Explicit voice trigger lifecycle from hotkey (supports tap-toggle and push-to-talk).",
@@ -1112,12 +1264,15 @@
           "qa_answer": "#/$defs/QaAnswerEvent",
           "resume_hold": "#/$defs/ResumeHoldEvent",
           "revise_plan": "#/$defs/RevisePlanEvent",
+          "runtime_settings": "#/$defs/RuntimeSettingsEvent",
           "set_mode": "#/$defs/SetModeEvent",
           "state_changed": "#/$defs/StateChangedEvent",
           "status_update": "#/$defs/StatusUpdateEvent",
+          "surface_card": "#/$defs/SurfaceCardEvent",
           "tier0_flash": "#/$defs/Tier0FlashEvent",
           "transcript_update": "#/$defs/TranscriptUpdateEvent",
           "typed_command": "#/$defs/TypedCommandEvent",
+          "update_runtime_settings": "#/$defs/UpdateRuntimeSettingsEvent",
           "voice_trigger": "#/$defs/VoiceTriggerEvent"
         },
         "propertyName": "type"
@@ -1166,6 +1321,12 @@
           "$ref": "#/$defs/PlanCardEvent"
         },
         {
+          "$ref": "#/$defs/SurfaceCardEvent"
+        },
+        {
+          "$ref": "#/$defs/RuntimeSettingsEvent"
+        },
+        {
           "$ref": "#/$defs/TypedCommandEvent"
         },
         {
@@ -1188,6 +1349,9 @@
         },
         {
           "$ref": "#/$defs/RevisePlanEvent"
+        },
+        {
+          "$ref": "#/$defs/UpdateRuntimeSettingsEvent"
         }
       ],
       "title": "Event"

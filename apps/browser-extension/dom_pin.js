@@ -68,22 +68,9 @@ function installDomRevisionObserver() {
   const NOISE_TAGS = new Set(["video", "audio", "source", "track", "progress", "canvas", "svg", "path", "style", "script"]);
   const STRUCTURAL_ATTRS = new Set(["href", "disabled", "aria-expanded", "aria-checked", "hidden"]);
   const INTERACTIVE_TAGS = new Set(["a", "button", "input", "textarea", "select", "option", "form", "dialog", "details", "summary"]);
-  const isMediaNoise = (node) => {
-    if (!node || !node.tagName) return false;
-    if (NOISE_TAGS.has(String(node.tagName).toLowerCase())) return true;
-    const role = String(node.getAttribute?.("role") || "").toLowerCase();
-    return role === "progressbar" || role === "slider";
-  };
-  const isInteractiveNode = (node) => {
-    if (!node || !node.tagName || isMediaNoise(node)) return false;
-    if (INTERACTIVE_TAGS.has(String(node.tagName).toLowerCase())) return true;
-    return Boolean(node.isContentEditable || node.getAttribute?.("role") || node.getAttribute?.("tabindex") != null || node.getAttribute?.("contenteditable") === "true");
-  };
-  const hasElementNodes = (list) => {
-    if (!list || !list.length) return false;
-    for (const n of list) { if (n && n.nodeType === 1 && !isMediaNoise(n)) return true; }
-    return false;
-  };
+  const isMediaNoise = (node) => Boolean(node?.tagName && (NOISE_TAGS.has(String(node.tagName).toLowerCase()) || ["progressbar", "slider"].includes(String(node.getAttribute?.("role") || "").toLowerCase())));
+  const isInteractiveNode = (node) => Boolean(node?.tagName && !isMediaNoise(node) && (INTERACTIVE_TAGS.has(String(node.tagName).toLowerCase()) || node.isContentEditable || node.getAttribute?.("role") || node.getAttribute?.("tabindex") != null || node.getAttribute?.("contenteditable") === "true"));
+  const hasElementNodes = (list) => Boolean(list?.length && Array.from(list).some((n) => n && n.nodeType === 1 && !isMediaNoise(n)));
 
   if (typeof MutationObserver === "function" && typeof document !== "undefined") {
     const root = document.documentElement || document.body || document;
@@ -138,21 +125,14 @@ function verifyPinnedDocumentInPage(pin) {
   if (!pin || typeof pin !== "object") return { ok: true, current };
 
   const expectedOrigin = pin.origin ? String(pin.origin) : "";
-  if (expectedOrigin && curOrigin !== expectedOrigin) {
-    return { ok: false, errorCode: "tab_identity_changed", detail: "origin_mismatch", current };
-  }
+  if (expectedOrigin && curOrigin !== expectedOrigin) return { ok: false, errorCode: "tab_identity_changed", detail: "origin_mismatch", current };
   const expectedHref = pin.href ? String(pin.href) : "";
-  if (expectedHref && curHref !== expectedHref) {
-    return { ok: false, errorCode: "target_stale", detail: "href_drift", current };
-  }
+  if (expectedHref && curHref !== expectedHref) return { ok: false, errorCode: "target_stale", detail: "href_drift", current };
   const rawRev = pin.domRevision ?? pin.dom_revision;
   if (rawRev != null) {
-    const expectedRev = Number(rawRev);
-    const strict = pin.strictRevision !== false && pin.strict_revision !== false;
+    const expectedRev = Number(rawRev), strict = pin.strictRevision !== false && pin.strict_revision !== false;
     const maxDrift = strict ? 0 : Math.max(0, Number(pin.maxRevisionDrift ?? pin.max_revision_drift ?? 0));
-    if (Number.isFinite(expectedRev) && Math.abs(curRev - expectedRev) > maxDrift) {
-      return { ok: false, errorCode: "target_stale", detail: "dom_revision_mismatch", current };
-    }
+    if (Number.isFinite(expectedRev) && Math.abs(curRev - expectedRev) > maxDrift) return { ok: false, errorCode: "target_stale", detail: "dom_revision_mismatch", current };
   }
   const fp = pin.elementFingerprint ?? pin.element_fingerprint;
   if (fp && typeof fp === "object" && pin.selector && typeof document !== "undefined") {
@@ -160,15 +140,9 @@ function verifyPinnedDocumentInPage(pin) {
     try { el = document.querySelector(String(pin.selector)); } catch { el = null; }
     if (!el) return { ok: false, errorCode: "target_stale", detail: "element_missing", current };
     const norm = (v, m = 80) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, m);
-    const actual = {
-      tag: String(el.tagName || "").toLowerCase(), role: norm(el.getAttribute?.("role"), 40).toLowerCase(),
-      id: norm(el.id, 80), name: norm(el.getAttribute?.("name"), 80),
-      text: norm(el.innerText ?? el.textContent, 80), ariaLabel: norm(el.getAttribute?.("aria-label"), 80),
-    };
+    const actual = { tag: String(el.tagName || "").toLowerCase(), role: norm(el.getAttribute?.("role"), 40).toLowerCase(), id: norm(el.id, 80), name: norm(el.getAttribute?.("name"), 80), text: norm(el.innerText ?? el.textContent, 80), ariaLabel: norm(el.getAttribute?.("aria-label"), 80) };
     for (const k of ["tag", "role", "id", "name", "text", "ariaLabel"]) {
-      if (fp[k] && actual[k] !== String(fp[k])) {
-        return { ok: false, errorCode: "target_stale", detail: `element_fingerprint_mismatch:${k}`, current };
-      }
+      if (fp[k] && actual[k] !== String(fp[k])) return { ok: false, errorCode: "target_stale", detail: `element_fingerprint_mismatch:${k}`, current };
     }
   }
   return { ok: true, current };
@@ -185,19 +159,13 @@ function domTypeTextInPage(params) {
     const loc = win.location || globalThis.location || {};
     const curRev = Number.isInteger(win.__odDomRev) && win.__odDomRev >= 1 ? win.__odDomRev : 1;
     const current = { origin: String(loc.origin || ""), href: String(loc.href || ""), domRevision: curRev };
-    if (pin.origin && current.origin !== String(pin.origin)) {
-      return Promise.resolve({ ok: false, errorCode: "tab_identity_changed", error: "origin_mismatch", detail: "origin_mismatch", current });
-    }
-    if (pin.href && current.href !== String(pin.href)) {
-      return Promise.resolve({ ok: false, errorCode: "target_stale", error: "href_drift", detail: "href_drift", current });
-    }
+    if (pin.origin && current.origin !== String(pin.origin)) return Promise.resolve({ ok: false, errorCode: "tab_identity_changed", error: "origin_mismatch", detail: "origin_mismatch", current });
+    if (pin.href && current.href !== String(pin.href)) return Promise.resolve({ ok: false, errorCode: "target_stale", error: "href_drift", detail: "href_drift", current });
     const rawRev = pin.domRevision ?? pin.dom_revision;
     if (rawRev != null) {
       const strict = pin.strictRevision !== false && pin.strict_revision !== false;
       const maxDrift = strict ? 0 : Math.max(0, Number(pin.maxRevisionDrift ?? pin.max_revision_drift ?? 0));
-      if (Math.abs(curRev - Number(rawRev)) > maxDrift) {
-        return Promise.resolve({ ok: false, errorCode: "target_stale", error: "dom_revision_mismatch", detail: "dom_revision_mismatch", current });
-      }
+      if (Math.abs(curRev - Number(rawRev)) > maxDrift) return Promise.resolve({ ok: false, errorCode: "target_stale", error: "dom_revision_mismatch", detail: "dom_revision_mismatch", current });
     }
   }
 
@@ -310,9 +278,87 @@ function domTypeTextInPage(params) {
   return Promise.resolve({ ok: false, error: "unsupported_target", escalate: "1C", tag });
 }
 
+/** Isolated Shadow DOM Live Lens (`anchored_highlight` / `stale_badge`) with ResizeObserver/scroll tracking & drift flip. */
+function renderAnchoredHighlightsInPage(items, pin) {
+  const win = typeof window !== "undefined" ? window : globalThis;
+  const doc = typeof document !== "undefined" ? document : null;
+  if (!doc) return { ok: false, error: "no_document", count: 0, stale: false };
+  if (typeof win.__odLensCleanup === "function") { try { win.__odLensCleanup(); } catch { /* ignore */ } }
+  const HOST_ID = "__opendive_lens_host";
+  let host = doc.getElementById?.(HOST_ID) || null;
+  if (!host) {
+    host = doc.createElement("div"); host.id = HOST_ID;
+    host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647;";
+    (doc.documentElement || doc.body)?.appendChild(host);
+  }
+  const shadow = host.shadowRoot || host.attachShadow({ mode: "open" });
+  const styleEl = doc.createElement("style");
+  styleEl.textContent = ":host{all:initial;position:fixed;inset:0;pointer-events:none;}.od-layer{position:fixed;inset:0;pointer-events:none;font:600 11px/1.2 ui-monospace,Menlo,monospace;}.od-box{position:fixed;box-sizing:border-box;border:2px solid #8ad69f;background:rgba(138,214,159,.10);pointer-events:none;}.od-box[data-stale='true']{border-color:#e0a33b;background:rgba(224,163,59,.14);}.od-badge{position:absolute;top:-20px;left:-2px;padding:2px 6px;background:#0c0c0c;color:#8ad69f;border:1px solid #2c4a34;white-space:nowrap;}.od-badge[data-stale='true']{color:#e0a33b;border-color:#e0a33b;background:#17130c;}";
+  const layer = doc.createElement("div"); layer.className = "od-layer";
+  shadow.replaceChildren ? shadow.replaceChildren(styleEl, layer) : (shadow.appendChild(styleEl), shadow.appendChild(layer));
+
+  const p = pin && typeof pin === "object" ? pin : null;
+  const expectedRev = p ? (p.domRevision ?? p.dom_revision ?? null) : null;
+  const isDrifted = () => {
+    if (!p) return false;
+    const loc = win.location || globalThis.location || {};
+    const curRev = Number.isInteger(win.__odDomRev) && win.__odDomRev >= 1 ? win.__odDomRev : 1;
+    if (p.origin && String(loc.origin || "") !== String(p.origin)) return true;
+    if (p.href && String(loc.href || "") !== String(p.href)) return true;
+    return expectedRev != null && Number.isFinite(Number(expectedRev)) && curRev !== Number(expectedRev);
+  };
+  const entries = [];
+  for (const raw of Array.isArray(items) ? items : []) {
+    if (!raw || typeof raw !== "object") continue;
+    let targetEl = null;
+    if (raw.selector) { try { targetEl = doc.querySelector(String(raw.selector)); } catch { targetEl = null; } }
+    const b = raw.bounds && typeof raw.bounds === "object" ? raw.bounds : null;
+    if (!targetEl && !b) continue;
+    const box = doc.createElement("div"); box.className = "od-box";
+    const badge = doc.createElement("span"); badge.className = "od-badge";
+    box.appendChild(badge); layer.appendChild(box);
+    entries.push({ targetEl, bounds: b, box, badge, baseLabel: String(raw.label || raw.target || raw.id || "Lens"), forceStale: raw.kind === "stale_badge" || raw.type === "stale_badge" || Boolean(raw.stale) });
+  }
+  const update = () => {
+    const drifted = isDrifted();
+    for (const e of entries) {
+      const r = e.targetEl?.getBoundingClientRect ? e.targetEl.getBoundingClientRect() : e.bounds;
+      if (r) {
+        e.box.style.left = `${Math.round(Number(r.left ?? r.x ?? 0))}px`; e.box.style.top = `${Math.round(Number(r.top ?? r.y ?? 0))}px`;
+        e.box.style.width = `${Math.max(4, Math.round(Number(r.width ?? 0)))}px`; e.box.style.height = `${Math.max(4, Math.round(Number(r.height ?? 0)))}px`;
+      }
+      const stale = drifted || e.forceStale;
+      e.box.dataset.stale = e.badge.dataset.stale = stale ? "true" : "false";
+      e.badge.textContent = stale ? `STALE · ${e.baseLabel}` : e.baseLabel;
+    }
+    if (win.__odLensState) win.__odLensState.stale = drifted;
+    return drifted;
+  };
+  const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => update()) : null;
+  if (ro) { if (doc.documentElement) ro.observe(doc.documentElement); for (const e of entries) { if (e.targetEl) ro.observe(e.targetEl); } }
+  const onMove = () => update();
+  win.addEventListener?.("scroll", onMove, { passive: true, capture: true });
+  win.addEventListener?.("resize", onMove, { passive: true });
+  win.__odLensCleanup = () => { ro?.disconnect?.(); win.removeEventListener?.("scroll", onMove, { capture: true }); win.removeEventListener?.("resize", onMove); };
+  win.__odLensState = { pin: p, count: entries.length, stale: false, host, update };
+  const stale = update(), loc = win.location || globalThis.location || {};
+  return { ok: true, count: entries.length, stale, domRevision: Number.isInteger(win.__odDomRev) ? win.__odDomRev : 1, href: String(loc.href || "") };
+}
+
+function clearAnchoredHighlightsInPage() {
+  const win = typeof window !== "undefined" ? window : globalThis, doc = typeof document !== "undefined" ? document : null;
+  if (typeof win.__odLensCleanup === "function") { try { win.__odLensCleanup(); } catch { /* ignore */ } }
+  win.__odLensCleanup = null; win.__odLensState = null;
+  const host = doc?.getElementById?.("__opendive_lens_host");
+  if (host && typeof host.remove === "function") host.remove();
+  else if (host?.parentNode?.removeChild) host.parentNode.removeChild(host);
+  return { ok: true, cleared: true };
+}
+
 const OpenDiveDomPin = {
   DEFAULT_BLINDFOLD_POLICY, compileRegexPattern, normalizeBlindfoldPolicy, checkTabBlindfold,
   installDomRevisionObserver, computeElementFingerprint, verifyPinnedDocumentInPage, domTypeTextInPage,
+  renderAnchoredHighlightsInPage, clearAnchoredHighlightsInPage,
 };
 globalThis.OpenDiveDomPin = OpenDiveDomPin;
 if (typeof module !== "undefined" && module.exports) module.exports = OpenDiveDomPin;

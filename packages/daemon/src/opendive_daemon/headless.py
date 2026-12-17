@@ -19,6 +19,7 @@ from opendive_daemon.dispatch_helpers import DispatchOutcome, KeytermTarget, Pen
 from opendive_daemon.headless_dispatch import (
     dispatch_fastpath,
     dispatch_systemone,
+    dispatch_whyline_query,
     execute_verified_plan,
     finish_routing,
     handle_confirm_red,
@@ -407,6 +408,8 @@ class HeadlessDaemon:
 
         probe = self._build_probe(cleaned, effective_source)
         t_route = time.perf_counter()
+        if (why_out := dispatch_whyline_query(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
+            return why_out
         plan = self.action_memory.match_followup(cleaned, trigger_source=effective_source) or match_fastpath(
             cleaned, macros=self.macros, apps=self.apps, trigger_source=effective_source,
             min_score=float(self.config.router.tier0_rapidfuzz_min),

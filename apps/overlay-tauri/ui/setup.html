@@ -169,6 +169,21 @@
         </label>
       </section>
 
+      <section class="panel" id="bridge-pair-panel" aria-labelledby="h-bridge">
+        <div class="panel-head">
+          <h2 id="h-bridge">6. Browser Turbo Extension (Optional, 5s)</h2>
+          <span class="badge" id="bridge-pair-badge">1-Click Pair</span>
+        </div>
+        <p class="muted">
+          Load unpacked folder <code id="bridge-ext-path">apps/browser-extension</code> in Chrome/Edge/Brave
+          (<code>chrome://extensions</code> → Developer mode → Load unpacked), then open the extension popup and paste your pairing token.
+        </p>
+        <div class="footer-actions" style="align-items:center; flex-wrap:wrap;">
+          <button id="btn-copy-bridge-token" class="btn-secondary" type="button">Copy Pairing Token</button>
+          <span class="muted mono" id="bridge-token-status">Loopback 127.0.0.1 · CSWSH-hardened 256-bit token</span>
+        </div>
+      </section>
+
       <section class="panel" id="progress-panel" hidden aria-live="polite">
         <div class="panel-head">
           <h2 id="progress-title">Installing…</h2>

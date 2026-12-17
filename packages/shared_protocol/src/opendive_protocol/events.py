@@ -7,7 +7,7 @@ and the Tauri v2 overlay fails fast at validation time.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -251,6 +251,31 @@ class PlanCardEvent(StrictProtocolModel):
     editable_slots: list[str] = Field(default_factory=lambda: ["target", "pending_change"])
 
 
+class SurfaceCardEvent(StrictProtocolModel):
+    """Client-owned 6-primitive A2UI card rendered locally in hud-pill (zero model HTML/JS)."""
+
+    type: Literal["surface_card"] = "surface_card"
+    card_id: str
+    task_id: str = ""
+    epoch: int = Field(default=0, ge=0)
+    title: str
+    subtitle: str = ""
+    primitives: list[dict[str, Any]] = Field(default_factory=list)
+    dismissible: bool = True
+
+
+class RuntimeSettingsEvent(StrictProtocolModel):
+    """Live runtime status & toggles shown in hud-pill (mic privacy, live mode, bridge)."""
+
+    type: Literal["runtime_settings"] = "runtime_settings"
+    mic_privacy_mode: Literal["mic_only_on_trigger", "standby_gated"] = "mic_only_on_trigger"
+    mic_hardware_open: bool = False
+    live_mode_enabled: bool = False
+    active_brain: str = ""
+    browser_bridge_connected: bool = False
+    global_hotkey: str = ""
+
+
 ServerEvent = Annotated[
     StateChangedEvent
     | AudioLevelEvent
@@ -265,7 +290,9 @@ ServerEvent = Annotated[
     | ModeChangedEvent
     | StatusUpdateEvent
     | HoldStateEvent
-    | PlanCardEvent,
+    | PlanCardEvent
+    | SurfaceCardEvent
+    | RuntimeSettingsEvent,
     Field(discriminator="type"),
 ]
 
@@ -339,6 +366,14 @@ class RevisePlanEvent(StrictProtocolModel):
     value: str
 
 
+class UpdateRuntimeSettingsEvent(StrictProtocolModel):
+    """HUD toggle updating mic privacy mode or realtime Gemini Live mode at runtime."""
+
+    type: Literal["update_runtime_settings"] = "update_runtime_settings"
+    mic_privacy_mode: Literal["mic_only_on_trigger", "standby_gated"] | None = None
+    live_mode_enabled: bool | None = None
+
+
 ClientEvent = Annotated[
     TypedCommandEvent
     | ConfirmDecisionEvent
@@ -347,7 +382,8 @@ ClientEvent = Annotated[
     | SetModeEvent
     | VoiceTriggerEvent
     | ResumeHoldEvent
-    | RevisePlanEvent,
+    | RevisePlanEvent
+    | UpdateRuntimeSettingsEvent,
     Field(discriminator="type"),
 ]
 
@@ -366,6 +402,8 @@ WsEvent = Annotated[
     | StatusUpdateEvent
     | HoldStateEvent
     | PlanCardEvent
+    | SurfaceCardEvent
+    | RuntimeSettingsEvent
     | TypedCommandEvent
     | ConfirmDecisionEvent
     | AbortRequestEvent
@@ -373,7 +411,8 @@ WsEvent = Annotated[
     | SetModeEvent
     | VoiceTriggerEvent
     | ResumeHoldEvent
-    | RevisePlanEvent,
+    | RevisePlanEvent
+    | UpdateRuntimeSettingsEvent,
     Field(discriminator="type"),
 ]
 

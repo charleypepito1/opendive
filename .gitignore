@@ -27,6 +27,7 @@ node_modules/
 dist/
 target/
 apps/overlay-tauri/src-tauri/target/
+apps/overlay-tauri/src-tauri/gen/
 
 # OS & editors
 .DS_Store

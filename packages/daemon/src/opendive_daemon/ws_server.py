@@ -43,6 +43,7 @@ from opendive_protocol.events import (
     ServerEvent,
     SetModeEvent,
     TypedCommandEvent,
+    UpdateRuntimeSettingsEvent,
     VoiceTriggerEvent,
     WsEnvelope,
 )
@@ -55,17 +56,12 @@ WS_CLOSE_GOING_AWAY = 1001
 DEFAULT_STDIN_POLL_S = 0.02
 
 CLIENT_EVENT_TYPES: tuple[type[Any], ...] = (
-    TypedCommandEvent,
-    ConfirmDecisionEvent,
-    AbortRequestEvent,
-    HudFocusChangedEvent,
-    SetModeEvent,
-    VoiceTriggerEvent,
-    ResumeHoldEvent,
-    RevisePlanEvent,
+    TypedCommandEvent, ConfirmDecisionEvent, AbortRequestEvent, HudFocusChangedEvent,
+    SetModeEvent, VoiceTriggerEvent, ResumeHoldEvent, RevisePlanEvent, UpdateRuntimeSettingsEvent,
 )
 
 ClientEventCallback = Callable[[ClientEvent], Awaitable[None] | None]
+ClientConnectCallback = Callable[[], Awaitable[Any] | Any]
 InvalidFrameCallback = Callable[[str | bytes, Exception], None]
 EofCallback = Callable[[], Awaitable[None] | None]
 
@@ -229,6 +225,7 @@ class LoopbackWsServer:
         self, *, host: str = LOOPBACK_HOST, port: int = 0, token: str | None = None,
         on_client_event: ClientEventCallback | None = None,
         on_invalid_frame: InvalidFrameCallback | None = None,
+        on_client_connect: ClientConnectCallback | None = None,
     ) -> None:
         if host != LOOPBACK_HOST:
             raise ValueError(
@@ -245,6 +242,7 @@ class LoopbackWsServer:
         self._token = token if token is not None else generate_bearer_token()
         self._on_client_event = on_client_event
         self._on_invalid_frame = on_invalid_frame
+        self._on_client_connect = on_client_connect
         self._server: ws_server_mod.Server | None = None
         self._clients: set[ws_server_mod.ServerConnection] = set()
         self._stdin_watcher: StdinEofWatcher | None = None
@@ -410,6 +408,13 @@ class LoopbackWsServer:
             await websocket.close(code=WS_CLOSE_UNAUTHORIZED, reason="Unauthorized")
             return
         self._clients.add(websocket)
+        if self._on_client_connect is not None:
+            try:
+                connected_res = self._on_client_connect()
+                if inspect.isawaitable(connected_res):
+                    await connected_res
+            except Exception:
+                LOGGER.exception("Unhandled error in on_client_connect callback")
         try:
             async for raw_message in websocket:
                 if not isinstance(raw_message, str):

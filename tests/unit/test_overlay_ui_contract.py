@@ -31,6 +31,7 @@ CREATED_FILES: tuple[Path, ...] = (
     STYLES_DIR / "overlay-canvas.css",
     JS_DIR / "ws_client.js",
     JS_DIR / "plan_card.js",
+    JS_DIR / "a2ui_cards.js",
     JS_DIR / "hud_pill.js",
     JS_DIR / "overlay_canvas.js",
     ICONS_DIR / "opendive-icon.svg",
@@ -54,6 +55,8 @@ EXPECTED_SERVER_EVENTS: frozenset[str] = frozenset(
         "status_update",
         "hold_state",
         "plan_card",
+        "surface_card",
+        "runtime_settings",
     }
 )
 
@@ -67,6 +70,7 @@ EXPECTED_CLIENT_EVENTS: frozenset[str] = frozenset(
         "voice_trigger",
         "resume_hold",
         "revise_plan",
+        "update_runtime_settings",
     }
 )
 
@@ -126,7 +130,9 @@ def test_all_schema_server_and_client_events_are_handled_in_ui_js() -> None:
     assert "hud-resign-key" in ws_js
 
 
-@pytest.mark.parametrize("js_name", ["ws_client.js", "plan_card.js", "hud_pill.js", "overlay_canvas.js", "setup.js"])
+@pytest.mark.parametrize(
+    "js_name", ["ws_client.js", "plan_card.js", "a2ui_cards.js", "hud_pill.js", "overlay_canvas.js", "setup.js"]
+)
 def test_js_files_pass_node_syntax_check(js_name: str) -> None:
     js_path = JS_DIR / js_name
     result = subprocess.run(
@@ -158,6 +164,7 @@ def test_js_client_envelopes_validate_against_frozen_schema() -> None:
         "  ws.buildWsEnvelope(11, ws.createResumeHoldEvent('task-1', 2, 'resume'), 1734000000011),"
         "  ws.buildWsEnvelope(12, ws.createResumeHoldEvent('task-1', 2, 'cancel'), 1734000000012),"
         "  ws.buildWsEnvelope(13, ws.createRevisePlanEvent('task-1', 2, 'target', 'Button B'), 1734000000013),"
+        "  ws.buildWsEnvelope(14, ws.createUpdateRuntimeSettingsEvent({ mic_privacy_mode: 'standby_gated', live_mode_enabled: true }), 1734000000014),"
         "];"
         "console.log(JSON.stringify(frames));"
     )
@@ -169,7 +176,7 @@ def test_js_client_envelopes_validate_against_frozen_schema() -> None:
     )
     assert result.returncode == 0, f"Node envelope emission failed: {result.stderr}"
     frames = json.loads(result.stdout)
-    assert isinstance(frames, list) and len(frames) == 13
+    assert isinstance(frames, list) and len(frames) == 14
 
     emitted_types: set[str] = set()
     for frame in frames:

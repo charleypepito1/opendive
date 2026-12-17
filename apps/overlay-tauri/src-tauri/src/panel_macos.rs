@@ -56,18 +56,22 @@ mod macos {
             }
         })
 
-        event!(HudPillPanelEventHandler)
+        panel_event!(HudPillPanelEventHandler {
+            window_did_resign_key(notification: &NSNotification) -> (),
+            window_did_become_key(notification: &NSNotification) -> ()
+        })
     }
 
-    fn overlay_collection_behavior() -> CollectionBehavior {
-        // SPEC §3.6: CanJoinAllSpaces | FullScreenAuxiliary | Stationary.
+    pub(super) fn overlay_collection_behavior() -> CollectionBehavior {
+        // SPEC §3.6: CanJoinAllSpaces | FullScreenAuxiliary | Stationary | IgnoresCycle.
         CollectionBehavior::new()
             .can_join_all_spaces()
             .full_screen_auxiliary()
             .stationary()
+            .ignores_cycle()
     }
 
-    fn nonactivating_style_mask() -> StyleMask {
+    pub(super) fn nonactivating_style_mask() -> StyleMask {
         // NSWindowStyleMaskNonactivatingPanel ensures clicks/focus never steal app activation.
         StyleMask::empty().nonactivating_panel()
     }
@@ -77,10 +81,12 @@ mod macos {
             .get_webview_window(OVERLAY_CANVAS_LABEL)
             .ok_or_else(|| format!("missing window '{}'", OVERLAY_CANVAS_LABEL))?;
         let canvas_panel = canvas_win
-            .to_panel::<OverlayCanvasPanel>()
+            .to_panel::<OverlayCanvasPanel<R>>()
             .map_err(|err| format!("failed to convert overlay-canvas to NonactivatingPanel: {:?}", err))?;
 
-        canvas_panel.set_style_mask(nonactivating_style_mask().into());
+        canvas_panel
+            .add_style_mask(nonactivating_style_mask().into())
+            .map_err(|err| format!("failed to apply NonactivatingPanel mask to overlay-canvas: {}", err))?;
         canvas_panel.set_level(PanelLevel::Status.value());
         canvas_panel.set_collection_behavior(overlay_collection_behavior().into());
         canvas_panel.set_hides_on_deactivate(false);
@@ -91,10 +97,12 @@ mod macos {
             .get_webview_window(HUD_PILL_LABEL)
             .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
         let hud_panel = hud_win
-            .to_panel::<HudPillPanel>()
+            .to_panel::<HudPillPanel<R>>()
             .map_err(|err| format!("failed to convert hud-pill to NonactivatingPanel: {:?}", err))?;
 
-        hud_panel.set_style_mask(nonactivating_style_mask().into());
+        hud_panel
+            .add_style_mask(nonactivating_style_mask().into())
+            .map_err(|err| format!("failed to apply NonactivatingPanel mask to hud-pill: {}", err))?;
         hud_panel.set_level(PanelLevel::Status.value());
         hud_panel.set_collection_behavior(overlay_collection_behavior().into());
         hud_panel.set_hides_on_deactivate(false);
@@ -272,5 +280,33 @@ pub fn set_hud_panel_focus<R: Runtime>(app: &AppHandle<R>, focused: bool) -> Res
     #[cfg(not(target_os = "macos"))]
     {
         fallback::set_hud_panel_focus(app, focused)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constants_match_appkit_spec() {
+        assert_eq!(NS_WINDOW_STYLE_MASK_NONACTIVATING_PANEL, 1 << 7);
+        assert_eq!(NS_STATUS_WINDOW_LEVEL, 25);
+        assert_eq!(HUD_RESIGN_KEY_EVENT, "hud-resign-key");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_panel_flags_match_fullscreen_spaces_invariants() {
+        use tauri_nspanel::objc2_app_kit::{NSWindowCollectionBehavior, NSWindowStyleMask};
+
+        let behavior: NSWindowCollectionBehavior = macos::overlay_collection_behavior().into();
+        let expected = NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle;
+        assert_eq!(behavior, expected);
+
+        let mask: NSWindowStyleMask = macos::nonactivating_style_mask().into();
+        assert!(mask.contains(NSWindowStyleMask::NonactivatingPanel));
     }
 }

@@ -221,6 +221,11 @@ class BrowserBridgeServer:
     def get_pinned_identity(self, tab_id: int | None = None) -> PinnedTabIdentity | None: return self._last_pin if tab_id is None else self._pins_by_tab.get(tab_id)
     def record_pin(self, pin: PinnedTabIdentity) -> None: self._pins_by_tab[pin.tab_id] = self._last_pin = pin
 
+    def get_pairing_info(self) -> dict[str, Any]:
+        """Return pairing metadata for Setup / Chrome extension 1-click pairing."""
+        port = self._bound_port if self._bound_port is not None else self._requested_port
+        return {"token": self._pairing_token, "extension_id": self._allowed_extension_ids[0], "ws_url": f"ws://{LOOPBACK_HOST}:{port}/browser", "connected": self.is_connected, "token_path": str(self._token_path) if self._token_path is not None else None}
+
     def _validate_handshake(self, connection: ws_server_mod.ServerConnection, request: Request) -> Response | None:
         if urlsplit(request.path).path != "/browser":
             return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
@@ -302,21 +307,13 @@ class BrowserBridgeServer:
                 self._pins_by_tab.clear()
                 self._last_pin = None
 
-    def check_tab_blindfold(
-        self, *, url: str | None = None, title: str | None = None, incognito: bool = False,
-        safety: SafetyConfig | None = None, base_probe: ContextProbe | None = None,
-    ) -> tuple[bool, str]:
+    def check_tab_blindfold(self, *, url: str | None = None, title: str | None = None, incognito: bool = False, safety: SafetyConfig | None = None, base_probe: ContextProbe | None = None) -> tuple[bool, str]:
         bf_cfg = blindfold_config_from_safety(safety or self._safety)
         if not bf_cfg.enabled:
             return (False, "")
         if incognito:
             return (True, "sensitive_app_blindfold: Incognito/InPrivate tab blocked by blindfold")
-        probe = ContextProbe(
-            utterance=base_probe.utterance if base_probe else "", os=base_probe.os if base_probe else "darwin",
-            active_app=base_probe.active_app if base_probe else "Browser",
-            active_window_title=title if title is not None else (base_probe.active_window_title if base_probe else ""),
-            active_url=url if url is not None else (base_probe.active_url if base_probe else None),
-        )
+        probe = ContextProbe(utterance=base_probe.utterance if base_probe else "", os=base_probe.os if base_probe else "darwin", active_app=base_probe.active_app if base_probe else "Browser", active_window_title=title if title is not None else (base_probe.active_window_title if base_probe else ""), active_url=url if url is not None else (base_probe.active_url if base_probe else None))
         bf = check_blindfold(probe, bf_cfg)
         return (True, f"sensitive_app_blindfold: {bf.reason}") if bf.blocked else (False, "")
 
@@ -382,17 +379,16 @@ class BrowserBridgeServer:
             self._enforce_response_blindfold(result, safety=eff_safety, probe=probe)
         return result
 
-    async def dom_snapshot(
-        self, *, tab_id: int | None = None, probe: ContextProbe | None = None,
-        safety: SafetyConfig | None = None, timeout_s: float = 3.0,
-    ) -> dict[str, Any]:
+    async def dom_snapshot(self, *, tab_id: int | None = None, probe: ContextProbe | None = None, safety: SafetyConfig | None = None, timeout_s: float = 3.0) -> dict[str, Any]:
         return await self.call("dom_snapshot", {"tabId": tab_id} if tab_id is not None else {}, timeout_s=timeout_s, safety=safety, probe=probe)
 
-    async def type_text(
-        self, text: str, *, selector: str | None = None, query: str | None = None,
-        replace: bool = False, submit: bool = False, probe: ContextProbe | None = None,
-        safety: SafetyConfig | None = None, timeout_s: float = 3.0, pin: PinnedTabIdentity | None = None,
-    ) -> dict[str, Any]:
+    async def render_lens_highlights(self, items: Sequence[Mapping[str, Any]], *, pin: PinnedTabIdentity | Mapping[str, Any] | None = None, probe: ContextProbe | None = None, safety: SafetyConfig | None = None, timeout_s: float = 3.0) -> dict[str, Any]:
+        return await self.call("render_lens_highlights", {"items": [dict(i) for i in items]}, timeout_s=timeout_s, safety=safety, probe=probe, pin=pin)
+
+    async def clear_lens_highlights(self, pin: PinnedTabIdentity | Mapping[str, Any] | None = None, *, probe: ContextProbe | None = None, safety: SafetyConfig | None = None, timeout_s: float = 3.0) -> dict[str, Any]:
+        return await self.call("clear_lens_highlights", {}, timeout_s=timeout_s, safety=safety, probe=probe, pin=pin)
+
+    async def type_text(self, text: str, *, selector: str | None = None, query: str | None = None, replace: bool = False, submit: bool = False, probe: ContextProbe | None = None, safety: SafetyConfig | None = None, timeout_s: float = 3.0, pin: PinnedTabIdentity | None = None) -> dict[str, Any]:
         eff_safety = safety or self._safety
         if probe is not None and (bf := check_blindfold(probe, blindfold_config_from_safety(eff_safety))).blocked:
             raise BlindfoldBlockedError(f"sensitive_app_blindfold: {bf.reason}")

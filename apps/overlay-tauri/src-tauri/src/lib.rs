@@ -84,25 +84,38 @@ pub mod commands {
         state.handshake()
     }
 
+    /// Read the daemon's `0600` browser extension pairing token for Setup UI 1-click copy.
     #[tauri::command]
-    pub fn show_hud_pill(app: AppHandle) -> Result<(), String> {
-        show_hud_panel(&app, false)
+    pub fn get_browser_pairing_token() -> Result<serde_json::Value, String> {
+        let dir = crate::resolve_browser_token_dir()
+            .ok_or_else(|| "unable to resolve OpenDive config directory".to_string())?;
+        let primary = dir.join("browser_bridge_token");
+        let path = if primary.is_file() { primary } else { dir.join("browser_bridge.token") };
+        let token = std::fs::read_to_string(&path)
+            .map_err(|err| format!("browser pairing token unavailable at {}: {}", path.display(), err))?
+            .trim()
+            .to_string();
+        if token.is_empty() {
+            return Err(format!("browser pairing token file is empty: {}", path.display()));
+        }
+        Ok(serde_json::json!({
+            "token": token,
+            "extension_id": "ceokckepdjjfebjegdeeiiellnejnnid",
+            "ws_url": "ws://127.0.0.1:18766/browser",
+        }))
     }
 
     #[tauri::command]
-    pub fn hide_hud_pill(app: AppHandle) -> Result<(), String> {
-        hide_hud_panel(&app)
-    }
+    pub fn show_hud_pill(app: AppHandle) -> Result<(), String> { show_hud_panel(&app, false) }
 
     #[tauri::command]
-    pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> {
-        set_hud_panel_focus(&app, focused)
-    }
+    pub fn hide_hud_pill(app: AppHandle) -> Result<(), String> { hide_hud_panel(&app) }
 
     #[tauri::command]
-    pub fn resize_hud_pill(app: AppHandle, width: f64, height: f64) -> Result<(), String> {
-        crate::position_hud_pill(&app, width, height)
-    }
+    pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> { set_hud_panel_focus(&app, focused) }
+
+    #[tauri::command]
+    pub fn resize_hud_pill(app: AppHandle, width: f64, height: f64) -> Result<(), String> { crate::position_hud_pill(&app, width, height) }
 
     #[tauri::command]
     pub async fn scan_pc_setup(cache_dir: Option<String>) -> Result<serde_json::Value, String> {
@@ -119,14 +132,10 @@ pub mod commands {
     }
 
     #[tauri::command]
-    pub fn start_setup_install(app: AppHandle, request: SetupInstallRequest) -> Result<(), String> {
-        spawn_setup_install(app, request)
-    }
+    pub fn start_setup_install(app: AppHandle, request: SetupInstallRequest) -> Result<(), String> { spawn_setup_install(app, request) }
 
     #[tauri::command]
-    pub fn open_setup_wizard(app: AppHandle) -> Result<(), String> {
-        open_setup_window(&app)
-    }
+    pub fn open_setup_wizard(app: AppHandle) -> Result<(), String> { open_setup_window(&app) }
 
     /// Restart the daemon sidecar with newly installed models/config, close Setup, and show HUD.
     /// Fails honestly without closing Setup or emitting `sidecar-restarted` if sidecar restart fails.
@@ -134,8 +143,9 @@ pub mod commands {
     pub async fn finish_setup_and_launch(app: AppHandle) -> Result<(), String> {
         let restart_app = app.clone();
         let restart_res = tauri::async_runtime::spawn_blocking(move || {
-            let state = restart_app.state::<SidecarState>();
-            state.restart()
+            let native_rpc = restart_app.try_state::<NativeRpcState>().and_then(|r| r.handshake().ok());
+            let rpc_creds = native_rpc.as_ref().map(|h| (h.base_url.as_str(), h.token.as_str()));
+            restart_app.state::<SidecarState>().restart_with_env(rpc_creds)
         })
         .await
         .map_err(|err| format!("failed to join sidecar restart task: {}", err))?;
@@ -200,6 +210,17 @@ fn default_global_shortcut() -> Shortcut {
     { Shortcut::new(Some(Modifiers::ALT), Code::Space) }
     #[cfg(not(target_os = "macos"))]
     { Shortcut::new(Some(Modifiers::CONTROL), Code::Space) }
+}
+
+pub(crate) fn resolve_browser_token_dir() -> Option<PathBuf> {
+    if let Ok(cache) = env::var("OPENDIVE_CACHE_DIR") {
+        if !cache.trim().is_empty() { return Some(PathBuf::from(cache.trim())); }
+    }
+    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() { return Some(PathBuf::from(xdg.trim()).join("opendive")); }
+    }
+    env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))
+        .map(|home| PathBuf::from(home).join(".config").join("opendive"))
 }
 
 fn resolve_config_toml_path() -> Option<PathBuf> {
@@ -280,16 +301,12 @@ pub fn parse_global_hotkey(raw: &str) -> Option<Shortcut> {
             "shift" => mods |= Modifiers::SHIFT,
             "cmd" | "command" | "meta" | "super" | "win" => mods |= Modifiers::SUPER,
             other => {
-                if key_code.is_some() {
-                    return None;
-                }
+                if key_code.is_some() { return None; }
                 key_code = Some(parse_key_code(other)?);
             }
         }
     }
-    if mods.is_empty() {
-        return None;
-    }
+    if mods.is_empty() { return None; }
     key_code.map(|code| Shortcut::new(Some(mods), code))
 }
 
@@ -329,17 +346,11 @@ fn register_global_hotkey(app: &AppHandle) -> Result<(), String> {
                     }
                 }
                 ShortcutState::Released => {
-                    let held_ms = pressed_at
-                        .lock()
-                        .ok()
+                    let held_ms = pressed_at.lock().ok()
                         .and_then(|mut g| g.take())
                         .map(|t| t.elapsed().as_millis())
                         .unwrap_or(0);
-                    let kind = if held_ms >= PTT_HOLD_THRESHOLD_MS {
-                        "ptt_release"
-                    } else {
-                        "tap"
-                    };
+                    let kind = if held_ms >= PTT_HOLD_THRESHOLD_MS { "ptt_release" } else { "tap" };
                     let _ = app_handle.emit_to(HUD_PILL_LABEL, GLOBAL_HOTKEY_RELEASE_EVENT, kind);
                 }
             }
@@ -353,7 +364,9 @@ fn init_daemon_sidecar(app: &AppHandle) {
         state.set_error("sidecar skipped via OPENDIVE_SKIP_SIDECAR=1".to_string());
         return;
     }
-    match DaemonSidecar::spawn() {
+    let native_rpc = app.try_state::<NativeRpcState>().and_then(|rpc| rpc.handshake().ok());
+    let rpc_creds = native_rpc.as_ref().map(|h| (h.base_url.as_str(), h.token.as_str()));
+    match DaemonSidecar::spawn_with_env(rpc_creds) {
         Ok(sidecar) => state.set_sidecar(sidecar),
         Err(err) => {
             eprintln!("[opendive-overlay] sidecar startup warning: {}", err);
@@ -373,14 +386,13 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![])));
 
     #[cfg(target_os = "macos")]
-    {
-        builder = builder.plugin(tauri_nspanel::init());
-    }
+    { builder = builder.plugin(tauri_nspanel::init()); }
 
     let app = builder
         .invoke_handler(tauri::generate_handler![
             commands::get_ws_handshake,
             commands::get_native_rpc_handshake,
+            commands::get_browser_pairing_token,
             commands::show_hud_pill,
             commands::hide_hud_pill,
             commands::set_hud_focus,
@@ -393,8 +405,8 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle();
-            init_daemon_sidecar(handle);
             native_rpc_win::init_native_rpc_server(handle);
+            init_daemon_sidecar(handle);
             configure_window_geometry(handle).map_err(std::io::Error::other)?;
             configure_overlay_panels(handle).map_err(std::io::Error::other)?;
             tray::setup_tray(handle)?;
@@ -417,12 +429,18 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-            if let Some(rpc) = app_handle.try_state::<NativeRpcState>() {
-                rpc.shutdown();
-            }
-            if let Some(sidecar) = app_handle.try_state::<SidecarState>() {
-                sidecar.shutdown();
-            }
+            if let Some(rpc) = app_handle.try_state::<NativeRpcState>() { rpc.shutdown(); }
+            if let Some(sidecar) = app_handle.try_state::<SidecarState>() { sidecar.shutdown(); }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hotkey_toml_extraction_and_parsing() {
+        assert_eq!(extract_overlay_global_hotkey("[overlay]\nglobal_hotkey = \"Option+Space\"\n").as_deref(), Some("Option+Space"));
+        assert!(parse_global_hotkey("Option+Space").is_some() && parse_global_hotkey("Space").is_none());
+    }
 }

@@ -41,11 +41,52 @@
     #btn-plan-approve { background: var(--tx); border-color: var(--tx); color: var(--bg); font-weight: 560; }
     #plan-card[data-risk="red"] #btn-plan-approve { background: var(--coral); border-color: var(--coral); color: var(--bg); }
     #btn-plan-approve:disabled { background: var(--bg-2); border-color: var(--line-2); color: var(--tx-4); }
+    #command-bar { display: flex; flex-direction: column; height: auto; padding: 0; gap: 0; align-items: stretch; }
+    .cmd-main { height: 40px; width: 100%; }
+    .cmd-main > kbd { padding-right: 12px; border-right: 1px solid var(--line-2); }
+    .runtime-strip { height: 28px; width: 100%; border-top: 1px solid var(--line); background: var(--bg-1); gap: 8px; font-size: 11px; }
+    .rt-pill { height: 20px; padding: 0 7px; border: 1px solid var(--line-2); background: var(--bg-2); color: var(--tx-2); font: 11px/1 var(--mono); }
+    .rt-pill[data-active="true"] { border-color: var(--tx); color: var(--tx); background: var(--bg-3); }
+    .bridge-dot { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font: 11px/1 var(--mono); color: var(--tx-3); }
+    .bridge-dot::before { content: ""; width: 6px; height: 6px; background: var(--tx-4); }
+    .bridge-dot[data-connected="true"] { color: #8ad69f; }
+    .bridge-dot[data-connected="true"]::before { background: #8ad69f; }
+    #surface-card { display: flex; flex-direction: column; max-height: 352px; }
+    .surface-head { min-height: 36px; border-bottom: 1px solid var(--line); gap: 8px; }
+    .surface-subtitle { color: var(--tx-3); font: 11.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #btn-surface-dismiss { margin-left: auto; height: 24px; padding: 0 8px; border: 1px solid var(--line-2); color: var(--tx-2); }
+    .surface-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; overflow-y: auto; user-select: text; }
+    .a2ui-block { border: 1px solid var(--line); background: var(--bg-1); padding: 8px 10px; }
+    .a2ui-block-title { font-size: 11.5px; font-weight: 560; color: var(--tx-2); margin-bottom: 5px; }
+    .a2ui-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+    .a2ui-table th, .a2ui-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    .a2ui-table th { color: var(--tx-3); font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; }
+    .a2ui-pill { display: inline-block; padding: 1px 6px; font: 10.5px/1.4 var(--mono); border: 1px solid var(--line-2); color: var(--tx-2); background: var(--bg-2); }
+    .a2ui-pill-unavailable { color: var(--tx-3); border-color: var(--line-3); background: var(--bg-2); }
+    .a2ui-pill-stale { color: var(--amber); border-color: var(--amber-line); background: var(--amber-bg); }
+    .a2ui-pill-ok { color: #8ad69f; border-color: #2f4f38; background: #101c13; }
+    .a2ui-quote-chip { margin-left: 6px; padding: 0 5px; border: 1px solid var(--line-2); font: 10.5px var(--mono); color: var(--tx-2); }
+    .a2ui-compare-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 4px 0; }
+    .a2ui-compare-cell { display: flex; flex-direction: column; gap: 2px; }
+    .a2ui-k { font: 10px var(--mono); color: var(--tx-3); text-transform: uppercase; }
+    .a2ui-slider-head, .a2ui-slider-ctrl, .a2ui-quote-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .a2ui-range { flex: 1; accent-color: var(--tx); }
+    .a2ui-formula { display: block; margin-top: 5px; font: 10.5px var(--mono); color: var(--tx-3); }
+    .a2ui-toggle-row { display: inline-flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 11.5px; color: var(--tx-2); cursor: pointer; }
+    .a2ui-toggle-row input { appearance: auto; accent-color: var(--tx); }
+    .a2ui-quote-btn { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 5px; }
+    .a2ui-quote-body { color: var(--tx); font-size: 12px; white-space: normal; }
+    .a2ui-quote-ts { font: 10.5px var(--mono); color: var(--tx-3); }
+    .a2ui-stale-row, .a2ui-chip-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .surface-quote-preview { border-top: 1px solid var(--line-2); background: var(--bg-2); padding: 8px 14px; font-size: 11.5px; }
+    .surface-quote-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+    .surface-quote-meta { font: 10.5px var(--mono); color: var(--tx-3); margin-top: 4px; }
   </style>
 </head>
 <body>
   <main id="hud-stage" class="hud-stage" aria-label="OpenDive"></main>
   <script src="./js/plan_card.js"></script>
+  <script src="./js/a2ui_cards.js"></script>
   <script src="./js/hud_pill.js"></script>
   <script type="module">
     import { OpenDiveWsClient } from "./js/ws_client.js";
