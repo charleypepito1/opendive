@@ -116,12 +116,7 @@ class AudioPipelineRunner:
         if self.daemon.on_event is None or not text.strip():
             return
         self.daemon.on_event(
-            TranscriptUpdateEvent(
-                text=text.strip(),
-                is_final=False,
-                source=TriggerSource.VOICE,
-                latency_ms=max(0.0, float(latency_ms)),
-            )
+            TranscriptUpdateEvent(text=text.strip(), is_final=False, source=TriggerSource.VOICE, latency_ms=max(0.0, float(latency_ms)))
         )
 
     def handle_voice_trigger(self, action: str) -> None:
@@ -135,6 +130,7 @@ class AudioPipelineRunner:
         if action in {"arm", "toggle"}:
             if self.daemon.fsm.state == DaemonState.IDLE:
                 self.daemon._armed_trigger = TriggerSource.HOTKEY
+                self.daemon.capture_trigger_context(TriggerSource.HOTKEY)
                 self.reset_arm_timer()
                 evt = self.daemon.fsm.arm(TriggerSource.HOTKEY, reason="hotkey_ctrl_space")
                 if self.daemon.on_event is not None:
@@ -185,12 +181,7 @@ class AudioPipelineRunner:
         self._armed_since_monotonic = None
         if self.daemon.on_event is not None:
             self.daemon.on_event(
-                TranscriptUpdateEvent(
-                    text=utt.text,
-                    is_final=True,
-                    source=utt.trigger_source,
-                    latency_ms=max(0.0, float(utt.stt_ms)),
-                )
+                TranscriptUpdateEvent(text=utt.text, is_final=True, source=utt.trigger_source, latency_ms=max(0.0, float(utt.stt_ms)))
             )
         self._dispatch_executor.submit(self._dispatch_utterance, utt)
 
@@ -235,12 +226,7 @@ class AudioPipelineRunner:
         self._armed_since_monotonic = None
         if self.daemon.on_event is not None:
             self.daemon.on_event(
-                TranscriptUpdateEvent(
-                    text=utt.text,
-                    is_final=True,
-                    source=utt.trigger_source,
-                    latency_ms=max(0.0, float(utt.stt_ms)),
-                )
+                TranscriptUpdateEvent(text=utt.text, is_final=True, source=utt.trigger_source, latency_ms=max(0.0, float(utt.stt_ms)))
             )
         self._dispatch_utterance(utt)
 

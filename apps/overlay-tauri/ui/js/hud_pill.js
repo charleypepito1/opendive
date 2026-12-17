@@ -2,11 +2,12 @@
 function createHud(stage, client, timers = window) {
   const states = {
     IDLE: "", ARMED: "Listening", ROUTING: "Routing", EXECUTING: "Working",
-    AWAITING_CONFIRM: "Waiting for confirmation", DICTATING: "Dictating",
+    AWAITING_CONFIRM: "Waiting for confirmation", HELD: "On hold", DICTATING: "Dictating",
   };
   const sources = { ax: "Accessibility", dom: "DOM", vision: "Vision", general: "General" };
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const $ = id => stage.querySelector("#" + id);
+  const planMod = globalThis.OpenDivePlanCard || null;
 
   const isMac = /mac/i.test(navigator.platform || navigator.userAgent || "");
   const modKey = isMac ? "⌘D" : "Ctrl+D";
@@ -70,7 +71,7 @@ function createHud(stage, client, timers = window) {
         <b id="blindfold-app"></b>
       </div>
       <p id="blindfold-message"></p>
-    </section>`;
+    </section>${planMod ? planMod.PLAN_AND_HOLD_HTML : ""}`;
 
   const input = $("command-input");
   const transcript = $("transcript-text");
@@ -82,12 +83,13 @@ function createHud(stage, client, timers = window) {
   const modeLabels = { dry_run: "DRY-RUN", background: "BG", drive: "DRIVE", guide: "GUIDE" };
   let focused = document.hasFocus();
   let canvas, frame, lastDraw, lastWinW = 0, lastWinH = 0;
+  const planCtrl = planMod ? planMod.createPlanAndHoldController(stage, client, timers, () => render()) : null;
 
-  function syncWindowSize(hasSheet, isBar, stackedBar) {
+  function syncWindowSize(hasSheet, isBar, stackedBar, sheetHeight = 300) {
     const tauriInvoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
     if (typeof tauriInvoke !== "function") return;
     const width = hasSheet ? 540 : (isBar ? 524 : 160);
-    const height = hasSheet ? 300 : (stackedBar ? 86 : (isBar ? 48 : 28));
+    const height = hasSheet ? sheetHeight : (stackedBar ? 86 : (isBar ? 48 : 28));
     if (width === lastWinW && height === lastWinH) return;
     lastWinW = width; lastWinH = height;
     Promise.resolve(tauriInvoke("resize_hud_pill", { width, height })).catch(() => {});
@@ -149,58 +151,47 @@ function createHud(stage, client, timers = window) {
     }
   }
 
-  function restart() {
-    cancelAnimationFrame(frame);
-    paint(0);
-  }
+  function restart() { cancelAnimationFrame(frame); paint(0); }
   reduced.addEventListener("change", restart);
   document.addEventListener("visibilitychange", restart);
 
   function render() {
     stage.dataset.state = state;
+    const hasHold = Boolean(planCtrl?.isHeld()), hasPlan = Boolean(planCtrl?.hasPlan());
     const busy = state !== "IDLE" && !finished;
-    const active = busy && !paused && !pending && !feedback && !answer;
+    const active = busy && !paused && !pending && !hasHold && !hasPlan && !feedback && !answer;
     const listening = state === "ARMED" || state === "DICTATING";
-    $("btn-command").hidden = busy || paused || pending != null || command || answer || feedback;
+    $("btn-command").hidden = busy || paused || pending != null || hasHold || hasPlan || command || answer || feedback;
     $("blindfold").hidden = !paused;
-    $("confirm-card").hidden = !pending;
-    $("command-bar").hidden = !command;
-    $("qa-card").hidden = !answer || command || !!pending;
-    $("result").hidden = !feedback || paused || !!pending || answer || command;
+    $("confirm-card").hidden = !pending || hasHold || hasPlan;
+    $("command-bar").hidden = !command || hasHold || hasPlan;
+    $("qa-card").hidden = !answer || command || !!pending || hasHold || hasPlan;
+    $("result").hidden = !feedback || paused || !!pending || hasHold || hasPlan || answer || command;
+    planCtrl?.render(paused);
     const context = pending ? text : answer && !command ? $("qa-card").getAttribute("aria-label") : "";
-    $("context-strip").hidden = !context;
+    $("context-strip").hidden = !context || hasHold || hasPlan;
     $("context-text").textContent = context;
     $("hud-pill").hidden = !active;
     $("state-label").textContent = phaseLabel || states[state];
     voice.hidden = !listening;
-    work.hidden = listening || state === "AWAITING_CONFIRM";
+    work.hidden = listening || state === "AWAITING_CONFIRM" || state === "HELD";
     const trace = listening ? voice : work;
     const next = active && !trace.hidden ? trace : null;
-    if (next !== canvas) {
-      canvas = next;
-      restart();
-    }
+    if (next !== canvas) { canvas = next; restart(); }
     const showStep = state === "EXECUTING" && step;
     $("step-count").hidden = !showStep;
     $("step-count").textContent = showStep ? `${step.step_index ?? 1}/${step.total_steps ?? 1}` : "";
-    const modeTag = (modeLabels[execMode] || "BG") + (scopedApp ? ` · ${scopedApp}` : "");
-    $("btn-mode").textContent = modeTag;
+    $("btn-mode").textContent = (modeLabels[execMode] || "BG") + (scopedApp ? ` · ${scopedApp}` : "");
     stage.dataset.mode = execMode;
     transcript.classList.toggle("partial", partial && listening);
     transcript.textContent = (showStep && step.label) || text || (listening ? "Speak · say 'thank you' or release" : "");
     transcript.title = transcript.textContent;
     transcript.scrollLeft = partial && listening ? transcript.scrollWidth : 0;
-    syncWindowSize(
-      Boolean(pending || answer || paused),
-      Boolean(active || command || feedback),
-      Boolean(active && command),
-    );
+    const sheetHeight = hasPlan ? 350 : (hasHold ? 220 : 300);
+    syncWindowSize(Boolean(pending || answer || paused || hasHold || hasPlan), Boolean(active || command || feedback), Boolean(active && command), sheetHeight);
   }
 
-  function clearConfirm() {
-    timers.clearTimeout(countdownTimer);
-    pending = null;
-  }
+  function clearConfirm() { timers.clearTimeout(countdownTimer); pending = null; }
 
   function confirm(event) {
     clearConfirm();
@@ -232,16 +223,12 @@ function createHud(stage, client, timers = window) {
 
   function decide(decision) {
     if (!pending || paused) return;
-    if (client.sendConfirmDecision(pending.action_id, decision)) {
-      clearConfirm();
-      render();
-    }
+    if (client.sendConfirmDecision(pending.action_id, decision)) { clearConfirm(); render(); }
   }
 
   function citation(value, index) {
     const row = document.createElement("button");
-    row.innerHTML = `<span></span><svg width="14" height="14" viewBox="0 0 16 16"
-      fill="none" stroke="currentColor" aria-hidden="true"><path d="M5.5 5.5h8v9h-8zM3 11H1.5v-9h8V4"/></svg>`;
+    row.innerHTML = `<span></span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M5.5 5.5h8v9h-8zM3 11H1.5v-9h8V4"/></svg>`;
     row.firstChild.textContent = String(index + 1).padStart(2, "0");
     const label = document.createTextNode(value);
     row.insertBefore(label, row.lastChild);
@@ -270,7 +257,7 @@ function createHud(stage, client, timers = window) {
   }
 
   function reset() {
-    clearConfirm(); timers.clearTimeout(stepTimer); timers.clearTimeout(resultTimer);
+    clearConfirm(); planCtrl?.reset(); timers.clearTimeout(stepTimer); timers.clearTimeout(resultTimer);
     state = "IDLE"; step = null; phaseLabel = "";
     command = answer = feedback = paused = partial = finished = false;
     lastEsc = -Infinity; text = input.value = "";
@@ -280,48 +267,50 @@ function createHud(stage, client, timers = window) {
   function dispatchEvent(event) {
     if (paused && !["state_changed", "blindfold_status"].includes(event.type)) return;
     switch (event.type) {
-      case "blindfold_status":
-        blindfold(event.active, event.app_name, event.message);
-        break;
+      case "blindfold_status": blindfold(event.active, event.app_name, event.message); break;
       case "state_changed":
         if (event.blindfold_active && !paused) blindfold(true, event.blindfold_reason);
         if (event.blindfold_active === false) paused = false;
-        state = event.state;
-        finished = false;
-        lastEsc = -Infinity;
+        state = event.state; finished = false; lastEsc = -Infinity;
         if (state !== "AWAITING_CONFIRM") clearConfirm();
+        if (state !== "HELD") planCtrl?.clearHold();
+        if (state === "EXECUTING") planCtrl?.clearPlan();
         if (state !== "EXECUTING") step = null;
         if (state !== "IDLE") answer = feedback = false;
         if (state === "ROUTING" || state === "EXECUTING") command = false;
         if (state === "IDLE" || state === "ARMED") {
-          partial = false;
-          phaseLabel = "";
+          partial = false; phaseLabel = "";
           if (state === "IDLE" || event.trigger_source !== "typed") text = "";
-          target.fill(0);
-          levels.fill(0);
+          target.fill(0); levels.fill(0);
         }
         break;
+      case "hold_state":
+        planCtrl?.onHoldState(event);
+        if (event.held) { clearConfirm(); command = answer = feedback = finished = false; state = "HELD"; }
+        else if (state === "HELD") state = "IDLE";
+        break;
+      case "plan_card":
+        clearConfirm(); command = answer = feedback = false;
+        planCtrl?.onPlanCard(event);
+        render();
+        if (focused) $("plan-card")?.focus({ preventScroll: true });
+        return;
       case "status_update":
         phaseLabel = event.phase ? event.phase[0].toUpperCase() + event.phase.slice(1) : "";
         if (event.detail) text = event.detail;
         if (event.step_index) step = { step_index: event.step_index, total_steps: event.total_steps || 1, label: event.detail || "" };
         break;
       case "audio_level": audio(event); return;
-      case "transcript_update":
-        text = event.text;
-        partial = !event.is_final;
-        break;
+      case "transcript_update": text = event.text; partial = !event.is_final; break;
       case "overlay_highlight":
-        step = event;
-        timers.clearTimeout(stepTimer);
+        step = event; timers.clearTimeout(stepTimer);
         if (event.ttl_ms !== 0) stepTimer = timers.setTimeout(() => { step = null; render(); }, event.ttl_ms ?? 3000);
         break;
       case "overlay_clear":
         if (event.target_id == null || event.target_id === step?.target_id) step = null;
         break;
       case "confirm_request":
-        confirm(event);
-        render();
+        confirm(event); render();
         if (focused) $("confirm-card").focus({ preventScroll: true });
         return;
       case "qa_answer":
@@ -334,16 +323,14 @@ function createHud(stage, client, timers = window) {
         stage.querySelector(".qa-body").scrollTop = 0;
         break;
       case "mode_changed":
-        execMode = event.mode || "background";
-        scopedApp = event.scoped_app || null;
-        allowDrive = Boolean(event.allow_drive_mode);
+        execMode = event.mode || "background"; scopedApp = event.scoped_app || null; allowDrive = Boolean(event.allow_drive_mode);
         break;
       case "tier0_flash":
       case "action_result":
         if (pending && event.action_id === pending.action_id) clearConfirm();
+        if (planCtrl?.getPlan()?.approval_id === event.action_id) planCtrl.clearPlan();
         if (event.type === "action_result") finished = true;
-        command = false;
-        feedback = true;
+        command = false; feedback = true;
         $("result-message").textContent = event.action_summary || event.message || event.command || event.status;
         $("result-meta").textContent = event.latency_ms.toFixed(1) + " ms";
         timers.clearTimeout(resultTimer);
@@ -355,7 +342,7 @@ function createHud(stage, client, timers = window) {
   }
 
   function setCommand(open, { clear = false } = {}) {
-    if (pending || paused) return;
+    if (pending || paused || planCtrl?.isHeld() || planCtrl?.hasPlan()) return;
     command = open;
     if (!open && clear) input.value = "";
     const inv = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
@@ -414,7 +401,8 @@ function createHud(stage, client, timers = window) {
       if (command) {
         setCommand(false, { clear: true });
         if (state === "ARMED") client.sendAbortRequest("hotkey");
-      } else if (pending) decide(pending.risk === "red" ? "cancel" : "veto");
+      } else if (planCtrl?.hasPlan()) planCtrl.cancelPlan();
+      else if (pending) decide(pending.risk === "red" ? "cancel" : "veto");
       else if (answer) dismiss();
       else if (state === "ARMED") {
         client.sendAbortRequest("hotkey");
@@ -434,5 +422,6 @@ function createHud(stage, client, timers = window) {
   return { client, dispatchEvent, reset, focus, resignKey, setCommand, getState: () => ({
     daemonState: state, activeConfirm: pending, commandOpen: command, isHudFocused: focused,
     executionMode: execMode, scopedApp,
+    holdState: planCtrl?.getHold() ?? null, activePlan: planCtrl?.getPlan() ?? null,
   }) };
 }

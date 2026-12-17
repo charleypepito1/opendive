@@ -18,6 +18,7 @@ from opendive_daemon.agent_backends import (
 from opendive_daemon.app_notes import AppNotesStore
 from opendive_daemon.browser_bridge import BrowserBridgeServer
 from opendive_daemon.telemetry import LatencyLogger
+from opendive_daemon.verification import OutcomeLedger, WhylineLog
 from opendive_daemon.visual_executor import run_visual_task
 from opendive_mcp.ax_pruner import prune_ax_snapshot
 from opendive_mcp.codex_app_server import close_all_codex_clients, warm_start_codex_client
@@ -49,52 +50,47 @@ from opendive_router.safety_gate import (
 )
 from opendive_router.structured_router import scrub_secrets
 
-_BROWSER_APP_HINTS: tuple[str, ...] = (
-    "chrome", "chromium", "brave", "edge", "safari", "firefox", "arc", "opera",
-)
+_BROWSER_APP_HINTS: tuple[str, ...] = ("chrome", "chromium", "brave", "edge", "safari", "firefox", "arc", "opera")
+
+
+def _extract_pid(payload: Any) -> int | None:
+    if not isinstance(payload, dict):
+        return None
+    for key in ("pid", "process_id", "owner_pid"):
+        raw = payload.get(key)
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+            return raw
+    return None
 
 
 class LiveAgentLoop:
     """End-to-end live orchestrator bridging ``HeadlessDaemon`` and ``opendive_mcp``."""
 
     def __init__(
-        self,
-        config: OpenDiveConfig | None = None,
-        *,
-        planner: PlannerLlmClient | None = None,
-        visual_planner: VisualPlannerClient | None = None,
-        adapter: OSAdapter | None = None,
-        ocu_client: OcuClient | None = None,
-        playwright_client: PlaywrightClient | None = None,
-        browser_bridge: BrowserBridgeServer | None = None,
-        qa_engine: ScreenQaEngine | None = None,
-        steerer: MidTaskSteerer | None = None,
-        vision_budget: FrontierBurstBudget | None = None,
-        change_gate: ChangeGate | None = None,
-        app_notes: AppNotesStore | None = None,
-        telemetry: LatencyLogger | None = None,
-        on_event: Callable[[Any], None] | None = None,
+        self, config: OpenDiveConfig | None = None, *, planner: PlannerLlmClient | None = None,
+        visual_planner: VisualPlannerClient | None = None, adapter: OSAdapter | None = None,
+        ocu_client: OcuClient | None = None, playwright_client: PlaywrightClient | None = None,
+        browser_bridge: BrowserBridgeServer | None = None, qa_engine: ScreenQaEngine | None = None,
+        steerer: MidTaskSteerer | None = None, vision_budget: FrontierBurstBudget | None = None,
+        change_gate: ChangeGate | None = None, app_notes: AppNotesStore | None = None,
+        telemetry: LatencyLogger | None = None, outcome_ledger: OutcomeLedger | None = None,
+        whyline_log: WhylineLog | None = None, on_event: Callable[[Any], None] | None = None,
         max_steps: int = 12,
     ) -> None:
         self.config = config or OpenDiveConfig()
-        self._planner = planner
-        self._planner_explicit = planner is not None
-        self._visual_planner = visual_planner
-        self._adapter = adapter
-        self._ocu = ocu_client
-        self._playwright = playwright_client
-        self.browser_bridge = browser_bridge
+        self._planner, self._planner_explicit = planner, planner is not None
+        self._visual_planner, self._adapter = visual_planner, adapter
+        self._ocu, self._playwright, self.browser_bridge = ocu_client, playwright_client, browser_bridge
         self._qa_engine = qa_engine
         self.steerer = steerer or MidTaskSteerer()
         self.vision_budget = vision_budget or FrontierBurstBudget(self.config.vision)
-        self.change_gate = change_gate or ChangeGate()
-        self.app_notes = app_notes or AppNotesStore()
+        self.change_gate, self.app_notes = change_gate or ChangeGate(), app_notes or AppNotesStore()
         self.telemetry = telemetry or LatencyLogger(None)
-        self.on_event = on_event
-        self.max_steps = max(1, int(max_steps))
+        self.outcome_ledger = outcome_ledger if outcome_ledger is not None else OutcomeLedger()
+        self.whyline_log = whyline_log if whyline_log is not None else WhylineLog()
+        self.on_event, self.max_steps = on_event, max(1, int(max_steps))
         self.last_observed_bounds: list[ScreenRect] = []
-        self._ocu_started = False
-        self._pw_started = False
+        self._ocu_started, self._pw_started = False, False
 
     def _emit(self, event: Any) -> None:
         if self.on_event is not None:
@@ -197,10 +193,12 @@ class LiveAgentLoop:
                     return ObservationSnapshot(
                         source="dom", snapshot=snap, bounds=bounds,
                         observation_ms=(time.perf_counter() - t0) * 1000.0,
+                        owner_app=probe.active_app or None, owner_pid=None,
                     )
         ocu = await self._ensure_ocu()
         if ocu is not None:
             target_app = probe.active_app or ""
+            target_pid: int | None = None
             # If the HUD pill or terminal is focused, scan open desktop apps for a better match.
             if not target_app or any(tok in target_app.lower() for tok in ("opendive", "overlay")):
                 with contextlib.suppress(Exception):
@@ -210,17 +208,19 @@ class LiveAgentLoop:
                         name = str(item.get("name") or item.get("app_name") or "").strip()
                         title = str(item.get("title") or "").strip()
                         if name and (name.lower() in utt_l or (title and any(w in title.lower() for w in utt_l.split() if len(w) > 3))):
-                            target_app = name
+                            target_app, target_pid = name, _extract_pid(item)
                             break
                     if (not target_app or "opendive" in target_app.lower()) and open_apps:
                         for item in open_apps:
                             name = str(item.get("name") or item.get("app_name") or "").strip()
                             if name and "opendive" not in name.lower():
-                                target_app = name
+                                target_app, target_pid = name, _extract_pid(item)
                                 break
             if target_app:
                 with contextlib.suppress(Exception):
                     state = await ocu.get_app_state(target_app)
+                    if target_pid is None:
+                        target_pid = _extract_pid(state.raw.structured_content)
                     bounds = list(state.bounds) + [
                         e.bounds for e in state.snapshot.elements.values() if e.bounds is not None
                     ]
@@ -228,6 +228,7 @@ class LiveAgentLoop:
                     return ObservationSnapshot(
                         source="ax", snapshot=state.snapshot, bounds=bounds,
                         observation_ms=(time.perf_counter() - t0) * 1000.0,
+                        owner_app=target_app, owner_pid=target_pid,
                     )
         fallback_text = (
             f"App: {probe.active_app or 'unknown'}\n"
@@ -236,7 +237,9 @@ class LiveAgentLoop:
         )
         snap = prune_ax_snapshot(fallback_text, max_tokens=self.config.mcp.max_ax_tokens)
         return ObservationSnapshot(
-            source="empty", snapshot=snap, bounds=[], observation_ms=(time.perf_counter() - t0) * 1000.0
+            source="empty", snapshot=snap, bounds=[],
+            observation_ms=(time.perf_counter() - t0) * 1000.0,
+            owner_app=probe.active_app or None, owner_pid=None,
         )
 
     def is_near_observed_bounds(self, x: float, y: float, *, tolerance_px: float = 48.0) -> bool:
@@ -282,25 +285,12 @@ class LiveAgentLoop:
         goal = utterance if not notes else f"{utterance}\nApp notes: {'; '.join(notes)}"
 
         # Turbo Browser Mode: try zero-screenshot loopback MV3 DOM bridge first on browser tabs.
-        if (
-            self.browser_bridge is not None
-            and self.browser_bridge.is_connected
-            and mode != ExecutionMode.DRY_RUN
-            and self._is_browser_probe(probe)
-        ):
+        if self.browser_bridge is not None and self.browser_bridge.is_connected and mode != ExecutionMode.DRY_RUN and self._is_browser_probe(probe):
             with contextlib.suppress(Exception):
-                fast_dom = await self.browser_bridge.try_fast_browser_goal(
-                    utterance, probe, safety=self.config.safety, adapter=self._adapter
-                )
+                fast_dom = await self.browser_bridge.try_fast_browser_goal(utterance, probe, safety=self.config.safety, adapter=self._adapter)
                 if fast_dom is not None:
                     dom_ok, dom_msg = fast_dom
-                    return AgentRunResult(
-                        status="ok" if dom_ok else "blocked",
-                        message=dom_msg,
-                        tier=ExecutionTier.TIER2,
-                        steps_taken=1,
-                        history=[dom_msg],
-                    )
+                    return AgentRunResult(status="ok" if dom_ok else "blocked", message=dom_msg, tier=ExecutionTier.TIER2, steps_taken=1, history=[dom_msg])
 
         # Prefer the universal multimodal Vision+Native-OS loop whenever a Vision model
         # (Cloud BYOM key or local Ollama/LM Studio Vision) is available, unless a text
@@ -313,19 +303,11 @@ class LiveAgentLoop:
                 self._visual_planner = v_planner
         if v_planner is not None:
             return await run_visual_task(
-                goal,
-                probe,
-                visual_planner=v_planner,
-                config=self.config,
-                mode=mode,
-                max_steps=self.max_steps,
-                observe_fn=self.observe,
-                adapter=self._adapter,
-                change_gate=self.change_gate,
-                telemetry=self.telemetry,
-                emit=self._emit,
-                abort_check=abort_check,
-                human_approved=human_approved,
+                goal, probe, visual_planner=v_planner, config=self.config, mode=mode,
+                max_steps=self.max_steps, observe_fn=self.observe, adapter=self._adapter,
+                change_gate=self.change_gate, telemetry=self.telemetry, emit=self._emit,
+                abort_check=abort_check, human_approved=human_approved,
+                outcome_ledger=self.outcome_ledger, whyline_log=self.whyline_log,
             )
 
         planner = self._ensure_planner()
@@ -406,13 +388,14 @@ class LiveAgentLoop:
                 if step.action == "vision_fallback":
                     ok, desc, step_tier = await dispatch_vision_step(
                         step, probe, mode, config=self.config, change_gate=self.change_gate,
-                        ocu=await self._ensure_ocu(), emit=self._emit,
+                        ocu=await self._ensure_ocu(), emit=self._emit, owner_app=obs.owner_app,
                     )
                 else:
                     ok, desc, step_tier = await dispatch_mcp_step(
                         step, probe, obs, mode,
                         ocu=await self._ensure_ocu(),
                         playwright=await self._ensure_playwright() if (obs.source == "dom" or step.action == "navigate") else None,
+                        owner_app=obs.owner_app,
                     )
                 dispatch_ms = (time.perf_counter() - t_disp0) * 1000.0
                 last_tier = step_tier
@@ -428,7 +411,11 @@ class LiveAgentLoop:
                 if not ok:
                     return AgentRunResult(status="error", message=desc, tier=last_tier, steps_taken=step_idx, history=history)
 
-            return AgentRunResult(status="ok", message=history[-1] if history else "Reached max agent steps", tier=last_tier, steps_taken=self.max_steps, history=history)
+            return AgentRunResult(
+                status="max_steps_exhausted",
+                message=f"Exhausted max agent steps ({self.max_steps}) without completing goal",
+                tier=last_tier, steps_taken=self.max_steps, history=history,
+            )
         finally:
             self.steerer.start_task("")
             self._emit(OverlayClearEvent(target_id=None))

@@ -90,6 +90,12 @@ def build_parser() -> argparse.ArgumentParser:
     bench_p.add_argument("--iterations", type=int, default=20, help="Benchmark iterations.")
     bench_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON benchmark summary.")
 
+    reh_p = subparsers.add_parser(
+        "rehearsal", help="Run offline zero-download app-owned first-run rehearsal (Observe -> Verify)."
+    )
+    reh_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON rehearsal report.")
+    reh_p.add_argument("commands", nargs="*", help="Optional rehearsal commands to run against the fixture.")
+
     clap_p = subparsers.add_parser(
         "calibrate-clap", help="Record room/keyboard/claps and tune [clap] thresholds."
     )
@@ -308,6 +314,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         report = run_benchmark(cfg, iterations=int(args.iterations))
         print(dump_benchmark_json(report) if args.as_json else format_benchmark_report(report))
         return EXIT_OK
+
+    if args.command == "rehearsal":
+        from opendive_daemon.rehearsal import run_offline_rehearsal
+
+        report = run_offline_rehearsal(commands=args.commands or None)
+        print(report.to_json() if args.as_json else report.format_text())
+        return EXIT_OK if report.ok else EXIT_ERROR
 
     if args.command == "calibrate-clap":
         from opendive_daemon.calibrate_clap import run_calibrate_clap

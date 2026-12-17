@@ -1,25 +1,16 @@
 // OpenDive Turbo Browser Bridge (Manifest V3, 127.0.0.1 loopback only, zero telemetry).
-// Authenticates via 256-bit pairing token (auth_hello/auth_ack), enforces extension-side
-// Blindfold before any DOM read/mutation, and keeps MV3 alive via chrome.alarms + WS pings.
+// Authenticates via 256-bit pairing token, enforces extension-side Blindfold, and pins
+// mutating RPCs to Chromium's (windowId, tabId, frameId, documentId, origin, href, domRevision).
 
-if (typeof importScripts === "function") {
-  importScripts("dom_pin.js");
-}
+if (typeof importScripts === "function") importScripts("dom_pin.js");
+else if (typeof require === "function" && !globalThis.OpenDiveDomPin) globalThis.OpenDiveDomPin = require("./dom_pin.js");
 
 const DEFAULT_BRIDGE_PORT = 18766;
-const KEEPALIVE_MS = 20_000;
-const RECONNECT_MS = 3_000;
-const UNAUTHORIZED_BACKOFF_MS = 15_000;
-const WS_CLOSE_UNAUTHORIZED = 4401;
-const STORAGE_TOKEN_KEY = "opendive_pairing_token";
-const STORAGE_PORT_KEY = "opendive_bridge_port";
-const SESSION_BLINDFOLD_KEY = "opendive_blindfold_policy";
+const KEEPALIVE_MS = 20_000, RECONNECT_MS = 3_000, UNAUTHORIZED_BACKOFF_MS = 15_000, WS_CLOSE_UNAUTHORIZED = 4401;
+const STORAGE_TOKEN_KEY = "opendive_pairing_token", STORAGE_PORT_KEY = "opendive_bridge_port", SESSION_BLINDFOLD_KEY = "opendive_blindfold_policy";
 
 const domPin = globalThis.OpenDiveDomPin;
-let ws = null;
-let authenticated = false;
-let keepaliveTimer = null;
-let reconnectTimer = null;
+let ws = null, authenticated = false, keepaliveTimer = null, reconnectTimer = null;
 let activeBlindfoldPolicy = domPin.normalizeBlindfoldPolicy(null);
 
 class BlindfoldBlockedError extends Error {
@@ -31,13 +22,40 @@ class BlindfoldBlockedError extends Error {
   }
 }
 
-function tabMeta(tab) {
-  if (!tab) return { url: "", title: "", incognito: false };
+const safeOrigin = (u) => { try { return new URL(String(u || "")).origin; } catch { return ""; } };
+const tabMeta = (tab) => (!tab ? { id: null, windowId: null, url: "", title: "", incognito: false } : {
+  id: tab.id ?? null, windowId: tab.windowId ?? null, url: String(tab.url || ""), title: String(tab.title || ""), incognito: Boolean(tab.incognito),
+});
+
+function normalizePin(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const tabId = raw.tabId ?? raw.tab_id;
+  if (!Number.isInteger(tabId)) return null;
+  const windowId = raw.windowId ?? raw.window_id, frameId = raw.frameId ?? raw.frame_id, domRevision = raw.domRevision ?? raw.dom_revision;
+  const docId = raw.documentId ?? raw.document_id;
   return {
-    id: tab.id ?? null,
-    url: String(tab.url || ""),
-    title: String(tab.title || ""),
-    incognito: Boolean(tab.incognito),
+    windowId: Number.isInteger(windowId) ? windowId : null,
+    tabId,
+    frameId: Number.isInteger(frameId) ? frameId : 0,
+    documentId: typeof docId === "string" ? docId : "",
+    origin: typeof raw.origin === "string" ? raw.origin : "",
+    href: typeof raw.href === "string" ? raw.href : "",
+    domRevision: Number.isInteger(domRevision) ? domRevision : null,
+    strictRevision: raw.strictRevision !== false && raw.strict_revision !== false,
+    maxRevisionDrift: raw.maxRevisionDrift ?? raw.max_revision_drift ?? 0,
+    elementFingerprint: raw.elementFingerprint ?? raw.element_fingerprint ?? null,
+    selector: typeof raw.selector === "string" ? raw.selector : "",
+  };
+}
+
+function buildPin(tab, execRes, pageMeta) {
+  const href = String(pageMeta?.href || tab?.url || "");
+  return {
+    windowId: tab?.windowId ?? null, tabId: tab?.id ?? null,
+    frameId: Number.isInteger(execRes?.frameId) ? execRes.frameId : 0,
+    documentId: execRes?.documentId || null,
+    origin: String(pageMeta?.origin || safeOrigin(href)), href,
+    domRevision: Number.isInteger(pageMeta?.domRevision) && pageMeta.domRevision >= 1 ? pageMeta.domRevision : 1,
   };
 }
 
@@ -46,88 +64,101 @@ async function loadPairingConfig() {
     const stored = await chrome.storage.local.get([STORAGE_TOKEN_KEY, STORAGE_PORT_KEY]);
     const token = typeof stored?.[STORAGE_TOKEN_KEY] === "string" ? stored[STORAGE_TOKEN_KEY].trim() : "";
     const rawPort = Number(stored?.[STORAGE_PORT_KEY]);
-    const port = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : DEFAULT_BRIDGE_PORT;
-    return { token, port };
-  } catch {
-    return { token: "", port: DEFAULT_BRIDGE_PORT };
-  }
+    return { token, port: Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : DEFAULT_BRIDGE_PORT };
+  } catch { return { token: "", port: DEFAULT_BRIDGE_PORT }; }
 }
 
 async function cacheBlindfoldPolicy(policy) {
   activeBlindfoldPolicy = domPin.normalizeBlindfoldPolicy(policy);
-  try {
-    if (chrome.storage?.session) {
-      await chrome.storage.session.set({ [SESSION_BLINDFOLD_KEY]: activeBlindfoldPolicy });
-    }
-  } catch {
-    // In-memory policy remains active even if session storage is unavailable.
-  }
+  try { if (chrome.storage?.session) await chrome.storage.session.set({ [SESSION_BLINDFOLD_KEY]: activeBlindfoldPolicy }); } catch { /* keep in-memory */ }
 }
 
 async function hydrateBlindfoldPolicy() {
   try {
-    if (chrome.storage?.session) {
-      const stored = await chrome.storage.session.get(SESSION_BLINDFOLD_KEY);
-      if (stored?.[SESSION_BLINDFOLD_KEY]) {
-        activeBlindfoldPolicy = domPin.normalizeBlindfoldPolicy(stored[SESSION_BLINDFOLD_KEY]);
-      }
-    }
-  } catch {
-    // Keep fail-closed default policy.
-  }
+    const stored = chrome.storage?.session ? await chrome.storage.session.get(SESSION_BLINDFOLD_KEY) : null;
+    if (stored?.[SESSION_BLINDFOLD_KEY]) activeBlindfoldPolicy = domPin.normalizeBlindfoldPolicy(stored[SESSION_BLINDFOLD_KEY]);
+  } catch { /* keep fail-closed default */ }
 }
 
 function assertTabAllowed(tab) {
   const verdict = domPin.checkTabBlindfold(tab, activeBlindfoldPolicy);
-  if (verdict.blocked) {
-    throw new BlindfoldBlockedError(verdict.reason, tabMeta(tab));
-  }
+  if (verdict.blocked) throw new BlindfoldBlockedError(verdict.reason, tabMeta(tab));
 }
 
 async function getActiveTab({ allowBlindfolded = false } = {}) {
   const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tabs.length || !tabs[0].id) throw new Error("No active browser tab");
-  const tab = tabs[0];
-  if (!allowBlindfolded) assertTabAllowed(tab);
-  return tab;
+  if (!allowBlindfolded) assertTabAllowed(tabs[0]);
+  return tabs[0];
 }
 
-async function runInActiveTab(func, args = []) {
+async function resolvePinnedTab(pin) {
+  let tab = null;
+  try { tab = await chrome.tabs.get(pin.tabId); }
+  catch { return { failure: { ok: false, errorCode: "target_stale", error: "tab_discarded_or_frozen", detail: "Pinned tab no longer exists" } }; }
+  if (!tab || !tab.id || tab.discarded || tab.frozen) {
+    return { failure: { ok: false, errorCode: "target_stale", error: "tab_discarded_or_frozen", detail: "Pinned tab is discarded, frozen, or closed", tab: tabMeta(tab) } };
+  }
+  if (pin.windowId != null && tab.windowId != null && tab.windowId !== pin.windowId) {
+    return { failure: { ok: false, errorCode: "tab_identity_changed", error: "window_mismatch", detail: "Pinned tab windowId changed", tab: tabMeta(tab) } };
+  }
+  assertTabAllowed(tab);
+  if (pin.origin && tab.url && safeOrigin(tab.url) && safeOrigin(tab.url) !== pin.origin) {
+    return { failure: { ok: false, errorCode: "tab_identity_changed", error: "origin_mismatch", detail: "Pinned tab navigated to a different origin", tab: tabMeta(tab) } };
+  }
+  return { tab };
+}
+
+async function runInTab(func, args = [], rawPin = null) {
+  if (rawPin != null) {
+    const pin = normalizePin(rawPin);
+    if (!pin) return { failure: { ok: false, errorCode: "tab_identity_changed", error: "invalid_pin", detail: "Pin requires integer tabId" } };
+    const resolved = await resolvePinnedTab(pin);
+    if (resolved.failure) return { failure: resolved.failure };
+    const tab = resolved.tab;
+    const target = pin.documentId ? { tabId: tab.id, documentIds: [pin.documentId] } : { tabId: tab.id };
+    let verifyRes;
+    try {
+      [verifyRes] = await chrome.scripting.executeScript({ target, func: domPin.verifyPinnedDocumentInPage, args: [pin] });
+    } catch (err) {
+      let fresh = tab;
+      try { fresh = (await chrome.tabs.get(pin.tabId)) || tab; } catch { /* gone */ }
+      const originChanged = Boolean(pin.origin && fresh?.url && safeOrigin(fresh.url) && safeOrigin(fresh.url) !== pin.origin);
+      return { failure: { ok: false, errorCode: originChanged ? "tab_identity_changed" : "target_stale", error: originChanged ? "origin_mismatch" : "document_id_mismatch", detail: String(err?.message || err), tab: tabMeta(fresh) } };
+    }
+    const check = verifyRes?.result;
+    if (!check || check.ok !== true) {
+      return { failure: { ok: false, errorCode: check?.errorCode || "target_stale", error: check?.detail || "document_stale", detail: check?.detail || "Pinned document verification failed", current: check?.current || null, tab: tabMeta(tab) } };
+    }
+    let execRes;
+    try { [execRes] = await chrome.scripting.executeScript({ target, func, args }); }
+    catch (err) { return { failure: { ok: false, errorCode: "target_stale", error: "document_id_mismatch", detail: String(err?.message || err), tab: tabMeta(tab) } }; }
+    const res = execRes?.result;
+    if (res && res.ok === false && (res.errorCode === "target_stale" || res.errorCode === "tab_identity_changed")) {
+      return { failure: { ...res, tab: tabMeta(tab) } };
+    }
+    return { result: res, documentId: execRes?.documentId || pin.documentId || null, frameId: execRes?.frameId ?? pin.frameId ?? 0, pin: buildPin(tab, execRes, check.current), tab: tabMeta(tab) };
+  }
   const tab = await getActiveTab();
   const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func, args });
-  return { result: res?.result, documentId: res?.documentId || null, tab: tabMeta(tab) };
+  return { result: res?.result, documentId: res?.documentId || null, frameId: res?.frameId ?? 0, tab: tabMeta(tab) };
 }
 
-async function handleRpc(method, params) {
+async function handleRpc(method, params = {}) {
   if (method === "get_active_tab") {
     const tab = await getActiveTab({ allowBlindfolded: true });
     const verdict = domPin.checkTabBlindfold(tab, activeBlindfoldPolicy);
-    return {
-      ...tabMeta(tab),
-      blindfold_blocked: verdict.blocked,
-      blindfold_reason: verdict.reason,
-    };
+    return { ...tabMeta(tab), blindfold_blocked: verdict.blocked, blindfold_reason: verdict.reason };
   }
   if (method === "list_tabs") {
-    const tabs = await chrome.tabs.query({});
-    return tabs.map((t) => {
-      const verdict = domPin.checkTabBlindfold(t, activeBlindfoldPolicy);
-      return {
-        id: t.id,
-        title: verdict.blocked ? "[redacted]" : t.title || "",
-        url: verdict.blocked ? "" : t.url || "",
-        active: Boolean(t.active),
-        incognito: Boolean(t.incognito),
-        blindfold_blocked: verdict.blocked,
-      };
+    return (await chrome.tabs.query({})).map((t) => {
+      const v = domPin.checkTabBlindfold(t, activeBlindfoldPolicy);
+      return { id: t.id, windowId: t.windowId ?? null, title: v.blocked ? "[redacted]" : t.title || "", url: v.blocked ? "" : t.url || "", active: Boolean(t.active), incognito: Boolean(t.incognito), blindfold_blocked: v.blocked };
     });
   }
   if (method === "focus_tab") {
     const q = String(params.query || "").trim().toLowerCase();
-    const tabs = await chrome.tabs.query({});
-    const hit = tabs.find(
-      (t) => (t.title || "").toLowerCase().includes(q) || (t.url || "").toLowerCase().includes(q),
-    );
+    const hit = (await chrome.tabs.query({})).find((t) => (t.title || "").toLowerCase().includes(q) || (t.url || "").toLowerCase().includes(q));
     if (!hit || !hit.id) return { focused: false, reason: "no_matching_tab" };
     assertTabAllowed(hit);
     await chrome.tabs.update(hit.id, { active: true });
@@ -142,24 +173,37 @@ async function handleRpc(method, params) {
     return { opened: true, id: tab.id, url, tab: tabMeta(tab) };
   }
   if (method === "dom_snapshot") {
-    const { result, documentId, tab } = await runInActiveTab(() => {
-      const sel = "a, button, input, textarea, select, [contenteditable='true'], [role='button'], [role='link'], ytd-video-renderer a#video-title, ytd-rich-item-renderer a#video-title-link";
-      const out = [];
-      for (const el of document.querySelectorAll(sel)) {
-        if (out.length >= 60) break;
-        const r = el.getBoundingClientRect();
-        if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > window.innerHeight) continue;
-        const label = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("placeholder") || "").trim().replace(/\s+/g, " ").slice(0, 120);
-        if (!label) continue;
-        out.push({ ref: `#${out.length + 1}`, tag: el.tagName.toLowerCase(), text: label, href: el.getAttribute("href") || "", rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } });
-      }
-      return out;
+    const tab = Number.isInteger(params.tabId) ? await chrome.tabs.get(params.tabId) : await getActiveTab();
+    assertTabAllowed(tab);
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: domPin.installDomRevisionObserver });
+    const [execRes] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => {
+        const sel = "a, button, input, textarea, select, [contenteditable='true'], [role='button'], [role='link'], ytd-video-renderer a#video-title, ytd-rich-item-renderer a#video-title-link";
+        const out = [], norm = (v, m = 80) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, m);
+        for (const el of document.querySelectorAll(sel)) {
+          if (out.length >= 60) break;
+          const r = el.getBoundingClientRect();
+          if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > window.innerHeight) continue;
+          const label = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("placeholder") || "").trim().replace(/\s+/g, " ").slice(0, 120);
+          if (!label) continue;
+          out.push({
+            ref: `#${out.length + 1}`, tag: el.tagName.toLowerCase(), text: label, href: el.getAttribute("href") || "",
+            rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
+            fingerprint: { tag: el.tagName.toLowerCase(), role: norm(el.getAttribute("role"), 40).toLowerCase(), id: norm(el.id, 80), name: norm(el.getAttribute("name"), 80), text: norm(label, 80), ariaLabel: norm(el.getAttribute("aria-label"), 80) },
+          });
+        }
+        return { elements: out, origin: String(window.location?.origin || ""), href: String(window.location?.href || ""), domRevision: Number.isInteger(window.__odDomRev) ? window.__odDomRev : 1 };
+      },
     });
-    return { url: tab.url, title: tab.title, documentId, tab, elements: result || [] };
+    const payload = execRes?.result || { elements: [], origin: safeOrigin(tab.url), href: tab.url || "", domRevision: 1 };
+    const pin = buildPin(tab, execRes, payload);
+    return { url: tab.url, title: tab.title, documentId: pin.documentId, frameId: pin.frameId, domRevision: pin.domRevision, pin, tab: tabMeta(tab), elements: payload.elements || [] };
   }
   if (method === "click_text") {
     const query = String(params.query || "").trim().toLowerCase();
-    const { result, documentId, tab } = await runInActiveTab((q) => {
+    const fp = params.pin?.elementFingerprint ?? params.pin?.element_fingerprint ?? null;
+    const run = await runInTab((q, expectedFp) => {
       const sel = "a, button, [role='button'], [role='link'], ytd-video-renderer a#video-title, ytd-rich-item-renderer a#video-title-link";
       const words = q.split(/\s+/).filter((w) => w.length > 1);
       let best = null, bestScore = 0;
@@ -169,63 +213,59 @@ async function handleRpc(method, params) {
         const txt = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim().toLowerCase();
         if (!txt) continue;
         const score = txt.includes(q) ? 100 : words.filter((w) => txt.includes(w)).length * 20;
-        if (score > bestScore) {
-          bestScore = score;
-          best = { el, txt: txt.slice(0, 100), rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } };
-        }
+        if (score > bestScore) { bestScore = score; best = { el, txt: txt.slice(0, 100), rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } }; }
       }
       if (!best || bestScore < 20) return { clicked: false, reason: "not_found" };
+      if (expectedFp && typeof expectedFp === "object") {
+        const norm = (v, m = 80) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, m);
+        const actual = { tag: best.el.tagName.toLowerCase(), role: norm(best.el.getAttribute("role"), 40).toLowerCase(), id: norm(best.el.id, 80), name: norm(best.el.getAttribute("name"), 80), text: norm(best.el.innerText ?? best.el.textContent, 80), ariaLabel: norm(best.el.getAttribute("aria-label"), 80) };
+        for (const k of ["tag", "role", "id", "name", "text", "ariaLabel"]) {
+          if (expectedFp[k] && actual[k] !== String(expectedFp[k])) return { ok: false, clicked: false, errorCode: "target_stale", error: "element_fingerprint_mismatch", detail: `element_fingerprint_mismatch:${k}` };
+        }
+      }
       best.el.scrollIntoView({ behavior: "instant", block: "center" });
       best.el.click();
       return { clicked: true, label: best.txt, rect: best.rect };
-    }, [query]);
-    return { ...(result || { clicked: false }), documentId, tab };
+    }, [query, fp], params.pin ?? null);
+    if (run.failure) return run.failure;
+    return { ...(run.result || { clicked: false }), documentId: run.documentId, frameId: run.frameId, pin: run.pin || null, tab: run.tab };
   }
   if (method === "type_text" || method === "insert_text") {
-    const { result, documentId, tab } = await runInActiveTab(domPin.domTypeTextInPage, [params || {}]);
-    if (result?.code === "blindfold_blocked") {
-      throw new BlindfoldBlockedError(result.reason || "Password field blocked by blindfold", tab);
-    }
-    return { ...(result || { ok: false, error: "type_text_failed" }), documentId, tab };
+    const run = await runInTab(domPin.domTypeTextInPage, [params || {}], params.pin ?? null);
+    if (run.failure) return run.failure;
+    if (run.result?.code === "blindfold_blocked") throw new BlindfoldBlockedError(run.result.reason || "Password field blocked by blindfold", run.tab);
+    return { ...(run.result || { ok: false, error: "type_text_failed" }), documentId: run.documentId, frameId: run.frameId, pin: run.pin || null, tab: run.tab };
   }
   if (method === "scroll_page") {
-    const dir = String(params.direction || "down").toLowerCase();
-    const amount = Number(params.amount || 600);
-    const { result, documentId, tab } = await runInActiveTab(
-      (d, amt) => {
-        const dy = d === "up" ? -Math.abs(amt) : Math.abs(amt);
-        window.scrollBy({ top: dy, behavior: "smooth" });
-        return { scrolled: true, dy };
-      },
-      [dir, amount],
-    );
-    return { ...(result || { scrolled: false }), documentId, tab };
+    const dir = String(params.direction || "down").toLowerCase(), amount = Number(params.amount || 600);
+    const run = await runInTab((d, amt) => {
+      const dy = d === "up" ? -Math.abs(amt) : Math.abs(amt);
+      window.scrollBy({ top: dy, behavior: "smooth" });
+      return { scrolled: true, dy };
+    }, [dir, amount], params.pin ?? null);
+    if (run.failure) return run.failure;
+    return { ...(run.result || { scrolled: false }), documentId: run.documentId, frameId: run.frameId, pin: run.pin || null, tab: run.tab };
   }
   if (method === "youtube_action") {
     const action = String(params.action || "").toLowerCase();
-    const { result, documentId, tab } = await runInActiveTab(
-      (act) => {
-        if (act === "scroll_comments") {
-          const c = document.querySelector("ytd-comments#comments, #comments");
-          if (c) {
-            c.scrollIntoView({ behavior: "smooth", block: "start" });
-            return { ok: true, detail: "Scrolled to comments" };
-          }
-          window.scrollBy({ top: 700, behavior: "smooth" });
-          return { ok: true, detail: "Scrolled down toward comments" };
-        }
-        if (act === "copy_description") {
-          const expand = document.querySelector("tp-yt-paper-button#expand, #description-inline-expander #expand");
-          if (expand) expand.click();
-          const desc = document.querySelector("#description-inline-expander, ytd-text-inline-expander, #description");
-          const text = (desc?.innerText || "").trim();
-          return { ok: Boolean(text), text: text.slice(0, 4000) };
-        }
-        return { ok: false, detail: `Unsupported youtube_action: ${act}` };
-      },
-      [action],
-    );
-    return { ...(result || { ok: false }), documentId, tab };
+    const run = await runInTab((act) => {
+      if (act === "scroll_comments") {
+        const c = document.querySelector("ytd-comments#comments, #comments");
+        if (c) { c.scrollIntoView({ behavior: "smooth", block: "start" }); return { ok: true, detail: "Scrolled to comments" }; }
+        window.scrollBy({ top: 700, behavior: "smooth" });
+        return { ok: true, detail: "Scrolled down toward comments" };
+      }
+      if (act === "copy_description") {
+        const expand = document.querySelector("tp-yt-paper-button#expand, #description-inline-expander #expand");
+        if (expand) expand.click();
+        const desc = document.querySelector("#description-inline-expander, ytd-text-inline-expander, #description");
+        const text = (desc?.innerText || "").trim();
+        return { ok: Boolean(text), text: text.slice(0, 4000) };
+      }
+      return { ok: false, detail: `Unsupported youtube_action: ${act}` };
+    }, [action], params.pin ?? null);
+    if (run.failure) return run.failure;
+    return { ...(run.result || { ok: false }), documentId: run.documentId, frameId: run.frameId, pin: run.pin || null, tab: run.tab };
   }
   throw new Error(`Unknown RPC method: ${method}`);
 }
@@ -233,12 +273,9 @@ async function handleRpc(method, params) {
 function startKeepalive() {
   clearInterval(keepaliveTimer);
   keepaliveTimer = setInterval(() => {
-    if (ws && ws.readyState === WebSocket.OPEN && authenticated) {
-      ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
-    }
+    if (ws && ws.readyState === WebSocket.OPEN && authenticated) ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
   }, KEEPALIVE_MS);
 }
-
 function scheduleReconnect(delayMs = RECONNECT_MS) {
   clearTimeout(reconnectTimer);
   reconnectTimer = setTimeout(() => void connectBridge(), delayMs);
@@ -248,108 +285,56 @@ async function connectBridge() {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   await hydrateBlindfoldPolicy();
   const { token, port } = await loadPairingConfig();
-  if (!token) {
-    scheduleReconnect(UNAUTHORIZED_BACKOFF_MS);
-    return;
-  }
-
+  if (!token) { scheduleReconnect(UNAUTHORIZED_BACKOFF_MS); return; }
   authenticated = false;
-  try {
-    ws = new WebSocket(`ws://127.0.0.1:${port}/browser`);
-  } catch {
-    scheduleReconnect();
-    return;
-  }
-
-  ws.onopen = () => {
-    ws?.send(JSON.stringify({ type: "auth_hello", token, agent: "opendive-mv3", version: "0.2.0", extension_id: chrome.runtime?.id || "" }));
-  };
-
+  try { ws = new WebSocket(`ws://127.0.0.1:${port}/browser`); } catch { scheduleReconnect(); return; }
+  ws.onopen = () => { ws?.send(JSON.stringify({ type: "auth_hello", token, agent: "opendive-mv3", version: "0.3.0", extension_id: chrome.runtime?.id || "" })); };
   ws.onmessage = async (event) => {
     let msg;
-    try {
-      msg = JSON.parse(String(event.data));
-    } catch {
-      return;
-    }
+    try { msg = JSON.parse(String(event.data)); } catch { return; }
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "auth_ack") {
-      if (msg.ok) {
-        authenticated = true;
-        if (msg.blindfold) await cacheBlindfoldPolicy(msg.blindfold);
-        startKeepalive();
-      } else {
-        ws?.close(WS_CLOSE_UNAUTHORIZED, "auth_ack_rejected");
-      }
+      if (msg.ok) { authenticated = true; if (msg.blindfold) await cacheBlindfoldPolicy(msg.blindfold); startKeepalive(); }
+      else ws?.close(WS_CLOSE_UNAUTHORIZED, "auth_ack_rejected");
       return;
     }
-    if (msg.type === "blindfold_policy" && msg.blindfold) {
-      await cacheBlindfoldPolicy(msg.blindfold);
-      return;
-    }
-    if (msg.type === "pong") return;
-    if (!authenticated || !msg.id || !msg.method) return;
-
+    if (msg.type === "blindfold_policy" && msg.blindfold) { await cacheBlindfoldPolicy(msg.blindfold); return; }
+    if (msg.type === "pong" || !authenticated || !msg.id || !msg.method) return;
     try {
       const result = await handleRpc(msg.method, msg.params || {});
       ws?.send(JSON.stringify({ id: msg.id, ok: true, result }));
     } catch (err) {
-      const isBlindfold = err instanceof BlindfoldBlockedError || err?.code === "blindfold_blocked";
-      ws?.send(
-        JSON.stringify({
-          id: msg.id,
-          ok: false,
-          error: isBlindfold ? "blindfold_blocked" : String(err?.message || err),
-          code: isBlindfold ? "blindfold_blocked" : "rpc_error",
-          detail: String(err?.message || err),
-          tab: err?.tab || null,
-        }),
-      );
+      const isBf = err instanceof BlindfoldBlockedError || err?.code === "blindfold_blocked";
+      ws?.send(JSON.stringify({ id: msg.id, ok: false, error: isBf ? "blindfold_blocked" : String(err?.message || err), code: isBf ? "blindfold_blocked" : "rpc_error", detail: String(err?.message || err), tab: err?.tab || null }));
     }
   };
-
-  ws.onclose = (ev) => {
-    clearInterval(keepaliveTimer);
-    authenticated = false;
-    ws = null;
-    scheduleReconnect(ev?.code === WS_CLOSE_UNAUTHORIZED ? UNAUTHORIZED_BACKOFF_MS : RECONNECT_MS);
-  };
-  ws.onerror = () => {
-    try {
-      ws?.close();
-    } catch {
-      // Ignore close error.
-    }
-  };
+  ws.onclose = (ev) => { clearInterval(keepaliveTimer); authenticated = false; ws = null; scheduleReconnect(ev?.code === WS_CLOSE_UNAUTHORIZED ? UNAUTHORIZED_BACKOFF_MS : RECONNECT_MS); };
+  ws.onerror = () => { try { ws?.close(); } catch { /* ignore */ } };
 }
 
-chrome.storage?.onChanged?.addListener((changes, areaName) => {
-  if (areaName === "local" && (changes[STORAGE_TOKEN_KEY] || changes[STORAGE_PORT_KEY])) {
-    try {
-      ws?.close();
-    } catch {
-      // Ignore close error.
+if (typeof chrome !== "undefined") {
+  chrome.storage?.onChanged?.addListener((changes, areaName) => {
+    if (areaName === "local" && (changes[STORAGE_TOKEN_KEY] || changes[STORAGE_PORT_KEY])) {
+      try { ws?.close(); } catch { /* ignore */ }
+      void connectBridge();
     }
-    void connectBridge();
-  }
-});
+  });
+  chrome.runtime?.onMessage?.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === "set_pairing_token" && typeof msg.token === "string") {
+      chrome.storage.local.set({ [STORAGE_TOKEN_KEY]: msg.token.trim() })
+        .then(() => { void connectBridge(); sendResponse({ ok: true }); })
+        .catch((err) => sendResponse({ ok: false, error: String(err) }));
+      return true;
+    }
+    return false;
+  });
+  if (chrome.alarms?.create) chrome.alarms.create("opendive-keepalive", { periodInMinutes: 0.5 });
+  chrome.alarms?.onAlarm?.addListener(() => void connectBridge());
+  chrome.runtime?.onStartup?.addListener(() => void connectBridge());
+  chrome.runtime?.onInstalled?.addListener(() => void connectBridge());
+  if (chrome.storage?.local) void connectBridge();
+}
 
-chrome.runtime?.onMessage?.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type === "set_pairing_token" && typeof msg.token === "string") {
-    chrome.storage.local
-      .set({ [STORAGE_TOKEN_KEY]: msg.token.trim() })
-      .then(() => {
-        void connectBridge();
-        sendResponse({ ok: true });
-      })
-      .catch((err) => sendResponse({ ok: false, error: String(err) }));
-    return true;
-  }
-  return false;
-});
-
-chrome.alarms.create("opendive-keepalive", { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener(() => void connectBridge());
-chrome.runtime.onStartup.addListener(() => void connectBridge());
-chrome.runtime.onInstalled.addListener(() => void connectBridge());
-void connectBridge();
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { handleRpc, normalizePin, resolvePinnedTab, runInTab, buildPin, cacheBlindfoldPolicy, BlindfoldBlockedError };
+}

@@ -23,8 +23,15 @@ VALID_TRANSITIONS: dict[DaemonState, frozenset[DaemonState]] = {
     DaemonState.ROUTING: frozenset(
         {DaemonState.IDLE, DaemonState.EXECUTING, DaemonState.AWAITING_CONFIRM}
     ),
-    DaemonState.AWAITING_CONFIRM: frozenset({DaemonState.IDLE, DaemonState.EXECUTING}),
-    DaemonState.EXECUTING: frozenset({DaemonState.IDLE, DaemonState.ROUTING}),
+    DaemonState.AWAITING_CONFIRM: frozenset(
+        {DaemonState.IDLE, DaemonState.EXECUTING, DaemonState.HELD}
+    ),
+    DaemonState.EXECUTING: frozenset(
+        {DaemonState.IDLE, DaemonState.ROUTING, DaemonState.HELD}
+    ),
+    DaemonState.HELD: frozenset(
+        {DaemonState.IDLE, DaemonState.EXECUTING, DaemonState.AWAITING_CONFIRM}
+    ),
     DaemonState.DICTATING: frozenset({DaemonState.IDLE}),
 }
 
@@ -49,6 +56,8 @@ class DaemonStateMachine:
         self.state: DaemonState = DaemonState.IDLE
         self.active_action_id: str | None = None
         self.pending_risk: RiskTier | None = None
+        self.hold_reason: str | None = None
+        self._held_from_state: DaemonState | None = None
         self.task_context: dict[str, Any] = {}
 
     def _emit_transition(
@@ -223,13 +232,71 @@ class DaemonStateMachine:
         self.pending_risk = None
         return self._emit_transition(DaemonState.ROUTING, reason)
 
+    def enter_hold(self, reason: str = "mouse_override") -> StateChangedEvent:
+        """Latch ``EXECUTING | AWAITING_CONFIRM -> HELD`` without wiping ``task_context``."""
+        if self.state not in {DaemonState.EXECUTING, DaemonState.AWAITING_CONFIRM}:
+            msg = (
+                f"Cannot enter HELD from state {self.state}; "
+                "expected EXECUTING or AWAITING_CONFIRM"
+            )
+            raise InvalidTransitionError(msg)
+        self._held_from_state = self.state
+        self.hold_reason = reason or "held"
+        return self._emit_transition(DaemonState.HELD, self.hold_reason)
+
+    def resume_from_hold(
+        self,
+        *,
+        explicit_user_resume: bool = False,
+        action_id: str | None = None,
+        risk: RiskTier | None = None,
+        reason: str = "user_resume",
+    ) -> StateChangedEvent:
+        """Transition ``HELD -> EXECUTING`` or ``HELD -> AWAITING_CONFIRM`` on explicit resume only.
+
+        Safety invariant: resuming from ``HELD`` is NEVER automatic and strictly requires
+        ``explicit_user_resume=True``. When the next step is gated (``YELLOW`` or ``RED``),
+        resuming transitions into ``AWAITING_CONFIRM`` rather than ``EXECUTING``.
+        """
+        if self.state != DaemonState.HELD:
+            msg = f"Cannot resume from hold in state {self.state}; expected HELD"
+            raise InvalidTransitionError(msg)
+        if not explicit_user_resume:
+            msg = "Resuming from HELD requires explicit_user_resume=True"
+            raise InvalidTransitionError(msg)
+
+        resolved_action_id = (action_id if action_id is not None else self.active_action_id) or ""
+        if not resolved_action_id.strip():
+            msg = "Resuming from HELD requires a non-empty action_id"
+            raise InvalidTransitionError(msg)
+
+        effective_risk = risk if risk is not None else self.pending_risk
+        self.hold_reason = None
+        self._held_from_state = None
+        self.active_action_id = resolved_action_id
+
+        if effective_risk in {RiskTier.RED, RiskTier.YELLOW}:
+            self.pending_risk = effective_risk
+            return self._emit_transition(
+                DaemonState.AWAITING_CONFIRM,
+                reason or f"resumed_awaiting_confirm:{effective_risk}",
+            )
+
+        self.pending_risk = None
+        return self._emit_transition(
+            DaemonState.EXECUTING,
+            reason or f"resumed_executing:{resolved_action_id}",
+        )
+
     def abort(self, reason: str = "abort") -> StateChangedEvent:
-        """Cancel any active non-IDLE state and reset cleanly to ``IDLE``."""
+        """Cancel any active non-IDLE state (including ``HELD``) and reset cleanly to ``IDLE``."""
         if self.state == DaemonState.IDLE:
             msg = "Cannot abort when already in IDLE state"
             raise InvalidTransitionError(msg)
         self.active_action_id = None
         self.pending_risk = None
+        self.hold_reason = None
+        self._held_from_state = None
         self.task_context.clear()
         return self._emit_transition(DaemonState.IDLE, reason)
 
@@ -243,6 +310,8 @@ class DaemonStateMachine:
             raise InvalidTransitionError(msg)
         self.active_action_id = None
         self.pending_risk = None
+        self.hold_reason = None
+        self._held_from_state = None
         self.task_context.clear()
         return self._emit_transition(DaemonState.IDLE, reason)
 

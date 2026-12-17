@@ -37,10 +37,13 @@ from opendive_protocol.events import (
     ActionResultEvent,
     ClientEvent,
     ConfirmDecisionEvent,
+    DaemonState,
     ExecutionMode,
     ExecutionTier,
     HudFocusChangedEvent,
     ModeChangedEvent,
+    ResumeHoldEvent,
+    RevisePlanEvent,
     ServerEvent,
     SetModeEvent,
     TriggerSource,
@@ -89,8 +92,13 @@ def run_headless_loop(
     daemon_ref: list[HeadlessDaemon] = []
 
     def _on_guard_abort(reason: str) -> None:
-        if daemon_ref:
-            daemon_ref[0].on_abort(reason)
+        if not daemon_ref:
+            return
+        d = daemon_ref[0]
+        if reason == "mouse_override" and d.fsm.state in {DaemonState.EXECUTING, DaemonState.AWAITING_CONFIRM}:
+            d.handle_mouse_takeover("mouse_override")
+        else:
+            d.on_abort(reason)
 
     override_guard = PhysicalOverrideGuard(
         on_abort=_on_guard_abort,
@@ -234,8 +242,13 @@ async def run_ws_server_loop(
     daemon_ref: list[HeadlessDaemon] = []
 
     def _on_guard_abort(reason: str) -> None:
-        if daemon_ref:
-            daemon_ref[0].on_abort(reason)
+        if not daemon_ref:
+            return
+        d = daemon_ref[0]
+        if reason == "mouse_override" and d.fsm.state in {DaemonState.EXECUTING, DaemonState.AWAITING_CONFIRM}:
+            d.handle_mouse_takeover("mouse_override")
+        else:
+            d.on_abort(reason)
 
     override_guard = PhysicalOverrideGuard(
         on_abort=_on_guard_abort,
@@ -268,6 +281,7 @@ async def run_ws_server_loop(
             if audio_runner_ref[0] is not None and audio_runner_ref[0].speech_branch is not None:
                 audio_runner_ref[0].speech_branch.reset()
             src = TriggerSource.TYPED if event.source == "hud_pill" else TriggerSource.CLI
+            daemon.capture_trigger_context(src)
             try:
                 await asyncio.to_thread(daemon.on_utterance, event.text, src)
             except Exception as exc:
@@ -286,7 +300,24 @@ async def run_ws_server_loop(
                 daemon.confirm_red, event.action_id, approved=(event.decision == "approve")
             )
         elif isinstance(event, AbortRequestEvent):
-            daemon.on_abort(event.reason)
+            if event.reason == "mouse_override" and daemon.fsm.state in {DaemonState.EXECUTING, DaemonState.AWAITING_CONFIRM}:
+                daemon.handle_mouse_takeover("mouse_override")
+            else:
+                daemon.on_abort(event.reason)
+        elif isinstance(event, ResumeHoldEvent):
+            await asyncio.to_thread(daemon.resume_from_hold, event.task_id, event.epoch, event.action)
+        elif isinstance(event, RevisePlanEvent):
+            try:
+                await asyncio.to_thread(
+                    daemon.revise_pending_plan, event.task_id, event.epoch, event.slot, event.value
+                )
+            except (ValueError, LookupError) as exc:
+                _on_daemon_event(
+                    ActionResultEvent(
+                        action_id=event.task_id, status="rejected", message=str(exc),
+                        tier=ExecutionTier.TIER1, latency_ms=0.0,
+                    )
+                )
         elif isinstance(event, SetModeEvent):
             try:
                 if event.mode == ExecutionMode.DRIVE:
@@ -302,8 +333,11 @@ async def run_ws_server_loop(
                         latency_ms=0.0,
                     )
                 )
-        elif isinstance(event, VoiceTriggerEvent) and audio_runner_ref[0] is not None:
-            audio_runner_ref[0].handle_voice_trigger(event.action)
+        elif isinstance(event, VoiceTriggerEvent):
+            if audio_runner_ref[0] is not None:
+                audio_runner_ref[0].handle_voice_trigger(event.action)
+            elif event.action in {"arm", "toggle"} and daemon.fsm.state == DaemonState.IDLE:
+                daemon.capture_trigger_context(TriggerSource.HOTKEY)
         elif isinstance(event, HudFocusChangedEvent):
             # Bug 13a: Focusing the HUD or clicking "Type a command" MUST NOT arm the microphone.
             # Voice arming is strictly driven by explicit VoiceTriggerEvent / double-clap triggers.

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from opendive_daemon.verification import WhylineReceipt
 from opendive_mcp.ax_pruner import PrunedSnapshot
 from opendive_mcp.byom import (
     DEFAULT_ANTHROPIC_URL,
@@ -24,6 +25,7 @@ from opendive_mcp.supervisor import McpError, ToolDeniedError
 from opendive_mcp.vision_helpers import ChangeGate, mask_outside_window
 from opendive_mcp.vision_tier3 import (
     CapturedWindow,
+    OutOfContentBoundsError,
     capture_active_window_ram,
     image_to_png_bytes,
     letterbox_pad_image,
@@ -49,13 +51,24 @@ class ObservationSnapshot:
     snapshot: PrunedSnapshot
     bounds: list[ScreenRect] = field(default_factory=list)
     observation_ms: float = 0.0
+    owner_app: str | None = None
+    owner_pid: int | None = None
 
 
 @dataclass(slots=True)
 class AgentRunResult:
     """Outcome of a live multi-step agent or Q&A/Guide run."""
 
-    status: Literal["ok", "dry_run", "needs_confirmation", "blocked", "aborted", "error"]
+    status: Literal[
+        "ok",
+        "dry_run",
+        "needs_confirmation",
+        "blocked",
+        "aborted",
+        "held",
+        "max_steps_exhausted",
+        "error",
+    ]
     message: str
     tier: ExecutionTier
     steps_taken: int = 0
@@ -63,6 +76,12 @@ class AgentRunResult:
     pending_step: PlannerStep | None = None
     target_bounds: ScreenRect | None = None
     qa_event: QaAnswerEvent | None = None
+    whyline_receipt: WhylineReceipt | None = None
+
+    @property
+    def ok(self) -> bool:
+        """Return True only when the run succeeded or produced a dry-run preview."""
+        return self.status in {"ok", "dry_run"}
 
 
 def resolve_vlm_endpoint() -> tuple[str, str, str, str | None, str] | None:
@@ -281,6 +300,7 @@ async def dispatch_vision_step(
     change_gate: ChangeGate,
     ocu: OcuClient | None,
     emit: Callable[[Any], None],
+    owner_app: str | None = None,
 ) -> tuple[bool, str, ExecutionTier]:
     """Capture active window in RAM, ground via VLM, emit reticle, and click."""
     vlm = resolve_vlm_endpoint()
@@ -305,7 +325,10 @@ async def dispatch_vision_step(
         api_key=key,
         wire_format=wire,
     )
-    pt = unmap_normalized_point(res.norm_x, res.norm_y, transform)
+    try:
+        pt = unmap_normalized_point(res.norm_x, res.norm_y, transform)
+    except OutOfContentBoundsError as exc:
+        return (False, f"Vision target out of content bounds: {exc}", ExecutionTier.TIER3A)
     rect = ScreenRect(x=max(0.0, pt.x - 16), y=max(0.0, pt.y - 16), width=32.0, height=32.0)
     emit(
         OverlayHighlightEvent(
@@ -329,7 +352,9 @@ async def dispatch_vision_step(
             ExecutionTier.TIER3A,
         )
     act_res = await ocu.act(
-        "click", app_name=probe.active_app or None, params={"x": round(pt.x), "y": round(pt.y)}
+        "click",
+        app_name=owner_app or probe.active_app or None,
+        params={"x": round(pt.x), "y": round(pt.y)},
     )
     ok, err_text = is_mcp_call_ok(act_res)
     return (ok, err_text or f"Vision clicked {res.label}", ExecutionTier.TIER3A)
@@ -343,6 +368,7 @@ async def dispatch_mcp_step(
     *,
     ocu: OcuClient | None,
     playwright: PlaywrightClient | None,
+    owner_app: str | None = None,
 ) -> tuple[bool, str, ExecutionTier]:
     """Dispatch a verified Tier-2 action to Playwright MCP or OCU desktop MCP."""
     elem = obs.snapshot.resolve_target(step.target_ref)
@@ -381,7 +407,8 @@ async def dispatch_mcp_step(
             if step.text is not None:
                 key = "text" if step.action == "type" else ("key" if step.action == "press" else "direction")
                 params[key] = step.text
-            res = await ocu.act(step.action, app_name=probe.active_app or None, ref=resolved_ref, params=params)
+            pinned_app = owner_app or obs.owner_app or probe.active_app or None
+            res = await ocu.act(step.action, app_name=pinned_app, ref=resolved_ref, params=params)
             ok, detail = is_mcp_call_ok(res)
             if not ok and mode == ExecutionMode.BACKGROUND and "background_unavailable" in detail.lower():
                 return (

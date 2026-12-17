@@ -26,6 +26,7 @@ class DaemonState(StrEnum):
     ROUTING = "ROUTING"
     AWAITING_CONFIRM = "AWAITING_CONFIRM"
     EXECUTING = "EXECUTING"
+    HELD = "HELD"
     DICTATING = "DICTATING"
 
 
@@ -222,6 +223,34 @@ class StatusUpdateEvent(StrictProtocolModel):
     total_steps: int | None = Field(default=None, ge=1)
 
 
+class HoldStateEvent(StrictProtocolModel):
+    """Broadcasts latched HOLD state (soft takeover) requiring explicit user resume/cancel."""
+
+    type: Literal["hold_state"] = "hold_state"
+    held: bool
+    reason: str
+    task_id: str
+    epoch: int = Field(ge=0)
+    completed_steps: int = Field(default=0, ge=0)
+    next_step: str = ""
+
+
+class PlanCardEvent(StrictProtocolModel):
+    """Inspectable OBS/Blender-style Edit-the-Plan card for gated or revisable actions."""
+
+    type: Literal["plan_card"] = "plan_card"
+    task_id: str
+    epoch: int = Field(ge=0)
+    approval_id: str
+    scope: str
+    target: str
+    pending_change: str
+    verified_evidence: str = ""
+    risk: RiskTier = RiskTier.RED
+    expires_at_ms: int | None = Field(default=None, ge=0)
+    editable_slots: list[str] = Field(default_factory=lambda: ["target", "pending_change"])
+
+
 ServerEvent = Annotated[
     StateChangedEvent
     | AudioLevelEvent
@@ -234,7 +263,9 @@ ServerEvent = Annotated[
     | BlindfoldStatusEvent
     | ActionResultEvent
     | ModeChangedEvent
-    | StatusUpdateEvent,
+    | StatusUpdateEvent
+    | HoldStateEvent
+    | PlanCardEvent,
     Field(discriminator="type"),
 ]
 
@@ -289,13 +320,34 @@ class VoiceTriggerEvent(StrictProtocolModel):
     action: Literal["arm", "ptt_release", "toggle", "cancel"]
 
 
+class ResumeHoldEvent(StrictProtocolModel):
+    """Explicit user command to resume or cancel a latched HOLD task."""
+
+    type: Literal["resume_hold"] = "resume_hold"
+    task_id: str
+    epoch: int = Field(ge=0)
+    action: Literal["resume", "cancel"] = "resume"
+
+
+class RevisePlanEvent(StrictProtocolModel):
+    """In-place Edit-the-Plan slot revision (bumps epoch & invalidates dependent approvals)."""
+
+    type: Literal["revise_plan"] = "revise_plan"
+    task_id: str
+    epoch: int = Field(ge=0)
+    slot: Literal["scope", "target", "pending_change"]
+    value: str
+
+
 ClientEvent = Annotated[
     TypedCommandEvent
     | ConfirmDecisionEvent
     | AbortRequestEvent
     | HudFocusChangedEvent
     | SetModeEvent
-    | VoiceTriggerEvent,
+    | VoiceTriggerEvent
+    | ResumeHoldEvent
+    | RevisePlanEvent,
     Field(discriminator="type"),
 ]
 
@@ -312,12 +364,16 @@ WsEvent = Annotated[
     | ActionResultEvent
     | ModeChangedEvent
     | StatusUpdateEvent
+    | HoldStateEvent
+    | PlanCardEvent
     | TypedCommandEvent
     | ConfirmDecisionEvent
     | AbortRequestEvent
     | HudFocusChangedEvent
     | SetModeEvent
-    | VoiceTriggerEvent,
+    | VoiceTriggerEvent
+    | ResumeHoldEvent
+    | RevisePlanEvent,
     Field(discriminator="type"),
 ]
 

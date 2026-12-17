@@ -278,6 +278,7 @@
         "ROUTING",
         "AWAITING_CONFIRM",
         "EXECUTING",
+        "HELD",
         "DICTATING"
       ],
       "title": "DaemonState",
@@ -308,6 +309,55 @@
       ],
       "title": "ExecutionTier",
       "type": "string"
+    },
+    "HoldStateEvent": {
+      "additionalProperties": false,
+      "description": "Broadcasts latched HOLD state (soft takeover) requiring explicit user resume/cancel.",
+      "properties": {
+        "completed_steps": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Completed Steps",
+          "type": "integer"
+        },
+        "epoch": {
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "held": {
+          "title": "Held",
+          "type": "boolean"
+        },
+        "next_step": {
+          "default": "",
+          "title": "Next Step",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "hold_state",
+          "default": "hold_state",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "held",
+        "reason",
+        "task_id",
+        "epoch"
+      ],
+      "title": "HoldStateEvent",
+      "type": "object"
     },
     "HudFocusChangedEvent": {
       "additionalProperties": false,
@@ -473,6 +523,83 @@
       "title": "OverlayHighlightEvent",
       "type": "object"
     },
+    "PlanCardEvent": {
+      "additionalProperties": false,
+      "description": "Inspectable OBS/Blender-style Edit-the-Plan card for gated or revisable actions.",
+      "properties": {
+        "approval_id": {
+          "title": "Approval Id",
+          "type": "string"
+        },
+        "editable_slots": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Editable Slots",
+          "type": "array"
+        },
+        "epoch": {
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "expires_at_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires At Ms"
+        },
+        "pending_change": {
+          "title": "Pending Change",
+          "type": "string"
+        },
+        "risk": {
+          "$ref": "#/$defs/RiskTier",
+          "default": "red"
+        },
+        "scope": {
+          "title": "Scope",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "plan_card",
+          "default": "plan_card",
+          "title": "Type",
+          "type": "string"
+        },
+        "verified_evidence": {
+          "default": "",
+          "title": "Verified Evidence",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "task_id",
+        "epoch",
+        "approval_id",
+        "scope",
+        "target",
+        "pending_change"
+      ],
+      "title": "PlanCardEvent",
+      "type": "object"
+    },
     "QaAnswerEvent": {
       "additionalProperties": false,
       "description": "Screen-aware or general Q&A answer card rendered in hud-pill.",
@@ -521,6 +648,86 @@
         "source"
       ],
       "title": "QaAnswerEvent",
+      "type": "object"
+    },
+    "ResumeHoldEvent": {
+      "additionalProperties": false,
+      "description": "Explicit user command to resume or cancel a latched HOLD task.",
+      "properties": {
+        "action": {
+          "default": "resume",
+          "enum": [
+            "resume",
+            "cancel"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "epoch": {
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "resume_hold",
+          "default": "resume_hold",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "task_id",
+        "epoch"
+      ],
+      "title": "ResumeHoldEvent",
+      "type": "object"
+    },
+    "RevisePlanEvent": {
+      "additionalProperties": false,
+      "description": "In-place Edit-the-Plan slot revision (bumps epoch & invalidates dependent approvals).",
+      "properties": {
+        "epoch": {
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "slot": {
+          "enum": [
+            "scope",
+            "target",
+            "pending_change"
+          ],
+          "title": "Slot",
+          "type": "string"
+        },
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "revise_plan",
+          "default": "revise_plan",
+          "title": "Type",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "task_id",
+        "epoch",
+        "slot",
+        "value"
+      ],
+      "title": "RevisePlanEvent",
       "type": "object"
     },
     "RiskTier": {
@@ -896,11 +1103,15 @@
           "blindfold_status": "#/$defs/BlindfoldStatusEvent",
           "confirm_decision": "#/$defs/ConfirmDecisionEvent",
           "confirm_request": "#/$defs/ConfirmRequestEvent",
+          "hold_state": "#/$defs/HoldStateEvent",
           "hud_focus_changed": "#/$defs/HudFocusChangedEvent",
           "mode_changed": "#/$defs/ModeChangedEvent",
           "overlay_clear": "#/$defs/OverlayClearEvent",
           "overlay_highlight": "#/$defs/OverlayHighlightEvent",
+          "plan_card": "#/$defs/PlanCardEvent",
           "qa_answer": "#/$defs/QaAnswerEvent",
+          "resume_hold": "#/$defs/ResumeHoldEvent",
+          "revise_plan": "#/$defs/RevisePlanEvent",
           "set_mode": "#/$defs/SetModeEvent",
           "state_changed": "#/$defs/StateChangedEvent",
           "status_update": "#/$defs/StatusUpdateEvent",
@@ -949,6 +1160,12 @@
           "$ref": "#/$defs/StatusUpdateEvent"
         },
         {
+          "$ref": "#/$defs/HoldStateEvent"
+        },
+        {
+          "$ref": "#/$defs/PlanCardEvent"
+        },
+        {
           "$ref": "#/$defs/TypedCommandEvent"
         },
         {
@@ -965,6 +1182,12 @@
         },
         {
           "$ref": "#/$defs/VoiceTriggerEvent"
+        },
+        {
+          "$ref": "#/$defs/ResumeHoldEvent"
+        },
+        {
+          "$ref": "#/$defs/RevisePlanEvent"
         }
       ],
       "title": "Event"
