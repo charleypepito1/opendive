@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from opendive_os.base import AdapterResult
 
@@ -265,4 +269,77 @@ def send_viewport_shortcut(command: str) -> AdapterResult:
     return AdapterResult(ok=False, code="shortcut_unavailable", message=f"Unsupported shortcut: {command}")
 
 
-__all__ = ["focus_browser_tab", "scroll_viewport", "send_viewport_shortcut"]
+def resolve_default_browser_bundle_id(home: Path | None = None) -> str:
+    """Resolve macOS default ``https`` browser bundle ID from LaunchServices."""
+    plist_path = (
+        (home or Path.home())
+        / "Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
+    )
+    try:
+        raw = plistlib.loads(plist_path.read_bytes())
+        handlers = raw.get("LSHandlers", ()) if isinstance(raw, dict) else ()
+        for scheme in ("https", "http"):
+            for handler in handlers:
+                if not isinstance(handler, dict):
+                    continue
+                if str(handler.get("LSHandlerURLScheme", "")).lower() == scheme:
+                    role = handler.get("LSHandlerRoleAll")
+                    if isinstance(role, str) and role.strip():
+                        return role.strip()
+    except (OSError, plistlib.InvalidFileException, ExpatError, ValueError):
+        pass
+    return "com.apple.Safari"
+
+
+def surface_macos_browser(bundle_id: str | None = None) -> None:
+    """Bring the default macOS browser to the front and unminimize any minimized window."""
+    if sys.platform != "darwin":
+        return
+    bid = (bundle_id or resolve_default_browser_bundle_id()).strip()
+    if not bid or any(ch in bid for ch in ('"', "\\", "\n", "\r", "\x00")):
+        return
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run(["open", "-b", bid], capture_output=True, text=True, check=False, timeout=3.0)
+    script = (
+        f'tell application id "{bid}"\n'
+        "  activate\n"
+        "  try\n"
+        "    repeat with w in windows\n"
+        "      if minimized of w is true then set minimized of w to false\n"
+        "    end repeat\n"
+        "  end try\n"
+        "end tell"
+    )
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run(["osascript", "-e", script], capture_output=True, text=True, check=False, timeout=2.0)
+
+
+def surface_macos_app(app_name: str) -> None:
+    """Activate and unminimize a macOS app by name after ``open -a``."""
+    if sys.platform != "darwin":
+        return
+    cleaned = app_name.strip()
+    if not cleaned or "/" in cleaned or cleaned.startswith("~") or any(ch in cleaned for ch in ('"', "\\", "\n", "\r", "\x00")):
+        return
+    script = (
+        f'tell application "{cleaned}"\n'
+        "  activate\n"
+        "  try\n"
+        "    repeat with w in windows\n"
+        "      if minimized of w is true then set minimized of w to false\n"
+        "    end repeat\n"
+        "  end try\n"
+        "end tell"
+    )
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run(["osascript", "-e", script], capture_output=True, text=True, check=False, timeout=2.0)
+
+
+__all__ = [
+    "focus_browser_tab",
+    "resolve_default_browser_bundle_id",
+    "scroll_viewport",
+    "send_viewport_shortcut",
+    "surface_macos_app",
+    "surface_macos_browser",
+]

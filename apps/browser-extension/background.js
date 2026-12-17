@@ -170,7 +170,10 @@ async function handleRpc(method, params = {}) {
     if (!/^https?:\/\//i.test(url)) throw new Error("Only http/https URLs allowed");
     assertTabAllowed({ url, title: "", incognito: false });
     const tab = await chrome.tabs.create({ url, active: true });
-    if (tab.windowId) await chrome.windows.update(tab.windowId, { focused: true });
+    if (tab.windowId) {
+      const win = await chrome.windows.get(tab.windowId).catch(() => null);
+      await chrome.windows.update(tab.windowId, win?.state === "minimized" ? { focused: true, state: "normal" } : { focused: true });
+    }
     return { opened: true, id: tab.id, url, tab: tabMeta(tab) };
   }
   if (method === "dom_snapshot") {

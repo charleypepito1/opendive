@@ -79,3 +79,30 @@ def test_rust_resolve_browser_token_dir_reads_dotenv_cache_dir() -> None:
         / "lib.rs"
     ).read_text(encoding="utf-8")
     assert 'strip_prefix("OPENDIVE_CACHE_DIR=")' in lib_rs
+
+
+def test_resolve_default_browser_bundle_id_reads_launchservices_plist(tmp_path: Path) -> None:
+    import plistlib
+
+    from opendive_os.tab_switcher import resolve_default_browser_bundle_id
+
+    plist_file = (
+        tmp_path
+        / "Library"
+        / "Preferences"
+        / "com.apple.LaunchServices"
+        / "com.apple.launchservices.secure.plist"
+    )
+    plist_file.parent.mkdir(parents=True)
+    plist_file.write_bytes(
+        plistlib.dumps(
+            {
+                "LSHandlers": [
+                    {"LSHandlerURLScheme": "https", "LSHandlerRoleAll": "com.brave.browser"},
+                    {"LSHandlerURLScheme": "http", "LSHandlerRoleAll": "com.brave.browser"},
+                ]
+            }
+        )
+    )
+    assert resolve_default_browser_bundle_id(home=tmp_path) == "com.brave.browser"
+    assert resolve_default_browser_bundle_id(home=tmp_path / "missing") == "com.apple.Safari"

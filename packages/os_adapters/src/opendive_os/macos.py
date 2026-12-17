@@ -20,6 +20,7 @@ from opendive_os.base import (
     WindowCommand,
 )
 from opendive_os.macos_input import inject_text_macos
+from opendive_os.tab_switcher import surface_macos_app, surface_macos_browser
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 StdinCommandRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
@@ -305,7 +306,10 @@ class MacOSAdapter:
         if err is not None or cleaned is None:
             return err or _err("invalid_argument", "Invalid target")
         argv = ["open", cleaned] if ("/" in cleaned or cleaned.startswith("~")) else ["open", "-a", cleaned]
-        return self._exec(argv, ok_message=f"Opened {cleaned}", data={"target": cleaned})
+        res = self._exec(argv, ok_message=f"Opened {cleaned}", data={"target": cleaned})
+        if res.ok and self._runner is None:
+            surface_macos_app(cleaned)
+        return res
 
     def focus_app(self, app_name: str) -> AdapterResult:
         """Bring an application to the foreground safely via ``open -a``."""
@@ -313,7 +317,10 @@ class MacOSAdapter:
         if err is not None or cleaned is None:
             return err or _err("invalid_argument", "Invalid app name")
         argv = ["open", cleaned] if "/" in cleaned else ["open", "-a", cleaned]
-        return self._exec(argv, ok_message=f"Focused {cleaned}", data={"app_name": cleaned})
+        res = self._exec(argv, ok_message=f"Focused {cleaned}", data={"app_name": cleaned})
+        if res.ok and self._runner is None:
+            surface_macos_app(cleaned)
+        return res
 
     def open_url(self, url: str) -> AdapterResult:
         """Validate ``http``/``https`` URL scheme strictly and open via macOS ``open``."""
@@ -330,7 +337,10 @@ class MacOSAdapter:
             )
         if not parsed.netloc:
             return _err("invalid_url", "URL must include a non-empty host")
-        return self._exec(["open", cleaned], ok_message=f"Opened URL {cleaned}", data={"url": cleaned})
+        res = self._exec(["open", cleaned], ok_message=f"Opened URL {cleaned}", data={"url": cleaned})
+        if res.ok and self._runner is None:
+            surface_macos_browser()
+        return res
 
     def media_control(self, command: MediaCommand) -> AdapterResult:
         """Control playback in Spotify or Apple Music deterministically via AppleScript."""
