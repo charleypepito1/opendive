@@ -46,7 +46,7 @@ PREFERRED_WHISPER_MODELS: tuple[str, ...] = (
 NOISE_ONLY_RE = re.compile(
     r"^(?:\s*(?:\[(?:blank_audio|silence|music|applause|laughter|inaudible|no_speech|noise|\s*)\]"
     r"|\((?:silence|music|applause|laughter|inaudible|blank audio)\)"
-    r"|you|thank you\.?|thanks for watching\.?)\s*)+$",
+    r"|you|bye\.?|thank you\.?|thanks for watching\.?)\s*)+$",
     re.IGNORECASE,
 )
 

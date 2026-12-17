@@ -246,19 +246,17 @@ def _parse_visual_steps_json(raw: str) -> tuple[VisualPlanStep, ...]:
     text = raw.strip()
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
+    decoder = json.JSONDecoder()
     obj_i, arr_i = text.find("{"), text.find("[")
     if arr_i != -1 and (obj_i == -1 or arr_i < obj_i):
-        end = text.rfind("]")
-        if end > arr_i:
-            data = json.loads(text[arr_i : end + 1])
-            if isinstance(data, list) and data:
-                steps = tuple(VisualPlanStep.model_validate(item) for item in data[:4] if isinstance(item, dict))
-                if steps:
-                    return steps
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end <= start:
+        data, _ = decoder.raw_decode(text, arr_i)
+        if isinstance(data, list) and data:
+            steps = tuple(VisualPlanStep.model_validate(item) for item in data[:4] if isinstance(item, dict))
+            if steps:
+                return steps
+    if obj_i == -1:
         raise ValueError(f"Vision planner response did not contain JSON: {raw[:140]}")
-    data = json.loads(text[start : end + 1])
+    data, _ = decoder.raw_decode(text, obj_i)
     if not isinstance(data, dict):
         raise ValueError("Vision planner JSON must be an object")
     return (VisualPlanStep.model_validate(data),)

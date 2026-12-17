@@ -317,6 +317,7 @@ class CodexAppServerClient:
         q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         self._threads[tid] = q
         collected_text: list[str] = []
+        completed_text = ""
         tool_json: str | None = None
         try:
             await self.request(
@@ -369,7 +370,7 @@ class CodexAppServerClient:
                         if isinstance(item, dict) and item.get("type") == "agentMessage":
                             txt = item.get("text")
                             if isinstance(txt, str) and txt.strip():
-                                collected_text.append(txt)
+                                completed_text = txt.strip()
                     elif method == "turn/completed":
                         break
         finally:
@@ -377,7 +378,7 @@ class CodexAppServerClient:
 
         if tool_json:
             return tool_json
-        return "".join(collected_text).strip()
+        return completed_text or "".join(collected_text).strip()
 
     async def close(self) -> None:
         self.closed = True

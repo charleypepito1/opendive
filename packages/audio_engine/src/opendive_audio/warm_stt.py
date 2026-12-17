@@ -166,7 +166,7 @@ class WarmWhisperServerTranscriber:
         """Build loopback ``whisper-server`` argv with language and GPU offload hints."""
         argv = [
             str(self.server_binary), "--host", "127.0.0.1", "--port", str(port),
-            "-m", str(self.model_path), "-l", self.language,
+            "-m", str(self.model_path), "-l", self.language, "-bo", "1", "-bs", "1", "-nf", "-nt",
         ]
         if self.gpu_backend == "cpu":
             argv.append("--no-gpu")
@@ -254,7 +254,7 @@ class WarmWhisperServerTranscriber:
         try:
             resp = self._client.post(
                 self.inference_url, files={"file": ("clip.wav", wav_bytes, "audio/wav")},
-                data={"response_format": "json", "language": self.language},
+                data={"response_format": "json", "language": self.language, "temperature": "0.0"},
             )
             resp.raise_for_status()
             payload = resp.json()
