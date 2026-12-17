@@ -258,6 +258,17 @@ def _match_user_template_macro(
     return None
 
 
+KNOWN_WEB_SITES: dict[str, str] = {
+    "youtube": "https://www.youtube.com", "google": "https://www.google.com",
+    "github": "https://github.com", "reddit": "https://www.reddit.com",
+    "gmail": "https://mail.google.com", "wikipedia": "https://en.wikipedia.org",
+    "amazon": "https://www.amazon.com", "netflix": "https://www.netflix.com",
+    "twitch": "https://www.twitch.tv", "chatgpt": "https://chatgpt.com",
+    "claude": "https://claude.ai", "gemini": "https://gemini.google.com",
+}
+OPEN_SITE_RE = re.compile(r"^(?:open|go\s+to|launch|visit|ouvre|va\s+sur)\s+(?:the\s+)?(" + "|".join(KNOWN_WEB_SITES) + r")(?:\.com|\.org|\.tv|\.ai)?$", re.IGNORECASE)
+
+
 def match_parametric(
     utterance: str,
     *,
@@ -394,6 +405,14 @@ def match_parametric(
             confidence=1.0,
             margin=1.0,
         )
+
+    # 1b. Direct website open (`open YouTube`, `Can you open YouTube?`, `ouvre YouTube`).
+    site_match = OPEN_SITE_RE.match(normalized)
+    if site_match is not None and not any(m in normalized.lower() for m in (" and ", " then ", " et ", " puis ")):
+        site_key = site_match.group(1).lower()
+        url = KNOWN_WEB_SITES[site_key]
+        step = PlannedStep(step_id="step-1", kind=ActionKind.WEB_SEARCH, target=url, params={"site": site_key, "url": url}, summary=f"Open {site_key}", risk=RiskTier.GREEN)
+        return ActionPlan(action_id=_new_action_id(), utterance=utterance, tier=ExecutionTier.TIER1_5, risk=RiskTier.GREEN, summary=f"Open {site_key}", steps=[step], trigger_source=trigger_source, confidence=1.0, margin=1.0)
 
     if should_escalate(utterance):
         return match_bilingual_parametric(utterance, macros=macros, trigger_source=trigger_source)

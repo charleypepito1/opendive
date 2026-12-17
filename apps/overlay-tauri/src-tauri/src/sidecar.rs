@@ -162,6 +162,26 @@ impl DaemonSidecar {
             }
         }
 
+        #[cfg(target_os = "macos")]
+        {
+            let existing = env::var("PATH").unwrap_or_default();
+            let mut extra = vec![
+                "/opt/homebrew/bin".to_string(),
+                "/usr/local/bin".to_string(),
+            ];
+            if let Some(home) = env::var_os("HOME") {
+                let h = PathBuf::from(home);
+                extra.push(h.join(".local/bin").to_string_lossy().into_owned());
+                extra.push(h.join(".npm-global/bin").to_string_lossy().into_owned());
+            }
+            let merged = if existing.is_empty() {
+                extra.join(":")
+            } else {
+                format!("{}:{}", extra.join(":"), existing)
+            };
+            cmd.env("PATH", merged);
+        }
+
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;

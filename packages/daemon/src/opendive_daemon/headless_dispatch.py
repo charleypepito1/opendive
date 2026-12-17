@@ -366,6 +366,21 @@ def dispatch_whyline_query(
     return DispatchOutcome(status="executed", state=daemon.fsm.state, action_id=aid, tier=ExecutionTier.QA.value, message=answer, total_ms=total_ms)
 
 
+_POLITE_ACTION_PREFIXES = ("can you ", "could you ", "would you ", "will you ", "please ", "peux-tu ", "peux tu ", "pourrais-tu ", "pourrais tu ", "est-ce que tu peux ")
+_QA_AFTER_POLITE = ("tell me", "read ", "summarize", "explain", "describe", "check what", "see what", "what ", "what's", "who ", "where ", "when ", "why ", "how many", "how much", "dis-moi", "lis ", "résume", "explique")
+
+
+def _is_screen_qa_utterance(text: str) -> bool:
+    """Return True for genuine screen Q&A questions, NOT polite commands like 'Can you open YouTube?'."""
+    lower = text.strip().lower()
+    if lower.startswith(("what's on", "what is on", "read the screen", "what does this say", "summarize this")):
+        return True
+    for pref in _POLITE_ACTION_PREFIXES:
+        if lower.startswith(pref):
+            return lower[len(pref) :].strip().startswith(_QA_AFTER_POLITE)
+    return lower.endswith("?")
+
+
 def dispatch_systemone(
     daemon: HeadlessDaemon, probe: ContextProbe, cleaned: str, trigger_source: TriggerSource,
     stt_ms: float, t_route: float, started: float,
@@ -387,8 +402,7 @@ def dispatch_systemone(
             return daemon._finish_routing(status="rejected", reason="sensitive_app_blindfold", utterance=cleaned, tier="system1", stt_ms=stt_ms, router_ms=router_ms, started=started, stage="rejected")
         if (paused := _pause_destructive_if_needed(daemon, probe, cleaned, trigger_source, stt_ms, router_ms, started)) is not None:
             return paused
-        lower_q = cleaned.lower()
-        is_qa = lower_q.endswith("?") or lower_q.startswith(("what's on", "what is on", "read the screen", "what does this say", "summarize this"))
+        is_qa = _is_screen_qa_utterance(cleaned)
         daemon._emit(StatusUpdateEvent(phase="thinking", detail=f"Checking {probe.active_app or 'screen'}…"))
         return daemon._run_live_agent(cleaned, probe, tier=ExecutionTier.QA if is_qa else ExecutionTier.TIER2, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
 
