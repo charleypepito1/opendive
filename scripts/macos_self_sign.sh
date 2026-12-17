@@ -72,8 +72,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+resolve_signing_hash() {
+  security find-identity -p codesigning 2>/dev/null \
+    | grep -F "\"${IDENTITY}\"" \
+    | head -n 1 \
+    | awk '{print $2}'
+}
+
 has_signing_identity() {
-  security find-identity -v -p codesigning 2>/dev/null | grep -F "\"${IDENTITY}\"" >/dev/null 2>&1
+  [[ -n "$(resolve_signing_hash)" ]]
 }
 
 print_missing_cert_instructions() {
@@ -210,8 +217,9 @@ if [[ "$ACTUAL_BUNDLE_ID" != "$EXPECTED_BUNDLE_ID" ]]; then
   exit 1
 fi
 
-echo "Signing \"${APP_BUNDLE}\" (${ACTUAL_BUNDLE_ID}) with identity \"${IDENTITY}\"..."
-codesign --force --deep --options runtime --sign "$IDENTITY" "$APP_BUNDLE"
+SIGN_TARGET="$(resolve_signing_hash)"
+echo "Signing \"${APP_BUNDLE}\" (${ACTUAL_BUNDLE_ID}) with identity \"${IDENTITY}\" (${SIGN_TARGET})..."
+codesign --force --deep --options runtime --sign "$SIGN_TARGET" "$APP_BUNDLE"
 
 echo "Verifying signature..."
 codesign --verify --deep --strict "$APP_BUNDLE"
