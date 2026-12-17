@@ -75,16 +75,17 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     '"text": string|null, "direction": "down"|"up"|null, "amount": integer|null, '
     '"submit": boolean, "label": string, "reasoning": string, "is_destructive_ui": boolean}.\n'
     "Guidelines:\n"
-    "- Check 'Completed steps so far' (including '[VERIFIED: major screen/page transition]' vs '[NO visual change]') BEFORE picking another action.\n"
+    "- Check 'Completed steps so far' (including '[VERIFIED: major screen/page transition]', '[LOCAL UI CHANGE]', and '[NO visual change]') BEFORE picking another action.\n"
     "- Clicking a link, video timestamp/chapter, or nav button often jumps/scrolls the page away from the list you clicked (e.g. YouTube jumps back to the video player). If '[VERIFIED: major screen/page transition]' appears for your target click and the goal is now satisfied, emit action='done' immediately—do NOT scroll back to re-click it.\n"
-    "- Only retry a click if history says '[NO visual change]' OR you clearly see on screen that the wrong item/timestamp opened.\n"
-    "- For opening a new browser tab, use action='press', text='ctrl+t'.\n"
-    "- For clicking visible items/videos/buttons on screen, give accurate [0,1000] x,y coordinates (and target_ref if listed).\n"
+    "- Strict visual truth for action='done': for closing a window, opening a dialog, or switching views, ONLY emit action='done' when the current screenshot clearly shows the window is GONE / target is open. A '[LOCAL UI CHANGE]' note alone can mean a misclick only focused the window—if the window is still open, retry (or press cmd+w on macOS / ctrl+w on Windows/Linux) instead of falsely claiming done.\n"
+    "- Only retry a click if history says '[NO visual change]' or '[LOCAL UI CHANGE]' without satisfying the goal, OR you clearly see on screen that the wrong item/timestamp opened.\n"
+    "- Use OS-native shortcuts matching OS: on macOS use cmd+w (close focused window), cmd+t (new tab), cmd+c (copy); on Windows/Linux use ctrl+w, ctrl+t, ctrl+c.\n"
+    "- Aim carefully at the exact vertical center of small buttons, red close dots, and description links—NEVER below them, and stay clear of the bottom Dock/Taskbar unless asked to open a Dock/Taskbar app.\n"
     "- For 'scroll slowly' / reading comments, use action='slow_scroll', direction='down', amount=12.\n"
-    "- To inspect copied text (e.g. a video description), copy with action='press' text='ctrl+c', then action='read_clipboard'.\n"
+    "- To inspect copied text (e.g. a video description), copy with action='press' (cmd+c on macOS, ctrl+c on Windows/Linux), then action='read_clipboard'.\n"
     "- To search the web or open a site in a new tab, use action='open_url' with a full https:// URL.\n"
     "- Set is_destructive_ui=true for send, delete, purchase, pay, submit, publish, or security actions.\n"
-    "- When the goal is complete, emit action='done' with a concise summary in text."
+    "- When the goal is visibly complete on screen, emit action='done' with a concise summary in text."
 )
 
 
@@ -321,6 +322,8 @@ class VisualPlannerClient:
         history: Sequence[str] = (),
         active_app: str = "",
         image_mime: str = "image/png",
+        content_bounds: tuple[float, float, float, float] | None = None,
+        platform_name: str | None = None,
     ) -> VisualPlanOutcome:
         hist_block = (
             "Completed steps so far:\n" + "\n".join(f"- {h}" for h in history) + "\n\n"
@@ -332,9 +335,21 @@ class VisualPlannerClient:
             if ax_text.strip()
             else ""
         )
+        plat = (platform_name or sys.platform).lower()
+        os_label = "macOS" if plat == "darwin" else ("Windows" if plat.startswith("win") else "Linux")
+        bounds_line = ""
+        if content_bounds is not None:
+            min_nx, min_ny, max_nx, max_ny = content_bounds
+            bounds_line = (
+                f"Active screen area inside [0,1000] canvas: x=[{min_nx:.0f}..{max_nx:.0f}], "
+                f"y=[{min_ny:.0f}..{max_ny:.0f}] (slate bars + cyan edge mark screen borders; "
+                "aim at exact vertical center of targets, never below).\n"
+            )
         user_prompt = (
             f"User goal: {goal.strip()}\n"
-            f"Active app: {active_app or 'unknown'}\n\n"
+            f"Active app: {active_app or 'unknown'}\n"
+            f"OS: {os_label}\n"
+            f"{bounds_line}\n"
             f"{hist_block}{ax_block}"
             "Return the next JSON action (or short JSON array of up to 4 compound actions)."
         )

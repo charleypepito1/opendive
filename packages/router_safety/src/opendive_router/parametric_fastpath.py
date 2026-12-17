@@ -47,7 +47,7 @@ SET_VOLUME_RE = re.compile(
 )
 
 POLITE_PREFIX_RE = re.compile(
-    r"^(?:(?:hey\s+opendive|opendive|actually|wait|hey|okay|ok|please|can\s+you|could\s+you|would\s+you|will\s+you|go\s+ahead\s+and)(?:\s*,\s*|\s+))+",
+    r"^(?:(?:hey\s+opendive|opendive|actually|wait|hey|okay|ok|please|just|now|can\s+you|could\s+you|would\s+you|will\s+you|go\s+ahead\s+and)(?:\s*,\s*|\s+))+",
     flags=re.IGNORECASE,
 )
 
@@ -59,7 +59,7 @@ BROWSER_TAB_FOCUS_RE = re.compile(
 
 SCROLL_RE = re.compile(
     r"^(?:keep\s+)?(?:(?:scroll(?:ing|ed)?|page)(?:\s+back)?|go\s+back)\s+(?:(slowly)\s+)?(down|up)"
-    r"(?:[\s,]+(slowly|a\s+lot(?:\s+more)?|a\s+little(?:\s+more)?|a\s+bit(?:\s+more)?|some\s+more|even\s+more|more|further|slightly|please))*\s*$",
+    r"(?:[\s,]+(slowly|(?:just\s+)?a\s+(?:little(?:\s+bit)?|tiny\s+bit|bit|lot)(?:\s+(?:more|further))?|(?:just\s+)?(?:little(?:\s+bit)?|slightly|way)\s+(?:more|further)|some\s+more|even\s+more|more|further|slightly|please|now))*\s*$",
     flags=re.IGNORECASE,
 )
 

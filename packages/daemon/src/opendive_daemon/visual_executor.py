@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import io
 import time
 from collections.abc import Awaitable, Callable
@@ -24,6 +25,7 @@ from opendive_daemon.verification import (
 from opendive_mcp.vision_helpers import (
     DEFAULT_ROI_SIZE,
     ChangeGate,
+    annotate_letterbox_for_vlm,
     image_to_jpeg_bytes,
     mask_outside_window,
 )
@@ -32,6 +34,7 @@ from opendive_mcp.vision_tier3 import (
     LetterboxTransform,
     OutOfContentBoundsError,
     capture_active_window_ram,
+    content_bounds_normalized,
     crop_zoom_quadrant,
     image_to_png_bytes,
     letterbox_pad_image,
@@ -139,6 +142,11 @@ class VisualActionExecutor:
         self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _execute_visual_action
         self.max_recrop_retries, self.roi_size = max(0, int(max_recrop_retries)), max(16, int(roi_size))
         self.batch_delay_s, self.step_delay_s = max(0.0, float(batch_delay_s)), max(0.0, float(step_delay_s))
+        self._supports_content_bounds = False
+        with contextlib.suppress(TypeError, ValueError):
+            fn = getattr(visual_planner, "plan_visual_step", None)
+            params = inspect.signature(fn).parameters if callable(fn) else {}
+            self._supports_content_bounds = "content_bounds" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
     def _try_rpc_capture(self) -> CapturedWindow | None:
         if self.win_native_rpc is None:
@@ -217,16 +225,20 @@ class VisualActionExecutor:
         is_stale = "epoch" in reason_str or "stale" in reason_str
         return self._record_gate_veto(status="aborted", message=f"Aborted by actuator gate: {reason_str}", outcome=OutcomeCode.TARGET_STALE if is_stale else OutcomeCode.NO_PERMISSION, reason=WhylineReasonCode.EPOCH_STALE if is_stale else WhylineReasonCode.UNKNOWN, detail=reason_str, evidence={"gate_reason": reason_str}, task_id=task_id, epoch=epoch, step_idx=step_idx, history=history)
 
+    async def _plan_step(
+        self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: LetterboxTransform,
+    ) -> Any:
+        if self._supports_content_bounds:
+            return await self.visual_planner.plan_visual_step(goal, screenshot_png=frame_bytes, ax_text="", history=history, active_app=active_app, image_mime=image_mime, content_bounds=content_bounds_normalized(transform))
+        return await self.visual_planner.plan_visual_step(goal, screenshot_png=frame_bytes, ax_text="", history=history, active_app=active_app, image_mime=image_mime)
+
     async def _request_native_recrop(
         self, *, goal: str, probe: ContextProbe, base_img: Image.Image, norm_x: float,
         norm_y: float, transform: LetterboxTransform, history: list[str], reason_note: str,
     ) -> tuple[VisualPlanStep, LetterboxTransform]:
         zoom_canvas, zoom_tx = crop_zoom_quadrant(base_img, norm_x, norm_y, transform)
-        zoom_bytes, zoom_mime = self._encode_frame(zoom_canvas)
-        outcome = await self.visual_planner.plan_visual_step(
-            goal, screenshot_png=zoom_bytes, ax_text="", history=[*history, reason_note],
-            active_app=probe.active_app, image_mime=zoom_mime,
-        )
+        zoom_bytes, zoom_mime = self._encode_frame(annotate_letterbox_for_vlm(zoom_canvas, zoom_tx))
+        outcome = await self._plan_step(goal, frame_bytes=zoom_bytes, history=[*history, reason_note], active_app=probe.active_app, image_mime=zoom_mime, transform=zoom_tx)
         return (outcome.steps[0] if outcome.steps else outcome.step, zoom_tx)
 
     def _verify_and_record(
@@ -242,7 +254,7 @@ class VisualActionExecutor:
             evidence_fields={"verify_reason": verif.reason, "gate_reason": gate_dec.reason, "global_mad": verif.global_mad, "roi_mad": verif.roi_mad, "roi_max_delta": verif.roi_max_delta, "roi_changed_pixels": verif.roi_changed_pixels, "recrop_attempt": recrop_attempt},
         )
         major_jump = bool(verif.changed and (verif.global_mad >= 8.0 or verif.reason == "global_change"))
-        note = f"[VERIFIED: major screen/page transition (mad={verif.global_mad:.1f})]" if major_jump else (f"[VERIFIED: UI changed (roi_mad={verif.roi_mad:.1f})]" if verif.changed else "[NO visual change — click may have missed]")
+        note = f"[VERIFIED: major screen/page transition (mad={verif.global_mad:.1f})]" if major_jump else (f"[LOCAL UI CHANGE (roi_mad={verif.roi_mad:.1f}) — verify goal on current screenshot before done]" if verif.changed else "[NO visual change — click may have missed]")
         return (verif.changed, major_jump, note)
 
     @staticmethod
@@ -312,10 +324,10 @@ class VisualActionExecutor:
                 captured, base_img = self._capture_screen()
                 self.change_gate.check(base_img, window_bounds=captured.window_bounds)
                 padded, transform = letterbox_pad_image(base_img, canvas_size=self.config.vision.letterbox_size, window_bounds=captured.window_bounds)
-                frame_bytes, image_mime = self._encode_frame(padded)
+                frame_bytes, image_mime = self._encode_frame(annotate_letterbox_for_vlm(padded, transform))
                 obs_ms, t_inf0 = (time.perf_counter() - t_step) * 1000.0, time.perf_counter()
                 try:
-                    outcome = await self.visual_planner.plan_visual_step(goal, screenshot_png=frame_bytes, ax_text="", history=history, active_app=probe.active_app, image_mime=image_mime)
+                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=history, active_app=probe.active_app, image_mime=image_mime, transform=transform)
                 except Exception as exc:
                     return AgentRunResult(status="error", message=scrub_secrets(f"Visual planner failed: {exc}"), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 inf_ms = (time.perf_counter() - t_inf0) * 1000.0

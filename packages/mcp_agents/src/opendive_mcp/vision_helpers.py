@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 from PIL import Image, ImageDraw
 
+from opendive_mcp.vision_tier3 import LetterboxTransform
 from opendive_protocol.events import ScreenRect
 
 THUMBNAIL_SIZE: tuple[int, int] = (96, 60)
@@ -20,6 +21,9 @@ DEFAULT_ROI_PIXEL_DELTA: float = 12.0
 DEFAULT_ROI_MAX_DELTA: float = 20.0
 DEFAULT_ROI_MIN_PIXELS: int = 8
 DEFAULT_ROI_CHANGED_FRACTION: float = 0.001
+LETTERBOX_SLATE_RGB: tuple[int, int, int] = (54, 56, 66)
+LETTERBOX_CYAN_RGB: tuple[int, int, int] = (0, 229, 255)
+LETTERBOX_TICK_RGB: tuple[int, int, int] = (118, 128, 144)
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,6 +338,70 @@ def image_to_jpeg_bytes(
     return buf.getvalue()
 
 
+def annotate_letterbox_for_vlm(
+    padded: Image.Image,
+    transform: LetterboxTransform,
+) -> Image.Image:
+    """Paint high-contrast slate bars, cyan content borders, and 100-unit ticks strictly in padding.
+
+    Zero real screen pixels inside ``[pad_x, pad_y, pad_x + content_w, pad_y + content_h)``
+    are modified. Square canvases without padding bars are returned unchanged.
+    """
+    w, h = padded.size
+    pad_x = max(0, round(transform.pad_x))
+    pad_y = max(0, round(transform.pad_y))
+    if pad_x == 0 and pad_y == 0:
+        return padded
+
+    content_w = max(1, round(transform.orig_width * transform.scale))
+    content_h = max(1, round(transform.orig_height * transform.scale))
+    left = min(w, pad_x)
+    top = min(h, pad_y)
+    right = min(w, pad_x + content_w)
+    bottom = min(h, pad_y + content_h)
+    if left <= 0 and top <= 0 and right >= w and bottom >= h:
+        return padded
+
+    rgb = padded.convert("RGB")
+    out = Image.new("RGB", (w, h), LETTERBOX_SLATE_RGB)
+    if right > left and bottom > top:
+        out.paste(rgb.crop((left, top, right, bottom)), (left, top))
+
+    draw = ImageDraw.Draw(out)
+    bx0, bx1 = max(0, left - 2), min(w - 1, right + 1)
+    by0, by1 = max(0, top - 2), min(h - 1, bottom + 1)
+    if top > 0:
+        draw.rectangle((bx0, max(0, top - 2), bx1, top - 1), fill=LETTERBOX_CYAN_RGB)
+    if bottom < h:
+        draw.rectangle((bx0, bottom, bx1, min(h - 1, bottom + 1)), fill=LETTERBOX_CYAN_RGB)
+    if left >= 2:
+        draw.rectangle((left - 2, by0, left - 1, by1), fill=LETTERBOX_CYAN_RGB)
+    if w - right >= 2:
+        draw.rectangle((right, by0, right + 1, by1), fill=LETTERBOX_CYAN_RGB)
+
+    if top >= 6 or (h - bottom) >= 6:
+        top_tick = min(10, max(0, top - 4))
+        bot_tick = min(10, max(0, (h - bottom) - 4))
+        for n in range(100, 1000, 100):
+            tx = min(w - 1, max(0, round((n / 1000.0) * w)))
+            if top_tick > 0:
+                draw.line(((tx, top - 2 - top_tick), (tx, top - 3)), fill=LETTERBOX_TICK_RGB)
+            if bot_tick > 0:
+                draw.line(((tx, bottom + 2), (tx, bottom + 1 + bot_tick)), fill=LETTERBOX_TICK_RGB)
+
+    if left >= 16 or (w - right) >= 16:
+        left_tick = min(10, max(0, left - 4))
+        right_tick = min(10, max(0, (w - right) - 4))
+        for n in range(100, 1000, 100):
+            ty = min(h - 1, max(0, round((n / 1000.0) * h)))
+            if left >= 16 and left_tick > 0:
+                draw.line(((left - 2 - left_tick, ty), (left - 3, ty)), fill=LETTERBOX_TICK_RGB)
+            if (w - right) >= 16 and right_tick > 0:
+                draw.line(((right + 2, ty), (right + 1 + right_tick, ty)), fill=LETTERBOX_TICK_RGB)
+
+    return out
+
+
 __all__ = [
     "DEFAULT_DIFF_THRESHOLD",
     "DEFAULT_HEARTBEAT_S",
@@ -343,10 +411,14 @@ __all__ = [
     "DEFAULT_ROI_MIN_PIXELS",
     "DEFAULT_ROI_PIXEL_DELTA",
     "DEFAULT_ROI_SIZE",
+    "LETTERBOX_CYAN_RGB",
+    "LETTERBOX_SLATE_RGB",
+    "LETTERBOX_TICK_RGB",
     "THUMBNAIL_SIZE",
     "ChangeGate",
     "ChangeGateDecision",
     "RoiDiffMetrics",
+    "annotate_letterbox_for_vlm",
     "compute_roi_diff",
     "image_to_jpeg_bytes",
     "mask_outside_window",

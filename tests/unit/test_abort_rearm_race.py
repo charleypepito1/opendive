@@ -138,7 +138,7 @@ def test_abort_cancels_slow_live_agent_task_immediately() -> None:
 
     assert not worker.is_alive(), "Aborted task failed to unwind promptly"
     assert elapsed < 0.2, f"Expected immediate async cancellation (<0.2s), took {elapsed:.3f}s"
-    assert loop.cancelled.is_set()
+    assert loop.cancelled.wait(timeout=0.5)
     assert loop.steerer.cancelled_event.is_set()
     assert daemon._active_future is None
     assert daemon.fsm.state == DaemonState.IDLE

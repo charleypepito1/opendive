@@ -226,6 +226,11 @@ class AudioPipelineRunner:
             if self.daemon.on_event is not None:
                 self.daemon.on_event(StatusUpdateEvent(phase="transcribing", detail="Finishing transcript…"))
             if self.finalizer_worker is not None and isinstance(self.speech_branch, SpeechBranch):
+                if self.finalizer_worker.in_flight and not self.speech_branch._speech_active:
+                    log_diag("audio: ptt_release_skip_double_finalize reason=finalizer_in_flight")
+                    if not is_dict:
+                        self.close_mic_if_trigger_only("ptt_release")
+                    return
                 had_audio = bool(
                     self.speech_branch._speech_active or self.speech_branch._speech_chunks or self.speech_branch._preroll
                 )
