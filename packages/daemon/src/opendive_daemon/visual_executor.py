@@ -149,15 +149,10 @@ class VisualActionExecutor:
                 return None
             with Image.open(io.BytesIO(res.jpeg_bytes)) as loaded:
                 rgb_img = loaded.convert("RGB")
-            scale = max(0.1, float(res.dpi_scale or 1.0))
-            b = res.bounds
+            scale, b = max(0.1, float(res.dpi_scale or 1.0)), res.bounds
             if b is not None and b.width > 0 and rgb_img.width > b.width and abs(scale - 1.0) < 0.05:
                 scale = round(rgb_img.width / float(b.width), 3)
-            bounds = (
-                ScreenRect(x=float(b.x), y=float(b.y), width=float(b.width), height=float(b.height), display_scale=scale)
-                if b is not None and b.width > 0 and b.height > 0
-                else ScreenRect(x=0.0, y=0.0, width=float(res.width or rgb_img.width), height=float(res.height or rgb_img.height), display_scale=scale)
-            )
+            bounds = ScreenRect(x=float(b.x), y=float(b.y), width=float(b.width), height=float(b.height), display_scale=scale) if b is not None and b.width > 0 and b.height > 0 else ScreenRect(x=0.0, y=0.0, width=float(res.width or rgb_img.width), height=float(res.height or rgb_img.height), display_scale=scale)
             return CapturedWindow(image=rgb_img, window_bounds=bounds, backend="rust_wgc")
         return None
 
@@ -237,64 +232,64 @@ class VisualActionExecutor:
     def _verify_and_record(
         self, *, before_img: Image.Image, after_cap: CapturedWindow, after_img: Image.Image,
         logical_xy: tuple[float, float] | None, task_id: str, epoch: int, step_idx: int, recrop_attempt: int,
-    ) -> bool:
+    ) -> tuple[bool, bool, str]:
         gate_dec = self.change_gate.check(after_img, focus_xy=logical_xy, roi_size=self.roi_size, window_bounds=after_cap.window_bounds)
-        verif = verify_visual_transition(
-            before_img, after_img, focus_xy=logical_xy, roi_size=self.roi_size,
-            window_bounds=after_cap.window_bounds, global_mad_threshold=self.change_gate.diff_threshold,
-        )
+        verif = verify_visual_transition(before_img, after_img, focus_xy=logical_xy, roi_size=self.roi_size, window_bounds=after_cap.window_bounds, global_mad_threshold=self.change_gate.diff_threshold)
         self.outcome_ledger.record(verif.outcome, task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", detail=verif.reason)
         self.whyline_log.record(
             task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor",
             outcome=verif.outcome, reason_code=WhylineReasonCode.UNKNOWN if verif.changed else WhylineReasonCode.READBACK_MISMATCH,
-            evidence_fields={
-                "verify_reason": verif.reason, "gate_reason": gate_dec.reason, "global_mad": verif.global_mad,
-                "roi_mad": verif.roi_mad, "roi_max_delta": verif.roi_max_delta,
-                "roi_changed_pixels": verif.roi_changed_pixels, "recrop_attempt": recrop_attempt,
-            },
+            evidence_fields={"verify_reason": verif.reason, "gate_reason": gate_dec.reason, "global_mad": verif.global_mad, "roi_mad": verif.roi_mad, "roi_max_delta": verif.roi_max_delta, "roi_changed_pixels": verif.roi_changed_pixels, "recrop_attempt": recrop_attempt},
         )
-        return verif.changed
+        major_jump = bool(verif.changed and (verif.global_mad >= 8.0 or verif.reason == "global_change"))
+        note = f"[VERIFIED: major screen/page transition (mad={verif.global_mad:.1f})]" if major_jump else (f"[VERIFIED: UI changed (roi_mad={verif.roi_mad:.1f})]" if verif.changed else "[NO visual change — click may have missed]")
+        return (verif.changed, major_jump, note)
+
+    @staticmethod
+    def _record_major_click(step: VisualPlanStep, fallback_label: str, major_jump: bool, verified_major_clicks: dict[str, int], history: list[str]) -> tuple[bool, str]:
+        lbl = (step.label or fallback_label).strip()
+        if not (major_jump and step.action in _RECROP_CLICK_ACTIONS and lbl):
+            return (False, "")
+        key = f"{step.action}:{lbl.lower()}"
+        verified_major_clicks[key] = verified_major_clicks.get(key, 0) + 1
+        history.append(f"NOTE: Click on '{lbl}' already caused a major page jump; check if goal is now complete and emit done before repeating.")
+        return (True, lbl)
 
     async def _try_recrop_after_miss(
         self, *, goal: str, probe: ContextProbe, step: VisualPlanStep, active_transform: LetterboxTransform,
         cur_img: Image.Image, step_idx: int, mode: ExecutionMode, human_approved: bool,
-        task_id: str, epoch: int, recrop_attempt: int, abort_check: Callable[[], bool] | None, history: list[str],
-    ) -> tuple[AgentRunResult | None, Image.Image]:
+        task_id: str, epoch: int, recrop_attempt: int, abort_check: Callable[[], bool] | None,
+        history: list[str], verified_major_clicks: dict[str, int],
+    ) -> tuple[AgentRunResult | None, Image.Image, bool, str]:
         assert step.x is not None and step.y is not None
         if (veto := self._check_control_gates(step=step, step_idx=step_idx, task_id=task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
-            return (veto, cur_img)
-        retry_step, zoom_tx = await self._request_native_recrop(
-            goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform,
-            history=history, reason_note="Previous click produced no visual change; zoomed 2x2 native recrop around target.",
-        )
+            return (veto, cur_img, False, "")
+        retry_step, zoom_tx = await self._request_native_recrop(goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform, history=history, reason_note="Previous click produced no visual change; zoomed 2x2 native recrop around target.")
         if retry_step.action == "done":
-            return (AgentRunResult(status="ok", message=retry_step.text or retry_step.reasoning or "Done", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img)
-        r_xy: tuple[float, float] | None = None
-        r_bounds: ScreenRect | None = None
+            return (AgentRunResult(status="ok", message=retry_step.text or retry_step.reasoning or "Done", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img, False, "")
+        r_xy, r_bounds = None, None
         if retry_step.x is not None and retry_step.y is not None:
             try:
                 rpt = unmap_normalized_point(retry_step.x, retry_step.y, zoom_tx, strict_content_bounds=True)
             except OutOfContentBoundsError as exc:
                 self._record_oob(exc, task_id, epoch, step_idx, recrop_attempt)
-                return (None, cur_img)
-            r_xy = (rpt.x, rpt.y)
-            r_bounds = ScreenRect(x=max(0.0, rpt.x - 18.0), y=max(0.0, rpt.y - 18.0), width=36.0, height=36.0)
-        for early in (
-            self._check_safety(retry_step, step_idx=step_idx, mode=mode, human_approved=human_approved, history=history, target_bounds=r_bounds),
-            self._check_control_gates(step=retry_step, step_idx=step_idx, task_id=task_id, epoch=epoch, abort_check=abort_check, history=history),
-        ):
+                return (None, cur_img, False, "")
+            r_xy, r_bounds = (rpt.x, rpt.y), ScreenRect(x=max(0.0, rpt.x - 18.0), y=max(0.0, rpt.y - 18.0), width=36.0, height=36.0)
+        for early in (self._check_safety(retry_step, step_idx=step_idx, mode=mode, human_approved=human_approved, history=history, target_bounds=r_bounds), self._check_control_gates(step=retry_step, step_idx=step_idx, task_id=task_id, epoch=epoch, abort_check=abort_check, history=history)):
             if early is not None:
-                return (early, cur_img)
+                return (early, cur_img, False, "")
         r_ok, r_desc = await asyncio.to_thread(self._action_runner, retry_step, logical_xy=r_xy, adapter=self.adapter, abort_check=abort_check)
         history.append(f"[recrop] {r_desc}")
         if not r_ok:
             self.outcome_ledger.record(OutcomeCode.TOOL_ERROR, task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", detail=r_desc)
-            return (AgentRunResult(status="error", message=r_desc, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img)
+            return (AgentRunResult(status="error", message=r_desc, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img, False, "")
         if self.batch_delay_s > 0:
             await asyncio.sleep(self.batch_delay_s)
         retry_cap, retry_img = self._capture_screen()
-        self._verify_and_record(before_img=cur_img, after_cap=retry_cap, after_img=retry_img, logical_xy=r_xy, task_id=task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_attempt)
-        return (None, retry_img)
+        _, r_major, r_note = self._verify_and_record(before_img=cur_img, after_cap=retry_cap, after_img=retry_img, logical_xy=r_xy, task_id=task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_attempt)
+        history[-1] = f"{history[-1]} {r_note}"
+        rec_hit, rec_lbl = self._record_major_click(retry_step, step.label, r_major, verified_major_clicks, history)
+        return (None, retry_img, rec_hit, rec_lbl)
 
     async def run(
         self, goal: str, probe: ContextProbe, *, mode: ExecutionMode = ExecutionMode.BACKGROUND,
@@ -305,6 +300,8 @@ class VisualActionExecutor:
         """Run a verified screenshot+Native-OS multi-step loop across any desktop or browser app."""
         _ = observe_fn
         resolved_task_id, history = task_id or f"vis-{uuid4().hex[:10]}", []
+        verified_major_clicks: dict[str, int] = {}
+        last_verified_label, prev_step_was_major_click = "", False
         restore_non_hud_focus()
         try:
             for step_idx in range(1, max_steps + 1):
@@ -333,9 +330,15 @@ class VisualActionExecutor:
                         default_msg = "Done" if step.action == "done" else "Needs user input"
                         return AgentRunResult(status="ok", message=step.text or step.reasoning or default_msg, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
                     if step.action == "wait":
+                        prev_step_was_major_click = False
                         await asyncio.sleep(0.5)
                         history.append("Waited 0.5s for UI")
                         continue
+                    if step.action == "scroll" and prev_step_was_major_click and max(verified_major_clicks.values(), default=0) >= 2:
+                        return AgentRunResult(status="ok", message=f"Completed: {last_verified_label}", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
+                    if step.action in _RECROP_CLICK_ACTIONS and (lbl := (step.label or "").strip()) and verified_major_clicks.get(f"{step.action}:{lbl.lower()}", 0) >= 2:
+                        return AgentRunResult(status="ok", message=f"Completed: {lbl}", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
+                    prev_step_was_major_click = False
 
                     logical_xy: tuple[float, float] | None = None
                     if step.x is not None and step.y is not None:
@@ -367,16 +370,8 @@ class VisualActionExecutor:
 
                     target_bounds = ScreenRect(x=max(0.0, logical_xy[0] - 18.0), y=max(0.0, logical_xy[1] - 18.0), width=36.0, height=36.0) if logical_xy is not None else None
                     if target_bounds is not None:
-                        self._emit(OverlayHighlightEvent(
-                            target_id=f"vis-{step_idx}-{b_idx}", bounds=target_bounds,
-                            label=f"[dry-run] {step.label or step.action}" if mode == ExecutionMode.DRY_RUN else (step.label or step.action),
-                            step_index=step_idx, total_steps=max_steps, style="box" if step.action == "type" else "ring",
-                            ttl_ms=self.config.overlay.highlight_ttl_ms,
-                        ))
-                    for early in (
-                        self._check_safety(step, step_idx=step_idx, mode=mode, human_approved=human_approved, history=history, target_bounds=target_bounds),
-                        self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history),
-                    ):
+                        self._emit(OverlayHighlightEvent(target_id=f"vis-{step_idx}-{b_idx}", bounds=target_bounds, label=f"[dry-run] {step.label or step.action}" if mode == ExecutionMode.DRY_RUN else (step.label or step.action), step_index=step_idx, total_steps=max_steps, style="box" if step.action == "type" else "ring", ttl_ms=self.config.overlay.highlight_ttl_ms))
+                    for early in (self._check_safety(step, step_idx=step_idx, mode=mode, human_approved=human_approved, history=history, target_bounds=target_bounds), self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)):
                         if early is not None:
                             return early
 
@@ -396,17 +391,19 @@ class VisualActionExecutor:
                         if self.batch_delay_s > 0:
                             await asyncio.sleep(self.batch_delay_s)
                         after_cap, after_img = self._capture_screen()
-                        changed = self._verify_and_record(before_img=cur_img, after_cap=after_cap, after_img=after_img, logical_xy=logical_xy, task_id=resolved_task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_used)
+                        changed, major_jump, note = self._verify_and_record(before_img=cur_img, after_cap=after_cap, after_img=after_img, logical_xy=logical_xy, task_id=resolved_task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_used)
+                        history[-1] = f"{history[-1]} {note}"
                         cur_img = after_img
-                        if not changed and step.action in _RECROP_CLICK_ACTIONS and step.x is not None and step.y is not None and recrop_used < self.max_recrop_retries:
+                        hit_major, hit_lbl = self._record_major_click(step, "", major_jump, verified_major_clicks, history)
+                        if hit_major:
+                            prev_step_was_major_click, last_verified_label = True, hit_lbl
+                        elif not changed and step.action in _RECROP_CLICK_ACTIONS and step.x is not None and step.y is not None and recrop_used < self.max_recrop_retries:
                             recrop_used += 1
-                            early, cur_img = await self._try_recrop_after_miss(
-                                goal=goal, probe=probe, step=step, active_transform=active_transform, cur_img=cur_img,
-                                step_idx=step_idx, mode=mode, human_approved=human_approved, task_id=resolved_task_id,
-                                epoch=epoch, recrop_attempt=recrop_used, abort_check=abort_check, history=history,
-                            )
+                            early, cur_img, rec_hit, rec_lbl = await self._try_recrop_after_miss(goal=goal, probe=probe, step=step, active_transform=active_transform, cur_img=cur_img, step_idx=step_idx, mode=mode, human_approved=human_approved, task_id=resolved_task_id, epoch=epoch, recrop_attempt=recrop_used, abort_check=abort_check, history=history, verified_major_clicks=verified_major_clicks)
                             if early is not None:
                                 return early
+                            if rec_hit:
+                                prev_step_was_major_click, last_verified_label = True, rec_lbl
                     elif b_idx + 1 < len(batch) and self.batch_delay_s > 0:
                         await asyncio.sleep(self.batch_delay_s)
                 if self.step_delay_s > 0:

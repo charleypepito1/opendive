@@ -24,11 +24,7 @@ from opendive_router.tier0_bilingual import (
     normalize_bilingual_text,
     strip_bilingual_polite_prefix,
 )
-from opendive_router.tier0_fastpath import (
-    TRAILING_PUNCT_RE,
-    collapse_whitespace,
-    should_escalate,
-)
+from opendive_router.tier0_fastpath import TRAILING_PUNCT_RE, collapse_whitespace, should_escalate
 
 BUILTIN_SEARCH_TEMPLATES: dict[str, str] = {
     "google": "https://www.google.com/search?q={query}",
@@ -51,7 +47,7 @@ SET_VOLUME_RE = re.compile(
 )
 
 POLITE_PREFIX_RE = re.compile(
-    r"^(?:(?:hey\s+opendive|opendive|please|can\s+you|could\s+you|would\s+you|will\s+you|go\s+ahead\s+and)\s*,?\s*)+",
+    r"^(?:(?:hey\s+opendive|opendive|actually|wait|hey|okay|ok|please|can\s+you|could\s+you|would\s+you|will\s+you|go\s+ahead\s+and)(?:\s*,\s*|\s+))+",
     flags=re.IGNORECASE,
 )
 
@@ -62,7 +58,7 @@ BROWSER_TAB_FOCUS_RE = re.compile(
 )
 
 SCROLL_RE = re.compile(
-    r"^(?:keep\s+)?(?:scroll(?:ing|ed)?|page)\s+(?:(slowly)\s+)?(down|up)"
+    r"^(?:keep\s+)?(?:(?:scroll(?:ing|ed)?|page)(?:\s+back)?|go\s+back)\s+(?:(slowly)\s+)?(down|up)"
     r"(?:[\s,]+(slowly|a\s+lot(?:\s+more)?|a\s+little(?:\s+more)?|a\s+bit(?:\s+more)?|some\s+more|even\s+more|more|further|slightly|please))*\s*$",
     flags=re.IGNORECASE,
 )
@@ -269,6 +265,17 @@ KNOWN_WEB_SITES: dict[str, str] = {
 OPEN_SITE_RE = re.compile(r"^(?:open|go\s+to|launch|visit|ouvre|va\s+sur)\s+(?:the\s+)?(" + "|".join(KNOWN_WEB_SITES) + r")(?:\.com|\.org|\.tv|\.ai)?$", re.IGNORECASE)
 
 
+def _tier15_plan(
+    *, utterance: str, kind: ActionKind, target: str, summary: str,
+    params: dict[str, object], trigger_source: TriggerSource, risk: RiskTier = RiskTier.GREEN,
+) -> ActionPlan:
+    step = PlannedStep(step_id="step-1", kind=kind, target=target, params=params, summary=summary, risk=risk)
+    return ActionPlan(
+        action_id=_new_action_id(), utterance=utterance, tier=ExecutionTier.TIER1_5, risk=risk,
+        summary=summary, steps=[step], trigger_source=trigger_source, confidence=1.0, margin=1.0,
+    )
+
+
 def match_parametric(
     utterance: str,
     *,
@@ -276,134 +283,56 @@ def match_parametric(
     trigger_source: TriggerSource = TriggerSource.VOICE,
 ) -> ActionPlan | None:
     """Match Tier-1.5 parametric offline commands in < 5 ms, else return ``None``."""
-    cleaned = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).strip()
-    cleaned = cleaned.rstrip("?").strip()
+    cleaned = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).strip().rstrip("?").strip()
     if not cleaned:
         return None
-    normalized = strip_bilingual_polite_prefix(POLITE_PREFIX_RE.sub("", cleaned).strip())
-    if not normalized:
-        normalized = cleaned
+    normalized = strip_bilingual_polite_prefix(POLITE_PREFIX_RE.sub("", cleaned).strip()) or cleaned
 
     # 0. Exact viewport tab/zoom shortcuts FIRST ("open a new tab", "next tab", "close tab", "zoom in")
     # so "open a new tab" never gets captured as a tab-search query ("a new").
-    vp = VIEWPORT_SHORTCUTS.get(normalized.lower()) or BILINGUAL_VIEWPORT_SHORTCUTS.get(
-        normalize_bilingual_text(normalized)
-    )
+    vp = VIEWPORT_SHORTCUTS.get(normalized.lower()) or BILINGUAL_VIEWPORT_SHORTCUTS.get(normalize_bilingual_text(normalized))
     if vp is not None:
         cmd_key, summary = vp
-        step = PlannedStep(
-            step_id="step-1",
-            kind=ActionKind.WINDOW_MANAGE,
-            target=cmd_key,
-            params={"command": cmd_key},
-            summary=summary,
-            risk=RiskTier.GREEN,
-        )
-        return ActionPlan(
-            action_id=_new_action_id(),
-            utterance=utterance,
-            tier=ExecutionTier.TIER1_5,
-            risk=RiskTier.GREEN,
-            summary=summary,
-            steps=[step],
-            trigger_source=trigger_source,
-            confidence=1.0,
-            margin=1.0,
+        return _tier15_plan(
+            utterance=utterance, kind=ActionKind.WINDOW_MANAGE, target=cmd_key, summary=summary,
+            params={"command": cmd_key}, trigger_source=trigger_source,
         )
 
     # 0a. Open/switch to an already-open browser tab on screen (e.g. "can you open the youtube tab").
     tab_match = BROWSER_TAB_FOCUS_RE.match(normalized)
-    if tab_match is not None and not any(m in normalized.lower() for m in (" and ", " then ")):
-        tab_query = tab_match.group(1).strip()
-        if tab_query:
-            summary = f"Switch to {tab_query} tab"
-            step = PlannedStep(
-                step_id="step-1",
-                kind=ActionKind.FOCUS_WINDOW,
-                target=tab_query,
-                params={"command": "focus_tab", "tab_query": tab_query},
-                summary=summary,
-                risk=RiskTier.GREEN,
-            )
-            return ActionPlan(
-                action_id=_new_action_id(),
-                utterance=utterance,
-                tier=ExecutionTier.TIER1_5,
-                risk=RiskTier.GREEN,
-                summary=summary,
-                steps=[step],
-                trigger_source=trigger_source,
-                confidence=1.0,
-                margin=1.0,
-            )
+    if tab_match is not None and not any(m in normalized.lower() for m in (" and ", " then ")) and (tab_query := tab_match.group(1).strip()):
+        return _tier15_plan(
+            utterance=utterance, kind=ActionKind.FOCUS_WINDOW, target=tab_query, summary=f"Switch to {tab_query} tab",
+            params={"command": "focus_tab", "tab_query": tab_query}, trigger_source=trigger_source,
+        )
 
-    # 0b. Instant viewport scroll ("can you scroll down", "scroll down more", "scroll slowly down").
+    # 0b. Instant viewport scroll ("can you scroll down", "scroll back up", "go back up", "scroll slowly down").
     scroll_match = SCROLL_RE.match(normalized)
     if scroll_match is not None:
         lower_norm = normalized.lower()
         direction = scroll_match.group(2).lower()
         if "slowly" in lower_norm:
-            summary = f"Slow-scroll {direction}"
-            step = PlannedStep(
-                step_id="step-1",
-                kind=ActionKind.WINDOW_MANAGE,
-                target=direction,
-                params={"command": "slow_scroll", "direction": direction, "steps": 14},
-                summary=summary,
-                risk=RiskTier.GREEN,
+            return _tier15_plan(
+                utterance=utterance, kind=ActionKind.WINDOW_MANAGE, target=direction, summary=f"Slow-scroll {direction}",
+                params={"command": "slow_scroll", "direction": direction, "steps": 14}, trigger_source=trigger_source,
             )
+        if "a lot" in lower_norm or "way" in lower_norm:
+            amount = 2160  # 18 notches (~full page)
+        elif "little" in lower_norm or "bit" in lower_norm or "slightly" in lower_norm:
+            amount = 480   # 4 notches
         else:
-            if "a lot" in lower_norm or "way" in lower_norm:
-                amount = 2160  # 18 notches (~full page)
-            elif "little" in lower_norm or "bit" in lower_norm or "slightly" in lower_norm:
-                amount = 480   # 4 notches
-            else:
-                amount = 960   # 8 notches (~half a viewport on Windows/Chrome)
-            summary = f"Scroll {direction}"
-            step = PlannedStep(
-                step_id="step-1",
-                kind=ActionKind.WINDOW_MANAGE,
-                target=direction,
-                params={"command": "scroll", "direction": direction, "amount": amount},
-                summary=summary,
-                risk=RiskTier.GREEN,
-            )
-        return ActionPlan(
-            action_id=_new_action_id(),
-            utterance=utterance,
-            tier=ExecutionTier.TIER1_5,
-            risk=RiskTier.GREEN,
-            summary=summary,
-            steps=[step],
-            trigger_source=trigger_source,
-            confidence=1.0,
-            margin=1.0,
+            amount = 960   # 8 notches (~half a viewport on Windows/Chrome)
+        return _tier15_plan(
+            utterance=utterance, kind=ActionKind.WINDOW_MANAGE, target=direction, summary=f"Scroll {direction}",
+            params={"command": "scroll", "direction": direction, "amount": amount}, trigger_source=trigger_source,
         )
 
     # 1. Volume level pattern (`set volume to <0..100>%`, including polite prefixes).
-    vol_match = SET_VOLUME_RE.match(normalized)
-    if vol_match is not None:
-        raw_level = int(vol_match.group(1))
-        level = max(0, min(100, raw_level))
-        summary = f"Set volume to {level}%"
-        step = PlannedStep(
-            step_id="step-1",
-            kind=ActionKind.VOLUME_CONTROL,
-            target=str(level),
-            params={"command": "set", "level": level},
-            summary=summary,
-            risk=RiskTier.GREEN,
-        )
-        return ActionPlan(
-            action_id=_new_action_id(),
-            utterance=utterance,
-            tier=ExecutionTier.TIER1_5,
-            risk=RiskTier.GREEN,
-            summary=summary,
-            steps=[step],
-            trigger_source=trigger_source,
-            confidence=1.0,
-            margin=1.0,
+    if (vol_match := SET_VOLUME_RE.match(normalized)) is not None:
+        level = max(0, min(100, int(vol_match.group(1))))
+        return _tier15_plan(
+            utterance=utterance, kind=ActionKind.VOLUME_CONTROL, target=str(level), summary=f"Set volume to {level}%",
+            params={"command": "set", "level": level}, trigger_source=trigger_source,
         )
 
     # 1b. Direct website open (`open YouTube`, `Can you open YouTube?`, `ouvre YouTube`).
@@ -411,46 +340,27 @@ def match_parametric(
     if site_match is not None and not any(m in normalized.lower() for m in (" and ", " then ", " et ", " puis ")):
         site_key = site_match.group(1).lower()
         url = KNOWN_WEB_SITES[site_key]
-        step = PlannedStep(step_id="step-1", kind=ActionKind.WEB_SEARCH, target=url, params={"site": site_key, "url": url}, summary=f"Open {site_key}", risk=RiskTier.GREEN)
-        return ActionPlan(action_id=_new_action_id(), utterance=utterance, tier=ExecutionTier.TIER1_5, risk=RiskTier.GREEN, summary=f"Open {site_key}", steps=[step], trigger_source=trigger_source, confidence=1.0, margin=1.0)
+        return _tier15_plan(
+            utterance=utterance, kind=ActionKind.WEB_SEARCH, target=url, summary=f"Open {site_key}",
+            params={"site": site_key, "url": url}, trigger_source=trigger_source,
+        )
 
     if should_escalate(utterance):
         return match_bilingual_parametric(utterance, macros=macros, trigger_source=trigger_source)
 
     # 2. User-defined `open_url_template` macros.
-    if macros is not None:
-        macro_plan = _match_user_template_macro(utterance, cleaned, macros, trigger_source)
-        if macro_plan is not None:
-            return macro_plan
+    if macros is not None and (macro_plan := _match_user_template_macro(utterance, cleaned, macros, trigger_source)) is not None:
+        return macro_plan
 
     # 3. Built-in parametric web search grammar.
-    search_match = BUILTIN_SEARCH_RE.match(cleaned)
-    if search_match is not None:
-        site = search_match.group(1).lower()
-        query = search_match.group(2).strip()
+    if (search_match := BUILTIN_SEARCH_RE.match(cleaned)) is not None:
+        site, query = search_match.group(1).lower(), search_match.group(2).strip()
         if not query:
             return None
-        template = BUILTIN_SEARCH_TEMPLATES[site]
-        url = template.replace("{query}", quote_plus(query))
-        summary = f"Search {site} for {query}"
-        step = PlannedStep(
-            step_id="step-1",
-            kind=ActionKind.WEB_SEARCH,
-            target=url,
-            params={"site": site, "query": query},
-            summary=summary,
-            risk=RiskTier.GREEN,
-        )
-        return ActionPlan(
-            action_id=_new_action_id(),
-            utterance=utterance,
-            tier=ExecutionTier.TIER1_5,
-            risk=RiskTier.GREEN,
-            summary=summary,
-            steps=[step],
-            trigger_source=trigger_source,
-            confidence=1.0,
-            margin=1.0,
+        url = BUILTIN_SEARCH_TEMPLATES[site].replace("{query}", quote_plus(query))
+        return _tier15_plan(
+            utterance=utterance, kind=ActionKind.WEB_SEARCH, target=url, summary=f"Search {site} for {query}",
+            params={"site": site, "query": query}, trigger_source=trigger_source,
         )
 
     return match_bilingual_parametric(utterance, macros=macros, trigger_source=trigger_source)

@@ -118,24 +118,36 @@
     // Auto-detect Tap (<250 ms = toggle + "thank you") vs Hold (>=250 ms = Push-to-Talk)
     // without stealing foreground focus from Chrome or the active desktop app.
     let armedByThisPress = false;
+    let bargeInPress = false;
     tauriEvent?.listen("hotkey-ctrl-space", () => {
       const current = hud.getState();
       if (current.daemonState === "IDLE") {
         armedByThisPress = true;
+        bargeInPress = false;
         client.sendVoiceTrigger("arm");
       } else if (current.daemonState === "ARMED") {
         armedByThisPress = false;
+        bargeInPress = false;
         client.sendVoiceTrigger("toggle");
+      } else if (current.daemonState === "EXECUTING" || current.daemonState === "ROUTING") {
+        client.sendAbortRequest("hotkey");
+        armedByThisPress = true;
+        bargeInPress = true;
+        client.sendVoiceTrigger("arm");
       } else {
         armedByThisPress = false;
+        bargeInPress = false;
         client.sendAbortRequest("hotkey");
       }
     });
     tauriEvent?.listen("hotkey-ctrl-space-release", ({ payload }) => {
       if (payload === "ptt_release" && armedByThisPress) {
         client.sendVoiceTrigger("ptt_release");
+      } else if (payload === "tap" && bargeInPress) {
+        client.sendVoiceTrigger("cancel");
       }
       armedByThisPress = false;
+      bargeInPress = false;
     });
     const tauriInvoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
     tauriEvent?.listen("tray-show-hud", () => {

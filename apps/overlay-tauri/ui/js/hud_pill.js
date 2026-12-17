@@ -341,6 +341,7 @@ function createHud(stage, client, timers = window) {
       case "runtime_settings": rt = { ...rt, ...event }; break;
       case "tier0_flash":
       case "action_result": {
+        if (event.type === "action_result" && event.status === "cancelled" && (state === "ARMED" || state === "ROUTING" || state === "EXECUTING")) return;
         if (pending && event.action_id === pending.action_id) clearConfirm();
         if (planCtrl?.getPlan()?.approval_id === event.action_id) planCtrl.clearPlan();
         if (event.type === "action_result") finished = true;

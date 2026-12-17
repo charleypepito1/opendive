@@ -7,8 +7,8 @@ import atexit
 import contextlib
 import threading
 import time
-from collections.abc import Coroutine, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Coroutine, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
@@ -139,7 +139,11 @@ def shutdown_daemon_loop(*, timeout_s: float = 2.0) -> None:
         thread.join(timeout=timeout_s)
 
 
-def run_coro_sync[T](coro: Coroutine[Any, Any, T]) -> T:
+def run_coro_sync[T](
+    coro: Coroutine[Any, Any, T],
+    *,
+    on_future: Callable[[Future[T]], None] | None = None,
+) -> T:
     """Run an async coroutine on the persistent daemon event loop so supervisors stay alive."""
     daemon_loop = get_daemon_loop()
     running: asyncio.AbstractEventLoop | None = None
@@ -150,8 +154,14 @@ def run_coro_sync[T](coro: Coroutine[Any, Any, T]) -> T:
     if running is daemon_loop:
         # Re-entrant synchronous call from inside the daemon loop thread: avoid self-deadlock.
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="opendive-reentrant") as pool:
-            return pool.submit(asyncio.run, coro).result()
-    return asyncio.run_coroutine_threadsafe(coro, daemon_loop).result()
+            fut = pool.submit(asyncio.run, coro)
+            if on_future is not None:
+                on_future(fut)
+            return fut.result()
+    fut = asyncio.run_coroutine_threadsafe(coro, daemon_loop)
+    if on_future is not None:
+        on_future(fut)
+    return fut.result()
 
 
 def build_escalated_plan(

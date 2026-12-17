@@ -54,31 +54,12 @@ DEFAULT_GEMINI_VISION_MODEL = "gemini-2.5-flash"
 DEFAULT_OPENROUTER_VISION_MODEL = "openai/gpt-6.1-terra"
 
 VisualActionKind = Literal[
-    "click",
-    "double_click",
-    "right_click",
-    "type",
-    "press",
-    "scroll",
-    "slow_scroll",
-    "open_url",
-    "focus_tab",
-    "read_clipboard",
-    "wait",
-    "ask_user",
-    "done",
+    "click", "double_click", "right_click", "type", "press", "scroll", "slow_scroll",
+    "open_url", "focus_tab", "read_clipboard", "wait", "ask_user", "done",
 ]
 
 _VISION_MODEL_HINTS: tuple[str, ...] = (
-    "vl",
-    "vision",
-    "llava",
-    "minicpm-v",
-    "gemma3",
-    "pixtral",
-    "moondream",
-    "qwen2.5vl",
-    "qwen3-vl",
+    "vl", "vision", "llava", "minicpm-v", "gemma3", "pixtral", "moondream", "qwen2.5vl", "qwen3-vl",
 )
 
 VISUAL_PLANNER_SYSTEM_PROMPT = (
@@ -94,6 +75,9 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     '"text": string|null, "direction": "down"|"up"|null, "amount": integer|null, '
     '"submit": boolean, "label": string, "reasoning": string, "is_destructive_ui": boolean}.\n'
     "Guidelines:\n"
+    "- Check 'Completed steps so far' (including '[VERIFIED: major screen/page transition]' vs '[NO visual change]') BEFORE picking another action.\n"
+    "- Clicking a link, video timestamp/chapter, or nav button often jumps/scrolls the page away from the list you clicked (e.g. YouTube jumps back to the video player). If '[VERIFIED: major screen/page transition]' appears for your target click and the goal is now satisfied, emit action='done' immediately—do NOT scroll back to re-click it.\n"
+    "- Only retry a click if history says '[NO visual change]' OR you clearly see on screen that the wrong item/timestamp opened.\n"
     "- For opening a new browser tab, use action='press', text='ctrl+t'.\n"
     "- For clicking visible items/videos/buttons on screen, give accurate [0,1000] x,y coordinates (and target_ref if listed).\n"
     "- For 'scroll slowly' / reading comments, use action='slow_scroll', direction='down', amount=12.\n"
@@ -267,43 +251,21 @@ def _parse_visual_step_json(raw: str) -> VisualPlanStep:
 
 
 def _run_codex_exec_sync(
-    codex_bin: str,
-    model: str,
-    screenshot_png: bytes,
-    full_prompt: str,
-    timeout_s: float,
+    codex_bin: str, model: str, screenshot_png: bytes, full_prompt: str, timeout_s: float,
 ) -> str:
     """Invoke ``codex exec`` headlessly with a temporary screenshot deleted immediately in ``finally``."""
     tmp_dir = Path(tempfile.mkdtemp(prefix="opendive-codex-"))
-    img_path = tmp_dir / "screen.png"
-    out_path = tmp_dir / "last_msg.txt"
+    img_path, out_path = tmp_dir / "screen.png", tmp_dir / "last_msg.txt"
     try:
         img_path.write_bytes(screenshot_png)
         cmd = [
-            codex_bin,
-            "exec",
-            "-m",
-            model,
-            "-i",
-            str(img_path),
-            "--ephemeral",
-            "--sandbox",
-            "read-only",
-            "--skip-git-repo-check",
-            "-c",
-            "model_reasoning_effort=none",
-            "-o",
-            str(out_path),
-            "-",
+            codex_bin, "exec", "-m", model, "-i", str(img_path),
+            "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check",
+            "-c", "model_reasoning_effort=none", "-o", str(out_path), "-",
         ]
         kwargs: dict[str, Any] = {
-            "input": full_prompt,
-            "capture_output": True,
-            "text": True,
-            "encoding": "utf-8",
-            "errors": "replace",
-            "timeout": timeout_s,
-            "check": False,
+            "input": full_prompt, "capture_output": True, "text": True,
+            "encoding": "utf-8", "errors": "replace", "timeout": timeout_s, "check": False,
         }
         if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -386,28 +348,16 @@ class VisualPlannerClient:
                 try:
                     codex = get_shared_codex_client(ep.url)
                     raw_text = await codex.run_visual_turn(
-                        model=ep.model,
-                        system_prompt=VISUAL_PLANNER_SYSTEM_PROMPT,
-                        user_prompt=user_prompt,
-                        image_bytes=screenshot_png,
-                        image_mime=image_mime,
-                        timeout_s=self.timeout_s,
+                        model=ep.model, system_prompt=VISUAL_PLANNER_SYSTEM_PROMPT, user_prompt=user_prompt,
+                        image_bytes=screenshot_png, image_mime=image_mime, timeout_s=self.timeout_s,
                     )
                 except CodexAppServerError:
                     raw_text = ""
             if not raw_text:
                 full_prompt = f"{VISUAL_PLANNER_SYSTEM_PROMPT}\n\n{user_prompt}"
-                raw_text = await asyncio.to_thread(
-                    _run_codex_exec_sync, ep.url, ep.model, screenshot_png, full_prompt, self.timeout_s
-                )
+                raw_text = await asyncio.to_thread(_run_codex_exec_sync, ep.url, ep.model, screenshot_png, full_prompt, self.timeout_s)
             steps = _parse_visual_steps_json(raw_text)
-            return VisualPlanOutcome(
-                step=steps[0],
-                steps=steps,
-                provider=ep.provider,
-                model=ep.model,
-                latency_ms=(time.perf_counter() - t0) * 1000.0,
-            )
+            return VisualPlanOutcome(step=steps[0], steps=steps, provider=ep.provider, model=ep.model, latency_ms=(time.perf_counter() - t0) * 1000.0)
 
         b64 = base64.b64encode(screenshot_png).decode("ascii")
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -420,34 +370,21 @@ class VisualPlannerClient:
 
         if ep.wire_format == "anthropic":
             payload: dict[str, Any] = {
-                "model": ep.model,
-                "max_tokens": 450,
-                "temperature": 0.0,
-                "system": VISUAL_PLANNER_SYSTEM_PROMPT,
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "image", "source": {"type": "base64", "media_type": image_mime, "data": b64}},
-                            {"type": "text", "text": user_prompt},
-                        ],
-                    }
-                ],
+                "model": ep.model, "max_tokens": 450, "temperature": 0.0, "system": VISUAL_PLANNER_SYSTEM_PROMPT,
+                "messages": [{"role": "user", "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": image_mime, "data": b64}},
+                    {"type": "text", "text": user_prompt},
+                ]}],
             }
         else:
             payload = {
-                "model": ep.model,
-                "max_tokens": 450,
-                "temperature": 0.0,
+                "model": ep.model, "max_tokens": 450, "temperature": 0.0,
                 "messages": [
                     {"role": "system", "content": VISUAL_PLANNER_SYSTEM_PROMPT},
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": user_prompt},
-                            {"type": "image_url", "image_url": {"url": f"data:{image_mime};base64,{b64}"}},
-                        ],
-                    },
+                    {"role": "user", "content": [
+                        {"type": "text", "text": user_prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:{image_mime};base64,{b64}"}},
+                    ]},
                 ],
             }
             if ep.provider == "openai" and "terra" in ep.model.lower():
@@ -463,9 +400,7 @@ class VisualPlannerClient:
         body = resp.json()
         if ep.wire_format == "anthropic":
             blocks = body.get("content", [])
-            raw_text = "\n".join(
-                str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text"
-            )
+            raw_text = "\n".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text")
         else:
             raw_text = str(body["choices"][0]["message"]["content"])
         steps = _parse_visual_steps_json(raw_text)
@@ -473,17 +408,8 @@ class VisualPlannerClient:
 
 
 __all__ = [
-    "DEFAULT_ANTHROPIC_VISION_MODEL",
-    "DEFAULT_CODEX_VISION_MODEL",
-    "DEFAULT_GEMINI_VISION_MODEL",
-    "DEFAULT_OPENAI_VISION_MODEL",
-    "DEFAULT_OPENROUTER_VISION_MODEL",
-    "VISUAL_PLANNER_SYSTEM_PROMPT",
-    "VisionEndpoint",
-    "VisualActionKind",
-    "VisualPlanOutcome",
-    "VisualPlanStep",
-    "VisualPlannerClient",
-    "find_codex_binary",
-    "resolve_vision_planner_endpoint",
+    "DEFAULT_ANTHROPIC_VISION_MODEL", "DEFAULT_CODEX_VISION_MODEL", "DEFAULT_GEMINI_VISION_MODEL",
+    "DEFAULT_OPENAI_VISION_MODEL", "DEFAULT_OPENROUTER_VISION_MODEL", "VISUAL_PLANNER_SYSTEM_PROMPT",
+    "VisionEndpoint", "VisualActionKind", "VisualPlanOutcome", "VisualPlanStep",
+    "VisualPlannerClient", "find_codex_binary", "resolve_vision_planner_endpoint",
 ]

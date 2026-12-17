@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
+import re
 import time
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
@@ -45,24 +48,23 @@ if TYPE_CHECKING:
 _MCP_KINDS = frozenset({ActionKind.MCP_DESKTOP, ActionKind.MCP_BROWSER, ActionKind.VISION_GROUND})
 VOICE_TRIGGER_SOURCES = frozenset({TriggerSource.VOICE, TriggerSource.CLAP, TriggerSource.HOTKEY, TriggerSource.WAKEWORD})
 _EXPLICIT_TRIGGERS = frozenset({TriggerSource.HOTKEY, TriggerSource.CLAP, TriggerSource.TYPED, TriggerSource.CLI})
+_STANDALONE_GOODBYE_RE = re.compile(r"^(?:thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks(?:\s+a\s+lot)?|merci(?:\s+(?:beaucoup|bien))?)[.!?\s]*$", flags=re.IGNORECASE)
 
 
 def _clear_pending(daemon: HeadlessDaemon) -> None:
-    daemon.pending_confirmation = None
-    daemon._pending_gated_step = None
-    daemon._pending_approval_id = None
+    daemon.pending_confirmation = daemon._pending_gated_step = daemon._pending_approval_id = None
 
 
 def normalize_utterance_text(text: str, trigger_source: TriggerSource) -> tuple[str, bool]:
     """Strip trailing EN/FR goodbye cues ONLY for voice triggers, preserving typed/CLI literals."""
     if trigger_source in VOICE_TRIGGER_SOURCES:
+        if _STANDALONE_GOODBYE_RE.match(text.strip()):
+            return ("", True)
         from opendive_audio.speech_branch import strip_goodbye_word
         from opendive_router.tier0_bilingual import strip_bilingual_goodbye
 
         cleaned, stripped = strip_goodbye_word(text)
-        if stripped:
-            return (cleaned, True)
-        return strip_bilingual_goodbye(text, trigger_source=trigger_source)
+        return (cleaned, True) if stripped else strip_bilingual_goodbye(text, trigger_source=trigger_source)
     return (text.strip(), False)
 
 
@@ -81,11 +83,7 @@ def pause_for_confirmation(
     first_step = plan.steps[0] if plan.steps else None
     op = getattr(pending_step, "action", None) or (first_step.kind.value if first_step else "execute")
     target = getattr(pending_step, "target_ref", None) or (first_step.target if first_step else plan.utterance)
-    approval = daemon.control_plane.issue_approval(
-        task_id=plan.action_id, op=str(op), target=str(target), risk=risk,
-        params={"op": str(op), "target": str(target), "summary": plan.summary}, precondition=decision.reason,
-        scope=probe.active_app or "desktop", pending_change=plan.summary, verified_evidence=verified_evidence, approval_id=plan.action_id,
-    )
+    approval = daemon.control_plane.issue_approval(task_id=plan.action_id, op=str(op), target=str(target), risk=risk, params={"op": str(op), "target": str(target), "summary": plan.summary}, precondition=decision.reason, scope=probe.active_app or "desktop", pending_change=plan.summary, verified_evidence=verified_evidence, approval_id=plan.action_id)
     daemon._pending_approval_id = approval.approval_id
     daemon._emit(ConfirmRequestEvent(action_id=plan.action_id, risk="red" if risk == RiskTier.RED else "yellow", title=f"Confirm {risk.value} action", summary=plan.summary, details=decision.reason, countdown_ms=decision.veto_countdown_ms, target_bounds=target_bounds))
     if risk == RiskTier.RED:
@@ -112,15 +110,9 @@ def execute_gated_step_direct(
             async def _dispatch_once() -> tuple[bool, str, ExecutionTier]:
                 obs = await loop.observe(pending.probe)
                 if getattr(gated_step, "action", "") == "vision_fallback":
-                    return await dispatch_vision_step(
-                        gated_step, pending.probe, daemon.execution_mode, config=daemon.config,
-                        change_gate=loop.change_gate, ocu=await loop._ensure_ocu(), emit=daemon._emit,
-                    )
+                    return await dispatch_vision_step(gated_step, pending.probe, daemon.execution_mode, config=daemon.config, change_gate=loop.change_gate, ocu=await loop._ensure_ocu(), emit=daemon._emit)
                 pw = await loop._ensure_playwright() if (obs.source == "dom" or getattr(gated_step, "action", "") == "navigate") else None
-                return await dispatch_mcp_step(
-                    gated_step, pending.probe, obs, daemon.execution_mode,
-                    ocu=await loop._ensure_ocu(), playwright=pw,
-                )
+                return await dispatch_mcp_step(gated_step, pending.probe, obs, daemon.execution_mode, ocu=await loop._ensure_ocu(), playwright=pw)
             ok, msg, step_tier = run_coro_sync(_dispatch_once())
     finally:
         if daemon.input_guard is not None:
@@ -167,12 +159,7 @@ def handle_confirm_red(
     decision = check_plan_safety(pending.plan, pending.probe, daemon.config.safety, human_approved=True)
     task_id = approval.task_id if approval is not None else pending.action_id
     check_epoch = epoch if epoch is not None else (approval.epoch if approval is not None else cp.current_epoch(task_id))
-    gate_dec = cp.gate.authorize(
-        task_id, check_epoch, op=approval.op if approval else "confirm_red",
-        target=approval.target if approval else pending.plan.utterance,
-        blindfold_blocked=decision.blocked_by_blindfold, approval_id=action_id,
-        requires_approval=True, risk=RiskTier.RED, now_ms=now_ms, redeem=True,
-    )
+    gate_dec = cp.gate.authorize(task_id, check_epoch, op=approval.op if approval else "confirm_red", target=approval.target if approval else pending.plan.utterance, blindfold_blocked=decision.blocked_by_blindfold, approval_id=action_id, requires_approval=True, risk=RiskTier.RED, now_ms=now_ms, redeem=True)
     if not gate_dec.allowed:
         if gate_dec.reason_code != "held_by_user":
             _clear_pending(daemon)
@@ -204,25 +191,34 @@ def run_live_agent_controlled(
         daemon._emit(daemon.fsm.begin_executing(resolved_id, risk=RiskTier.RED if human_approved else RiskTier.GREEN, human_approved=human_approved))
     if daemon.input_guard is not None:
         daemon.input_guard.activate()
+    active_fut: concurrent.futures.Future[Any] | None = None
+
+    def _register_future(fut: concurrent.futures.Future[Any]) -> None:
+        nonlocal active_fut
+        active_fut = fut
+        daemon._active_future = fut
+        if not daemon.control_plane.is_epoch_current(resolved_id, ep.epoch):
+            fut.cancel()
+
     try:
         coro = (
             daemon.agent_loop.run_qa(utterance, probe, guide_highlight=(daemon.execution_mode == ExecutionMode.GUIDE))
             if tier == ExecutionTier.QA
-            else daemon.agent_loop.run_task(
-                utterance, probe, mode=daemon.execution_mode,
-                abort_check=lambda: daemon.fsm.state != DaemonState.EXECUTING or not daemon.control_plane.is_epoch_current(resolved_id, ep.epoch),
-                human_approved=human_approved,
-            )
+            else daemon.agent_loop.run_task(utterance, probe, mode=daemon.execution_mode, abort_check=lambda: daemon.fsm.state != DaemonState.EXECUTING or not daemon.control_plane.is_epoch_current(resolved_id, ep.epoch), human_approved=human_approved)
         )
-        res: AgentRunResult = run_coro_sync(coro)
+        res: AgentRunResult = run_coro_sync(coro, on_future=_register_future)
+    except (asyncio.CancelledError, concurrent.futures.CancelledError):
+        res = AgentRunResult(status="aborted", message="Aborted by user", tier=tier, steps_taken=0, history=[])
     finally:
-        if daemon.input_guard is not None:
+        if active_fut is not None and daemon._active_future is active_fut:
+            daemon._active_future = None
+        if daemon.input_guard is not None and daemon._active_task_id in {None, resolved_id}:
             daemon.input_guard.deactivate()
 
     for hist in res.history:
         daemon.control_plane.record_completed_step(resolved_id, hist)
     total_ms = stt_ms + (time.perf_counter() - started) * 1000.0
-    if res.status == "needs_confirmation":
+    if res.status == "needs_confirmation" and daemon._active_task_id in {None, resolved_id}:
         if daemon.fsm.state == DaemonState.EXECUTING:
             daemon._emit(daemon.fsm.steer_mid_task("needs_red_confirm"))
         red_plan = build_escalated_plan(utterance, tier=res.tier, risk=RiskTier.RED, trigger_source=trigger_source, summary=res.message, requires_confirmation=True)
@@ -230,11 +226,13 @@ def run_live_agent_controlled(
         return pause_for_confirmation(daemon, red_plan, dec, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, target_bounds=res.target_bounds, pending_step=res.pending_step, verified_evidence="; ".join(res.history[-3:]))
     if daemon.fsm.state == DaemonState.HELD:
         return DispatchOutcome(status="aborted", state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message="held_by_user", total_ms=total_ms)
-    if daemon.fsm.state == DaemonState.EXECUTING:
+    if daemon.fsm.state == DaemonState.EXECUTING and daemon._active_task_id in {None, resolved_id}:
         daemon._emit(daemon.fsm.complete(res.status))
-    evt_status: Literal["ok", "cancelled", "rejected", "error"] = "ok" if res.status in {"ok", "dry_run"} else ("cancelled" if res.status == "aborted" else ("rejected" if res.status == "blocked" else "error"))
-    daemon._emit(ActionResultEvent(action_id=resolved_id, status=evt_status, message=res.message, tier=res.tier, latency_ms=max(0.0, total_ms)))
-    daemon.recent_actions.append(res.message)
+    superseded = daemon.fsm.state != DaemonState.IDLE or (daemon._active_task_id is not None and daemon._active_task_id != resolved_id)
+    if not (res.status == "aborted" and superseded):
+        evt_status: Literal["ok", "cancelled", "rejected", "error"] = "ok" if res.status in {"ok", "dry_run"} else ("cancelled" if res.status == "aborted" else ("rejected" if res.status == "blocked" else "error"))
+        daemon._emit(ActionResultEvent(action_id=resolved_id, status=evt_status, message=res.message, tier=res.tier, latency_ms=max(0.0, total_ms)))
+        daemon.recent_actions.append(res.message)
     out_status: Literal["executed", "rejected", "aborted"] = "executed" if res.status in {"ok", "dry_run"} else ("aborted" if res.status == "aborted" else "rejected")
     return DispatchOutcome(status=out_status, state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message=res.message, total_ms=total_ms)
 
@@ -251,7 +249,7 @@ def execute_verified_plan(
     t_exec = time.perf_counter()
     res = AdapterResult(ok=True, code="dry_run" if daemon.dry_run else "approved_handoff", message=f"Approved execution: {plan.summary}") if all(step.kind in _MCP_KINDS for step in plan.steps) else execute_plan(plan, daemon.adapter, dry_run=daemon.dry_run)
     exec_ms, total_ms = (time.perf_counter() - t_exec) * 1000.0, stt_ms + (time.perf_counter() - started) * 1000.0
-    if daemon.fsm.state != DaemonState.EXECUTING:
+    if daemon.fsm.state != DaemonState.EXECUTING or (daemon._active_task_id is not None and daemon._active_task_id != plan.action_id):
         return DispatchOutcome(status="aborted", state=daemon.fsm.state, action_id=plan.action_id, tier=plan.tier.value, message="aborted_during_execution", result=res, plan=plan, total_ms=total_ms)
     daemon.recent_actions.append(plan.summary)
     if res.ok:
@@ -279,11 +277,7 @@ def finish_routing(
         from opendive_daemon.local_llm_manager import diagnose_router_readiness
 
         readiness = diagnose_router_readiness(daemon.config)
-        hud_msg = (
-            f'Heard "{utterance}" - {readiness.title}. {readiness.action_hint}'.strip()
-            if not readiness.ready
-            else f'Heard "{utterance}" - add an AI router in Tray -> Setup, or try "open notepad" / "volume up"'
-        )
+        hud_msg = f'Heard "{utterance}" - {readiness.title}. {readiness.action_hint}'.strip() if not readiness.ready else f'Heard "{utterance}" - add an AI router in Tray -> Setup, or try "open notepad" / "volume up"'
         evt_status: Literal["ok", "cancelled", "rejected", "error"] = "rejected"
     elif status == "escalated":
         hud_msg, evt_status = f'Heard "{utterance}" -> routed to {tier}', "ok"
@@ -319,10 +313,7 @@ def _pause_destructive_if_needed(
     destructive, rule_name = is_destructive_utterance(cleaned)
     if not destructive:
         return None
-    red_plan = build_escalated_plan(
-        cleaned, tier=ExecutionTier.TIER2, risk=RiskTier.RED, trigger_source=trigger_source,
-        summary=f"Destructive command ({rule_name}): {cleaned}", requires_confirmation=True,
-    )
+    red_plan = build_escalated_plan(cleaned, tier=ExecutionTier.TIER2, risk=RiskTier.RED, trigger_source=trigger_source, summary=f"Destructive command ({rule_name}): {cleaned}", requires_confirmation=True)
     decision = check_plan_safety(red_plan, probe, daemon.config.safety)
     return daemon._pause_for_confirmation(red_plan, decision, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
 
@@ -448,8 +439,4 @@ def _dispatch_via_systemone_client(
     return daemon._finish_routing(status="escalated", reason=decision.reason, utterance=cleaned, tier=tier.value, stt_ms=stt_ms, router_ms=router_ms, started=started, stage="escalated", decision=decision)
 
 
-__all__ = [
-    "VOICE_TRIGGER_SOURCES", "dispatch_fastpath", "dispatch_systemone", "dispatch_whyline_query",
-    "execute_gated_step_direct", "execute_verified_plan", "finish_routing", "handle_confirm_red",
-    "normalize_utterance_text", "pause_for_confirmation", "run_live_agent_controlled",
-]
+__all__ = ["VOICE_TRIGGER_SOURCES", "dispatch_fastpath", "dispatch_systemone", "dispatch_whyline_query", "execute_gated_step_direct", "execute_verified_plan", "finish_routing", "handle_confirm_red", "normalize_utterance_text", "pause_for_confirmation", "run_live_agent_controlled"]

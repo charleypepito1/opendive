@@ -53,7 +53,10 @@ QUESTION_PREFIX_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
-CANCEL_COMMANDS: frozenset[str] = frozenset({"stop", "cancel", "abort", "never mind", "nevermind"})
+CANCEL_COMMANDS: frozenset[str] = frozenset({
+    "stop", "cancel", "abort", "never mind", "nevermind",
+    "that's good", "all good", "you're good", "that's enough", "c'est bon", "arrête",
+})
 
 MEDIA_COMMANDS: dict[str, tuple[str, str]] = {
     "pause": ("pause", "Pause media playback"),
@@ -402,17 +405,17 @@ def match_tier0(
             summary=f"Dictate: {preview}", risk=RiskTier.YELLOW,
             params={"text": text}, trigger_source=trigger_source,
         )
-    if should_escalate(utterance):
-        return match_bilingual_tier0(
-            utterance, macros=macros, apps=apps, trigger_source=trigger_source, min_score=min_score
-        )
-    cmd = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).strip().lower()
+    cmd = TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)).replace("\u2019", "'").strip().lower()
     if not cmd:
         return None
     if cmd in CANCEL_COMMANDS:
         return _single_step_plan(
             utterance=utterance, kind=ActionKind.CANCEL, target="active_task",
             summary="Cancel active task", params={"command": cmd}, trigger_source=trigger_source,
+        )
+    if should_escalate(utterance):
+        return match_bilingual_tier0(
+            utterance, macros=macros, apps=apps, trigger_source=trigger_source, min_score=min_score
         )
     if cmd in MEDIA_COMMANDS:
         media_cmd, summary = MEDIA_COMMANDS[cmd]

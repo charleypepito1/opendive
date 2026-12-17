@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import contextlib
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -92,6 +94,7 @@ class HeadlessDaemon:
         self._pending_gated_step: Any | None = None
         self._pending_approval_id: str | None = None
         self._active_task_id: str | None = None
+        self._active_future: concurrent.futures.Future[Any] | None = None
         self._remaining_steps: list[Any] = []
         self._last_trigger_ref: TriggerContextRef | None = None
         self._last_deictic: DeicticResolution | None = None
@@ -205,10 +208,16 @@ class HeadlessDaemon:
         self._pending_approval_id = None
         self._remaining_steps.clear()
         self.control_plane.cancel_task(self._active_task_id, reason=reason)
+        event = self.fsm.abort(reason)
+        if self.agent_loop is not None:
+            self.agent_loop.steerer.cancelled_event.set()
+        fut, self._active_future = self._active_future, None
+        if fut is not None:
+            with contextlib.suppress(Exception):
+                fut.cancel()
         if self.input_guard is not None:
             self.input_guard.deactivate()
         release_all_modifiers()
-        event = self.fsm.abort(reason)
         if hasattr(self.speech_branch, "reset"):
             self.speech_branch.reset()  # type: ignore[union-attr]
         self._emit(event)
@@ -378,6 +387,9 @@ class HeadlessDaemon:
         """Route and execute (or pause for confirmation) a finalized utterance."""
         cleaned, _had_goodbye = normalize_utterance_text(text, trigger_source)
         if not cleaned:
+            if _had_goodbye and self.fsm.state == DaemonState.EXECUTING:
+                self.on_abort("user_done")
+                return DispatchOutcome(status="aborted", state=self.fsm.state, message="Stopped")
             if self.fsm.state == DaemonState.ARMED:
                 self._emit(self.fsm.complete("empty_utterance"))
             return DispatchOutcome(status="noop", state=self.fsm.state)
