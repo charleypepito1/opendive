@@ -261,3 +261,46 @@ def test_index_html_defines_pop_out_question_card_styles() -> None:
     # Bone Plate design invariant: zero cyan/blue tokens in the HUD Question Card.
     for forbidden in ("#38bdf8", "#7dd3fc", "56, 189, 248", "#0f1722"):
         assert forbidden not in html.lower(), f"Forbidden blue token {forbidden!r} found in index.html"
+    assert '"hud-escape"' in html and "hud.handleEscape()" in html
+
+
+def test_global_escape_dismiss_registers_only_while_card_or_active_state_open() -> None:
+    script = f"""
+    const fs = require("fs");
+    const vm = require("vm");
+    const escCalls = [];
+    const aborts = [];
+    function makeEl() {{
+      return {{
+        hidden: false, textContent: "", title: "", value: "", className: "",
+        dataset: {{}}, style: {{}}, attrs: {{}}, children: [], scrollTop: 0, scrollLeft: 0, scrollWidth: 0,
+        classList: {{ toggle() {{}} }}, setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+        getAttribute(k) {{ return this.attrs[k] || ""; }}, focus() {{}},
+        appendChild(c) {{ this.children.push(c); return c; }},
+        replaceChildren(...kids) {{ this.children = [...kids]; }},
+        getContext() {{ return {{ setTransform() {{}}, clearRect() {{}}, beginPath() {{}}, lineTo() {{}}, stroke() {{}}, translate() {{}}, scale() {{}}, arc() {{}}, fill() {{}} }}; }},
+      }};
+    }}
+    const els = new Map();
+    const getEl = (s) => {{ const k = s.replace(/^#/, ""); if (!els.has(k)) els.set(k, makeEl()); return els.get(k); }};
+    const sandbox = {{
+      window: {{
+        __TAURI__: {{ core: {{ invoke(cmd, arg) {{ if (cmd === "set_escape_dismiss") escCalls.push(arg.active); return Promise.resolve(); }} }} }},
+        addEventListener() {{}}, setTimeout: () => 1, clearTimeout() {{}},
+      }},
+      document: {{ hidden: true, hasFocus: () => false, addEventListener() {{}}, createElement: makeEl, createTextNode: (v) => ({{ data: v }}) }},
+      navigator: {{ platform: "MacIntel", userAgent: "Mac" }},
+      matchMedia: () => ({{ matches: true, addEventListener() {{}} }}),
+      performance: {{ now: () => 0 }}, devicePixelRatio: 2, cancelAnimationFrame() {{}}, requestAnimationFrame: () => 0, globalThis: {{}},
+    }};
+    vm.runInNewContext(fs.readFileSync({json.dumps(str(HUD_JS_PATH))}, "utf8"), sandbox);
+    const hud = sandbox.createHud({{ innerHTML: "", dataset: {{}}, querySelector: getEl }}, {{ sendAbortRequest(r) {{ aborts.push(r); }} }}, sandbox.window);
+    hud.dispatchEvent({{ type: "qa_answer", query: "Question · move right", answer: "Move what?", citations: ["Page", "Pointer"], source: "general", speaking_tts: false }});
+    const afterShow = {{ escCalls: [...escCalls], cardHidden: getEl("qa-card").hidden }};
+    hud.handleEscape();
+    const afterEsc = {{ escCalls: [...escCalls], cardHidden: getEl("qa-card").hidden, aborts }};
+    console.log(JSON.stringify({{ afterShow, afterEsc }}));
+    """
+    data = _run_node(script)
+    assert data["afterShow"] == {"escCalls": [True], "cardHidden": False}
+    assert data["afterEsc"] == {"escCalls": [True, False], "cardHidden": True, "aborts": ["hotkey"]}

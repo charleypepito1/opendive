@@ -172,6 +172,9 @@
     tauriEvent?.listen("tray-abort", () => {
       client.sendAbortRequest("user_click");
     });
+    tauriEvent?.listen("hud-escape", () => {
+      hud.handleEscape();
+    });
     tauriEvent?.listen("sidecar-restarted", () => {
       client.reconnectNow();
     });

@@ -74,18 +74,20 @@ function createHud(stage, client, timers = window) {
   let rt = { mic_privacy_mode: "mic_only_on_trigger", mic_hardware_open: false, live_mode_enabled: false, active_brain: "", browser_bridge_connected: false, global_hotkey: "" };
   const modeLabels = { dry_run: "DRY-RUN", background: "BG", drive: "DRIVE", guide: "GUIDE" };
   let focused = document.hasFocus();
-  let canvas, frame, lastDraw, lastWinW = 0, lastWinH = 0;
+  let canvas, frame, lastDraw, lastWinW = 0, lastWinH = 0, lastEscHook = false;
   const planCtrl = planMod ? planMod.createPlanAndHoldController(stage, client, timers, () => render()) : null;
   const surfaceCtrl = a2uiMod ? a2uiMod.createSurfaceCardController(stage, () => render()) : null;
 
+  function callTauri(cmd, args) {
+    const inv = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
+    if (typeof inv === "function") Promise.resolve(inv(cmd, args)).catch(() => {});
+  }
   function syncWindowSize(hasSheet, isBar, stackedBar, sheetHeight = 300) {
-    const tauriInvoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
-    if (typeof tauriInvoke !== "function") return;
     const width = hasSheet ? 540 : (isBar ? 524 : 160);
     const height = hasSheet ? sheetHeight : (stackedBar ? 86 : (isBar ? 48 : 28));
     if (width === lastWinW && height === lastWinH) return;
     lastWinW = width; lastWinH = height;
-    Promise.resolve(tauriInvoke("resize_hud_pill", { width, height })).catch(() => {});
+    callTauri("resize_hud_pill", { width, height });
   }
 
   function audio(event) {
@@ -181,6 +183,8 @@ function createHud(stage, client, timers = window) {
     const hasSheet = Boolean(pending || answer || paused || hasHold || hasPlan || hasSurface || (feedback && feedbackError));
     const sheetHeight = hasSurface ? 360 : (hasPlan ? 350 : (hasHold ? 220 : (answer ? 320 : (feedback && feedbackError ? 132 : 300))));
     syncWindowSize(hasSheet, Boolean(active || command || feedback), Boolean((active && command) || command), sheetHeight);
+    const needEsc = Boolean(answer || pending || hasPlan || hasSurface || command || state === "ARMED" || (state !== "IDLE" && !finished));
+    if (needEsc !== lastEscHook) { lastEscHook = needEsc; callTauri("set_escape_dismiss", { active: needEsc }); }
   }
 
   function clearConfirm() { timers.clearTimeout(countdownTimer); pending = null; }
@@ -368,13 +372,30 @@ function createHud(stage, client, timers = window) {
     if (pending || paused || planCtrl?.isHeld() || planCtrl?.hasPlan()) return;
     command = open;
     if (!open && clear) input.value = "";
-    const inv = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
-    if (typeof inv === "function") Promise.resolve(inv("set_hud_focus", { focused: Boolean(open) })).catch(() => {});
+    callTauri("set_hud_focus", { focused: Boolean(open) });
     render();
     if (open) input.focus();
   }
 
-  function dismiss() { answer = feedback = false; render(); }
+  function dismiss() {
+    const wasQ = answer && $("qa-card").dataset.kind === "question";
+    answer = feedback = false;
+    if (wasQ && typeof client.sendAbortRequest === "function") client.sendAbortRequest("hotkey");
+    render();
+  }
+  function handleEscape() {
+    if (command) { setCommand(false, { clear: true }); if (state === "ARMED") client.sendAbortRequest("hotkey"); }
+    else if (planCtrl?.hasPlan()) planCtrl.cancelPlan();
+    else if (surfaceCtrl?.hasCard()) surfaceCtrl.dismiss();
+    else if (pending) decide(pending.risk === "red" ? "cancel" : "veto");
+    else if (answer) dismiss();
+    else if (state === "ARMED") client.sendAbortRequest("hotkey");
+    else if (state !== "IDLE" && !finished) {
+      const now = performance.now();
+      if (now - lastEsc <= 450) { lastEsc = -Infinity; client.sendAbortRequest("double_esc"); }
+      else lastEsc = now;
+    }
+  }
   function resignKey() { focused = false; lastEsc = -Infinity; if (command) setCommand(false); }
 
   // Clicking "Type a command" opens the text input without arming the microphone.
@@ -399,46 +420,22 @@ function createHud(stage, client, timers = window) {
     event.preventDefault();
     const value = input.value.trim();
     if (!value) return;
-    if (client.sendTypedCommand(value, "hud_pill")) {
-      text = value; partial = false; phaseLabel = "Thinking"; state = "ROUTING"; finished = false;
-      setCommand(false, { clear: true });
-    } else {
-      setCommand(false); feedback = true;
-      $("result-message").textContent = "Daemon not connected — open Tray → Setup & Models";
-      $("result-meta").textContent = "offline"; render();
-      timers.clearTimeout(resultTimer);
-      resultTimer = timers.setTimeout(() => { feedback = false; render(); }, 3500);
+    if (client.sendTypedCommand(value, "hud_pill")) { text = value; partial = false; phaseLabel = "Thinking"; state = "ROUTING"; finished = false; setCommand(false, { clear: true }); }
+    else {
+      setCommand(false); feedback = true; $("result-message").textContent = "Daemon not connected — open Tray → Setup & Models"; $("result-meta").textContent = "offline"; render();
+      timers.clearTimeout(resultTimer); resultTimer = timers.setTimeout(() => { feedback = false; render(); }, 3500);
     }
   };
-
   function focus() { focused = true; }
-  window.addEventListener("focus", focus);
-  window.addEventListener("blur", resignKey);
+  window.addEventListener("focus", focus); window.addEventListener("blur", resignKey);
   window.addEventListener("keydown", event => {
     if (event.isComposing || event.repeat || event.defaultPrevented) return;
-    if ((focused || state === "ARMED") && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d") {
-      event.preventDefault();
-      setCommand(!command);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      if (command) { setCommand(false, { clear: true }); if (state === "ARMED") client.sendAbortRequest("hotkey"); }
-      else if (planCtrl?.hasPlan()) planCtrl.cancelPlan();
-      else if (surfaceCtrl?.hasCard()) surfaceCtrl.dismiss();
-      else if (pending) decide(pending.risk === "red" ? "cancel" : "veto");
-      else if (answer) dismiss();
-      else if (state === "ARMED") client.sendAbortRequest("hotkey");
-      else if (state !== "IDLE" && !finished) {
-        const now = performance.now();
-        if (now - lastEsc <= 450) { lastEsc = -Infinity; client.sendAbortRequest("double_esc"); }
-        else lastEsc = now;
-      }
-    }
-    // RED confirmations can ONLY be approved by clicking #btn-approve or pressing Enter/Space
-    // while #btn-approve itself has keyboard focus (handled natively by the button element).
+    if ((focused || state === "ARMED") && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d") { event.preventDefault(); setCommand(!command); }
+    else if (event.key === "Escape") { event.preventDefault(); handleEscape(); }
   });
 
   reset();
-  return { client, dispatchEvent, reset, focus, resignKey, setCommand, getState: () => ({
+  return { client, dispatchEvent, reset, focus, resignKey, setCommand, handleEscape, getState: () => ({
     daemonState: state, activeConfirm: pending, commandOpen: command, isHudFocused: focused,
     executionMode: execMode, scopedApp,
     holdState: planCtrl?.getHold() ?? null, activePlan: planCtrl?.getPlan() ?? null,

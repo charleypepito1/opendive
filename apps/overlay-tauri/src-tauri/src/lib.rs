@@ -50,6 +50,9 @@ pub const GLOBAL_HOTKEY_EVENT: &str = "hotkey-ctrl-space";
 /// Tauri event emitted to `hud-pill` when the user releases the configured global hotkey (tap vs PTT hold).
 pub const GLOBAL_HOTKEY_RELEASE_EVENT: &str = "hotkey-ctrl-space-release";
 
+/// Tauri event emitted to `hud-pill` when Escape is pressed while a HUD card or active state is visible.
+pub const HUD_ESCAPE_EVENT: &str = "hud-escape";
+
 const PTT_HOLD_THRESHOLD_MS: u128 = 250;
 
 const HUD_PILL_WIDTH: f64 = 160.0;
@@ -116,6 +119,9 @@ pub mod commands {
 
     #[tauri::command]
     pub fn resize_hud_pill(app: AppHandle, width: f64, height: f64) -> Result<(), String> { crate::position_hud_pill(&app, width, height) }
+
+    #[tauri::command]
+    pub fn set_escape_dismiss(app: AppHandle, active: bool) -> Result<(), String> { crate::set_global_escape_dismiss(&app, active) }
 
     #[tauri::command]
     pub async fn scan_pc_setup(cache_dir: Option<String>) -> Result<serde_json::Value, String> {
@@ -259,29 +265,22 @@ pub fn extract_overlay_global_hotkey(toml_text: &str) -> Option<String> {
 
 fn parse_key_code(token: &str) -> Option<Code> {
     match token {
-        "space" => Some(Code::Space),
-        "tab" => Some(Code::Tab),
-        "enter" | "return" => Some(Code::Enter),
-        "escape" | "esc" => Some(Code::Escape),
-        "backspace" => Some(Code::Backspace),
+        "space" => Some(Code::Space), "tab" => Some(Code::Tab), "enter" | "return" => Some(Code::Enter),
+        "escape" | "esc" => Some(Code::Escape), "backspace" => Some(Code::Backspace),
         "backquote" | "grave" | "`" => Some(Code::Backquote),
-        "a" => Some(Code::KeyA), "b" => Some(Code::KeyB), "c" => Some(Code::KeyC),
-        "d" => Some(Code::KeyD), "e" => Some(Code::KeyE), "f" => Some(Code::KeyF),
-        "g" => Some(Code::KeyG), "h" => Some(Code::KeyH), "i" => Some(Code::KeyI),
-        "j" => Some(Code::KeyJ), "k" => Some(Code::KeyK), "l" => Some(Code::KeyL),
-        "m" => Some(Code::KeyM), "n" => Some(Code::KeyN), "o" => Some(Code::KeyO),
-        "p" => Some(Code::KeyP), "q" => Some(Code::KeyQ), "r" => Some(Code::KeyR),
-        "s" => Some(Code::KeyS), "t" => Some(Code::KeyT), "u" => Some(Code::KeyU),
-        "v" => Some(Code::KeyV), "w" => Some(Code::KeyW), "x" => Some(Code::KeyX),
+        "a" => Some(Code::KeyA), "b" => Some(Code::KeyB), "c" => Some(Code::KeyC), "d" => Some(Code::KeyD),
+        "e" => Some(Code::KeyE), "f" => Some(Code::KeyF), "g" => Some(Code::KeyG), "h" => Some(Code::KeyH),
+        "i" => Some(Code::KeyI), "j" => Some(Code::KeyJ), "k" => Some(Code::KeyK), "l" => Some(Code::KeyL),
+        "m" => Some(Code::KeyM), "n" => Some(Code::KeyN), "o" => Some(Code::KeyO), "p" => Some(Code::KeyP),
+        "q" => Some(Code::KeyQ), "r" => Some(Code::KeyR), "s" => Some(Code::KeyS), "t" => Some(Code::KeyT),
+        "u" => Some(Code::KeyU), "v" => Some(Code::KeyV), "w" => Some(Code::KeyW), "x" => Some(Code::KeyX),
         "y" => Some(Code::KeyY), "z" => Some(Code::KeyZ),
-        "0" => Some(Code::Digit0), "1" => Some(Code::Digit1), "2" => Some(Code::Digit2),
-        "3" => Some(Code::Digit3), "4" => Some(Code::Digit4), "5" => Some(Code::Digit5),
-        "6" => Some(Code::Digit6), "7" => Some(Code::Digit7), "8" => Some(Code::Digit8),
-        "9" => Some(Code::Digit9),
-        "f1" => Some(Code::F1), "f2" => Some(Code::F2), "f3" => Some(Code::F3),
-        "f4" => Some(Code::F4), "f5" => Some(Code::F5), "f6" => Some(Code::F6),
-        "f7" => Some(Code::F7), "f8" => Some(Code::F8), "f9" => Some(Code::F9),
-        "f10" => Some(Code::F10), "f11" => Some(Code::F11), "f12" => Some(Code::F12),
+        "0" => Some(Code::Digit0), "1" => Some(Code::Digit1), "2" => Some(Code::Digit2), "3" => Some(Code::Digit3),
+        "4" => Some(Code::Digit4), "5" => Some(Code::Digit5), "6" => Some(Code::Digit6), "7" => Some(Code::Digit7),
+        "8" => Some(Code::Digit8), "9" => Some(Code::Digit9),
+        "f1" => Some(Code::F1), "f2" => Some(Code::F2), "f3" => Some(Code::F3), "f4" => Some(Code::F4),
+        "f5" => Some(Code::F5), "f6" => Some(Code::F6), "f7" => Some(Code::F7), "f8" => Some(Code::F8),
+        "f9" => Some(Code::F9), "f10" => Some(Code::F10), "f11" => Some(Code::F11), "f12" => Some(Code::F12),
         _ => None,
     }
 }
@@ -292,18 +291,13 @@ pub fn parse_global_hotkey(raw: &str) -> Option<Shortcut> {
     let mut key_code: Option<Code> = None;
     for part in raw.split('+') {
         let token = part.trim().to_ascii_lowercase();
-        if token.is_empty() {
-            return None;
-        }
+        if token.is_empty() { return None; }
         match token.as_str() {
             "ctrl" | "control" => mods |= Modifiers::CONTROL,
             "alt" | "option" | "opt" => mods |= Modifiers::ALT,
             "shift" => mods |= Modifiers::SHIFT,
             "cmd" | "command" | "meta" | "super" | "win" => mods |= Modifiers::SUPER,
-            other => {
-                if key_code.is_some() { return None; }
-                key_code = Some(parse_key_code(other)?);
-            }
+            other => { if key_code.is_some() { return None; } key_code = Some(parse_key_code(other)?); }
         }
     }
     if mods.is_empty() { return None; }
@@ -358,6 +352,18 @@ fn register_global_hotkey(app: &AppHandle) -> Result<(), String> {
         .map_err(|err| format!("failed to register global {} shortcut: {}", hotkey_label, err))
 }
 
+pub(crate) fn set_global_escape_dismiss(app: &AppHandle, active: bool) -> Result<(), String> {
+    let (esc, gs) = (Shortcut::new(None, Code::Escape), app.global_shortcut());
+    if active && !gs.is_registered(esc) {
+        let _ = gs.on_shortcut(esc, |handle, _sc, ev| {
+            if matches!(ev.state, ShortcutState::Pressed) { let _ = handle.emit_to(HUD_PILL_LABEL, HUD_ESCAPE_EVENT, ()); }
+        });
+    } else if !active && gs.is_registered(esc) {
+        let _ = gs.unregister(esc);
+    }
+    Ok(())
+}
+
 fn init_daemon_sidecar(app: &AppHandle) {
     let state = app.state::<SidecarState>();
     if matches!(env::var("OPENDIVE_SKIP_SIDECAR").ok().as_deref(), Some("1") | Some("true")) {
@@ -390,18 +396,10 @@ pub fn run() {
 
     let app = builder
         .invoke_handler(tauri::generate_handler![
-            commands::get_ws_handshake,
-            commands::get_native_rpc_handshake,
-            commands::get_browser_pairing_token,
-            commands::show_hud_pill,
-            commands::hide_hud_pill,
-            commands::set_hud_focus,
-            commands::resize_hud_pill,
-            commands::scan_pc_setup,
-            commands::test_microphone,
-            commands::start_setup_install,
-            commands::open_setup_wizard,
-            commands::finish_setup_and_launch
+            commands::get_ws_handshake, commands::get_native_rpc_handshake, commands::get_browser_pairing_token,
+            commands::show_hud_pill, commands::hide_hud_pill, commands::set_hud_focus, commands::resize_hud_pill,
+            commands::set_escape_dismiss, commands::scan_pc_setup, commands::test_microphone,
+            commands::start_setup_install, commands::open_setup_wizard, commands::finish_setup_and_launch
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -411,16 +409,12 @@ pub fn run() {
             configure_overlay_panels(handle).map_err(std::io::Error::other)?;
             tray::setup_tray(handle)?;
             crate::panel_macos::request_macos_permissions(false);
-            if let Err(err) = register_global_hotkey(handle) {
-                eprintln!("[opendive-overlay] global shortcut warning: {}", err);
-            }
+            if let Err(err) = register_global_hotkey(handle) { eprintln!("[opendive-overlay] global shortcut warning: {}", err); }
             let first_run_handle = handle.clone();
             std::thread::spawn(move || {
                 if setup::needs_first_run_setup() {
                     let main_handle = first_run_handle.clone();
-                    let _ = first_run_handle.run_on_main_thread(move || {
-                        let _ = setup::open_setup_window(&main_handle);
-                    });
+                    let _ = first_run_handle.run_on_main_thread(move || { let _ = setup::open_setup_window(&main_handle); });
                 }
             });
             Ok(())
