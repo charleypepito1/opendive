@@ -349,6 +349,9 @@ async def run_ws_server_loop(
             runtime_ctrl.cancel_live(event.reason)
             if event.reason == "mouse_override" and daemon.fsm.state in {DaemonState.EXECUTING, DaemonState.AWAITING_CONFIRM}:
                 daemon.handle_mouse_takeover("mouse_override")
+            elif event.reason == "hotkey" and daemon.fsm.state in {DaemonState.EXECUTING, DaemonState.ROUTING} and audio_runner_ref[0] is not None:
+                daemon.on_abort("hotkey_barge_in")
+                audio_runner_ref[0].handle_voice_trigger("arm")
             else:
                 daemon.on_abort(event.reason)
                 if audio_runner_ref[0] is not None:

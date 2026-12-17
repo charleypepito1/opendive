@@ -298,3 +298,30 @@ def test_hud_pill_ignores_stale_cancelled_result_and_index_supports_barge_in() -
     data = json.loads(res.stdout)
     assert data["afterArmedStale"] == {"state": "ARMED", "pillHidden": False, "resultHidden": True}
     assert data["afterIdleCancel"] == {"state": "IDLE", "resultHidden": False, "msg": "Aborted by user"}
+
+
+def test_hotkey_barge_in_suppresses_abort_result_even_before_mic_opens() -> None:
+    events: list[Any] = []
+    loop = _SlowAgentLoop(sleep_s=5.0)
+    daemon = _make_daemon(loop, events)
+    stream = _FakeDuplexStream()
+    runner = AudioPipelineRunner(daemon, stream=stream, enable_earcons=False, async_finalize=False)  # type: ignore[arg-type]
+    try:
+        worker = threading.Thread(
+            target=lambda: daemon.on_utterance("open youtube home", TriggerSource.HOTKEY), daemon=True,
+        )
+        worker.start()
+        assert loop.started.wait(timeout=2.0)
+        assert daemon.fsm.state == DaemonState.EXECUTING
+
+        # Simulate Option+Space barge-in while EXECUTING: even if old task unwinds before arm completes,
+        # NO "Aborted by user" ActionResultEvent is emitted and the mic opens cleanly in ARMED.
+        daemon.on_abort("hotkey_barge_in")
+        worker.join(timeout=1.0)
+        runner.handle_voice_trigger("arm")
+
+        assert daemon.fsm.state == DaemonState.ARMED
+        assert runner.mic_hardware_open is True
+        assert not [e for e in events if isinstance(e, ActionResultEvent) and e.status == "cancelled"]
+    finally:
+        runner.stop()

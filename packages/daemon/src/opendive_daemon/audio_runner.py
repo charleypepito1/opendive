@@ -152,14 +152,11 @@ class AudioPipelineRunner:
             self._close_mic_hardware(reason=reason)
 
     def play_earcon(self, kind: EarconKind) -> None:
-        if not self.enable_earcons or self.stream is None:
-            return
-        self.stream.enqueue_playback(synthesize_earcon(kind, sample_rate=self.daemon.config.audio.sample_rate))
+        if self.enable_earcons and self.stream is not None:
+            self.stream.enqueue_playback(synthesize_earcon(kind, sample_rate=self.daemon.config.audio.sample_rate))
 
     def reset_arm_timer(self) -> None:
-        now = time.monotonic()
-        self._armed_since_monotonic = now
-        self._last_speech_monotonic = now
+        self._armed_since_monotonic = self._last_speech_monotonic = time.monotonic()
 
     def _on_partial_transcript(self, text: str, latency_ms: float) -> None:
         if self.daemon.on_event is not None and text.strip():
@@ -181,13 +178,15 @@ class AudioPipelineRunner:
             self._armed_since_monotonic = None
             if self.finalizer_worker is not None:
                 self.finalizer_worker.cancel_pending()
-            if self.speech_branch is not None and hasattr(self.speech_branch, "reset"):
-                self.speech_branch.reset()
+            if hasattr(self.speech_branch, "reset"):
+                self.speech_branch.reset()  # type: ignore[union-attr]
             self.daemon.on_abort("hotkey")
             self.close_mic_if_trigger_only("cancel")
             return
         if action in {"arm", "toggle"}:
             if self.daemon.fsm.state == DaemonState.IDLE:
+                with self._mic_lock:
+                    self._mic_session_gen += 1
                 if self.mic_privacy_mode == "mic_only_on_trigger" and self.stream is not None:
                     try:
                         self._open_mic_hardware(reason=f"trigger_{action}")
@@ -197,8 +196,8 @@ class AudioPipelineRunner:
                         return
                 self.daemon._armed_trigger = TriggerSource.HOTKEY
                 self.daemon.capture_trigger_context(TriggerSource.HOTKEY)
-                if self.speech_branch is not None and hasattr(self.speech_branch, "reset"):
-                    self.speech_branch.reset()
+                if hasattr(self.speech_branch, "reset"):
+                    self.speech_branch.reset()  # type: ignore[union-attr]
                 self.reset_arm_timer()
                 evt = self.daemon.fsm.arm(TriggerSource.HOTKEY, reason="hotkey_ctrl_space")
                 if self.daemon.on_event is not None:
@@ -208,7 +207,6 @@ class AudioPipelineRunner:
                 self.play_earcon("arm")
             elif action == "toggle" and self.daemon.fsm.state == DaemonState.ARMED:
                 if self.finalizer_worker is not None and self.finalizer_worker.in_flight:
-                    log_diag("audio: toggle_ignored reason=finalizer_in_flight")
                     return
                 if self.speech_branch is not None and getattr(self.speech_branch, "_speech_active", False):
                     self.handle_voice_trigger("ptt_release")

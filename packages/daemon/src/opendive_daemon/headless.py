@@ -84,6 +84,7 @@ class HeadlessDaemon:
         self._pending_gated_step: Any | None = None
         self._pending_approval_id: str | None = None
         self._active_task_id: str | None = None
+        self._suppress_abort_task_id: str | None = None
         self._active_future: concurrent.futures.Future[Any] | None = None
         self._remaining_steps: list[Any] = []
         self._last_trigger_ref: TriggerContextRef | None = None
@@ -207,6 +208,7 @@ class HeadlessDaemon:
         self._pending_gated_step = None
         self._pending_approval_id = None
         self._remaining_steps.clear()
+        self._suppress_abort_task_id = self._active_task_id if reason == "hotkey_barge_in" else None
         self.control_plane.cancel_task(self._active_task_id, reason=reason)
         event = self.fsm.abort(reason)
         if self.agent_loop is not None:

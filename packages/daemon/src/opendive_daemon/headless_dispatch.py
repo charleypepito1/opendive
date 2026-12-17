@@ -228,7 +228,11 @@ def run_live_agent_controlled(
         return DispatchOutcome(status="aborted", state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message="held_by_user", total_ms=total_ms)
     if daemon.fsm.state == DaemonState.EXECUTING and daemon._active_task_id in {None, resolved_id}:
         daemon._emit(daemon.fsm.complete(res.status))
-    superseded = daemon.fsm.state != DaemonState.IDLE or (daemon._active_task_id is not None and daemon._active_task_id != resolved_id)
+    superseded = (
+        daemon.fsm.state != DaemonState.IDLE
+        or (daemon._active_task_id is not None and daemon._active_task_id != resolved_id)
+        or daemon._suppress_abort_task_id == resolved_id
+    )
     if not (res.status == "aborted" and superseded):
         evt_status: Literal["ok", "cancelled", "rejected", "error"] = "ok" if res.status in {"ok", "dry_run"} else ("cancelled" if res.status == "aborted" else ("rejected" if res.status == "blocked" else "error"))
         daemon._emit(ActionResultEvent(action_id=resolved_id, status=evt_status, message=res.message, tier=res.tier, latency_ms=max(0.0, total_ms)))
