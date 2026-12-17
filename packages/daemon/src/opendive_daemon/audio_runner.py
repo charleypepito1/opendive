@@ -235,6 +235,8 @@ class AudioPipelineRunner:
                     self.speech_branch._speech_active or self.speech_branch._speech_chunks or self.speech_branch._preroll
                 )
                 if had_audio:
+                    if self.daemon._armed_trigger is None:
+                        self.daemon._armed_trigger = TriggerSource.HOTKEY
                     self.speech_branch.force_finalize(is_dictation=is_dict, async_finalize=True)
                     if not is_dict:
                         self.close_mic_if_trigger_only("ptt_release")
@@ -335,7 +337,7 @@ class AudioPipelineRunner:
                 if self.finalizer_worker is not None and self.finalizer_worker.in_flight:
                     if self.daemon.on_event is not None:
                         self.daemon.on_event(StatusUpdateEvent(phase="transcribing", detail="Finishing transcript…"))
-                else:
+                elif not getattr(self.speech_branch, "last_dropped_transient", False):
                     self._emit_empty_transcript("empty_transcript")
             for utt in utterances:
                 self._prepare_final_utterance(utt, prefix="utterance")

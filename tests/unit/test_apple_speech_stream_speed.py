@@ -321,3 +321,48 @@ def test_apple_speech_finalize_falls_back_when_both_final_and_partial_are_empty_
         assert fb_noise.calls == 1
     finally:
         tr_noise.close()
+
+
+def test_whisper_noise_regex_and_short_keyclick_transient_drop() -> None:
+    from opendive_audio.speech_branch import SpeechBranch
+    from opendive_audio.whisper_stt import NOISE_ONLY_RE
+    from opendive_protocol.config import AudioConfig
+    from opendive_protocol.events import DaemonState
+
+    for hallucination in ("*phone rings*", "*clicking*", "♪ music ♪", "[BLANK_AUDIO]"):
+        assert NOISE_ONLY_RE.match(hallucination), f"Expected noise match for {hallucination!r}"
+    assert not NOISE_ONLY_RE.match("Can you open my history")
+
+    class _SeqVad:
+        def __init__(self, probs: list[float]) -> None:
+            self._probs = list(probs)
+        def process_chunk(self, _chunk: np.ndarray) -> float:
+            return self._probs.pop(0) if self._probs else 0.0
+        def reset(self) -> None:
+            pass
+
+    finalized = 0
+    class _SpyTr:
+        prefer_stream_finalize = True
+        def set_keyterms(self, _t: Any) -> None: pass
+        def start_stream(self) -> None: pass
+        def add_audio(self, _a: Any, _sr: Any = None) -> None: pass
+        def stop(self) -> None: pass
+        def finalize_stream(self) -> tuple[str, float]:
+            nonlocal finalized
+            finalized += 1
+            return ("should not run", 1.0)
+
+    # 2 voiced chunks (64 ms key-click) followed by silence -> dropped silently without calling STT!
+    branch = SpeechBranch(
+        AudioConfig(), vad=_SeqVad([0.9, 0.9, 0.0, 0.0, 0.0]), transcriber=_SpyTr(),  # type: ignore[arg-type]
+        silence_chunks_for_turn_check=2,
+    )
+    frame = np.zeros(160, dtype=np.float32)
+    dropped = False
+    for _ in range(16):  # 16 * 160 = 2560 samples = 5 VAD chunks (2 voiced + 3 silent)
+        out = branch.process_frame(frame, DaemonState.ARMED)
+        assert out == []
+        dropped = dropped or branch.last_dropped_transient
+    assert finalized == 0
+    assert dropped is True

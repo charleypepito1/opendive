@@ -215,6 +215,7 @@ class SpeechBranch:
         self._silence_chunks = 0
         self._active_chunks = 0
         self._last_partial = ""
+        self.last_dropped_transient = False
         self._noise_escape = NoiseEscapeTracker(sample_rate=self.audio_cfg.sample_rate)
 
     def set_keyterms(self, terms: Sequence[str]) -> None:
@@ -316,6 +317,7 @@ class SpeechBranch:
         while clean raw mic PCM is fed to the transcriber so WebRTC AGC2/NS never distorts
         Whisper/Moonshine speech accuracy.
         """
+        self.last_dropped_transient = False
         if state == DaemonState.IDLE:
             if self._speech_active or self.rechunker.pending_samples > 0:
                 self.reset()
@@ -399,12 +401,22 @@ class SpeechBranch:
             else:
                 turn_done, turn_prob, turn_ms = True, 1.0, 0.0
 
-            if turn_done and (
-                res := self._finalize(
+            if turn_done:
+                voiced_chunks = max(0, self._active_chunks - self._silence_chunks)
+                if (
+                    getattr(self.transcriber, "prefer_stream_finalize", False)
+                    and voiced_chunks < 6
+                    and not self._last_partial
+                    and not is_dictation
+                ):
+                    # Drop sub-192 ms key-click/breath transients with zero streaming words.
+                    self.reset()
+                    self.last_dropped_transient = True
+                    continue
+                if res := self._finalize(
                     is_dictation=is_dictation, turn_prob=turn_prob, turn_ms=turn_ms
-                )
-            ):
-                emitted.append(res)
+                ):
+                    emitted.append(res)
         return emitted
 
 
