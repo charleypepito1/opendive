@@ -6,6 +6,17 @@ from collections.abc import Sequence
 
 from opendive_protocol.actions import ActionPlan, MacrosFile
 from opendive_protocol.events import TriggerSource
+from opendive_router.command_form_filler import (
+    COMMAND_FORM_SYSTEM_PROMPT,
+    CommandFormFiller,
+    fill_command_form_deterministic,
+)
+from opendive_router.discourse_triggers import (
+    DiscourseIntent,
+    DiscourseMatch,
+    evaluate_discourse,
+    strip_conversational_lead_in,
+)
 from opendive_router.parametric_fastpath import (
     BUILTIN_SEARCH_TEMPLATES,
     RecentActionMemory,
@@ -77,9 +88,13 @@ def match_fastpath(
 __all__ = [
     "BUILTIN_SEARCH_TEMPLATES",
     "BUILTIN_WEB_SHORTCUTS",
+    "COMMAND_FORM_SYSTEM_PROMPT",
     "AppEntryLike",
     "BlindfoldMatch",
+    "CommandFormFiller",
     "DaemonStateMachine",
+    "DiscourseIntent",
+    "DiscourseMatch",
     "InvalidTransitionError",
     "LocalHeuristicDecider",
     "ProviderEndpoint",
@@ -95,7 +110,9 @@ __all__ = [
     "check_name_floor_override",
     "check_plan_safety",
     "check_scoped_app",
+    "evaluate_discourse",
     "evaluate_systemone",
+    "fill_command_form_deterministic",
     "is_clipboard_paste_action",
     "is_denied_shell_text",
     "is_destructive_utterance",
@@ -105,4 +122,5 @@ __all__ = [
     "match_tier0",
     "scrub_secrets",
     "should_escalate",
+    "strip_conversational_lead_in",
 ]

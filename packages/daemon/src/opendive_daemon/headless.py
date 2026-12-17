@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 import opendive_router as _rtr
 from opendive_daemon import context_binding as _cb
+from opendive_daemon import form_executor as _fe
 from opendive_daemon import headless_dispatch as _hd
 from opendive_daemon.agent_loop import LiveAgentLoop
 from opendive_daemon.control_plane import ControlPlane, PlanRevisionResult, RevisionSlot
@@ -375,7 +376,10 @@ class HeadlessDaemon:
         self, text: str, trigger_source: TriggerSource = TriggerSource.VOICE, *, stt_ms: float = 0.0
     ) -> DispatchOutcome:
         """Route and execute (or pause for confirmation) a finalized utterance."""
-        cleaned, _had_goodbye = _hd.normalize_utterance_text(text, trigger_source)
+        pre_out, pre_text, skip_fastpath = _fe.handle_discourse_precheck(self, text, trigger_source, stt_ms=stt_ms)
+        if pre_out is not None:
+            return pre_out
+        cleaned, _had_goodbye = (pre_text.strip(), False) if skip_fastpath else _hd.normalize_utterance_text(pre_text, trigger_source)
         if not cleaned:
             if _had_goodbye and self.fsm.state == DaemonState.EXECUTING:
                 self.on_abort("user_done")
@@ -408,7 +412,6 @@ class HeadlessDaemon:
                 self.agent_loop.steerer.cancelled_event.set()
             self._emit(self.fsm.steer_mid_task("spoken_steer"))
 
-        skip_fastpath = False
         if (pq := self._pending_question) is not None:
             if (time.monotonic() - pq.asked_at) > 90.0:
                 self._pending_question = None

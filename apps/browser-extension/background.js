@@ -16,9 +16,7 @@ let activeBlindfoldPolicy = domPin.normalizeBlindfoldPolicy(null);
 class BlindfoldBlockedError extends Error {
   constructor(reason, tab) {
     super(reason || "Blocked by extension blindfold");
-    this.name = "BlindfoldBlockedError";
-    this.code = "blindfold_blocked";
-    this.tab = tab || null;
+    this.name = "BlindfoldBlockedError"; this.code = "blindfold_blocked"; this.tab = tab || null;
   }
 }
 
@@ -34,13 +32,9 @@ function normalizePin(raw) {
   const windowId = raw.windowId ?? raw.window_id, frameId = raw.frameId ?? raw.frame_id, domRevision = raw.domRevision ?? raw.dom_revision;
   const docId = raw.documentId ?? raw.document_id;
   return {
-    windowId: Number.isInteger(windowId) ? windowId : null,
-    tabId,
-    frameId: Number.isInteger(frameId) ? frameId : 0,
-    documentId: typeof docId === "string" ? docId : "",
-    origin: typeof raw.origin === "string" ? raw.origin : "",
-    href: typeof raw.href === "string" ? raw.href : "",
-    domRevision: Number.isInteger(domRevision) ? domRevision : null,
+    windowId: Number.isInteger(windowId) ? windowId : null, tabId, frameId: Number.isInteger(frameId) ? frameId : 0,
+    documentId: typeof docId === "string" ? docId : "", origin: typeof raw.origin === "string" ? raw.origin : "",
+    href: typeof raw.href === "string" ? raw.href : "", domRevision: Number.isInteger(domRevision) ? domRevision : null,
     strictRevision: raw.strictRevision !== false && raw.strict_revision !== false,
     maxRevisionDrift: raw.maxRevisionDrift ?? raw.max_revision_drift ?? 0,
     elementFingerprint: raw.elementFingerprint ?? raw.element_fingerprint ?? null,
@@ -50,13 +44,7 @@ function normalizePin(raw) {
 
 function buildPin(tab, execRes, pageMeta) {
   const href = String(pageMeta?.href || tab?.url || "");
-  return {
-    windowId: tab?.windowId ?? null, tabId: tab?.id ?? null,
-    frameId: Number.isInteger(execRes?.frameId) ? execRes.frameId : 0,
-    documentId: execRes?.documentId || null,
-    origin: String(pageMeta?.origin || safeOrigin(href)), href,
-    domRevision: Number.isInteger(pageMeta?.domRevision) && pageMeta.domRevision >= 1 ? pageMeta.domRevision : 1,
-  };
+  return { windowId: tab?.windowId ?? null, tabId: tab?.id ?? null, frameId: Number.isInteger(execRes?.frameId) ? execRes.frameId : 0, documentId: execRes?.documentId || null, origin: String(pageMeta?.origin || safeOrigin(href)), href, domRevision: Number.isInteger(pageMeta?.domRevision) && pageMeta.domRevision >= 1 ? pageMeta.domRevision : 1 };
 }
 
 async function loadPairingConfig() {
@@ -151,10 +139,24 @@ async function handleRpc(method, params = {}) {
     return { ...tabMeta(tab), blindfold_blocked: verdict.blocked, blindfold_reason: verdict.reason };
   }
   if (method === "list_tabs") {
-    return (await chrome.tabs.query({})).map((t) => {
-      const v = domPin.checkTabBlindfold(t, activeBlindfoldPolicy);
-      return { id: t.id, windowId: t.windowId ?? null, title: v.blocked ? "[redacted]" : t.title || "", url: v.blocked ? "" : t.url || "", active: Boolean(t.active), incognito: Boolean(t.incognito), blindfold_blocked: v.blocked };
-    });
+    const safeTabs = (await chrome.tabs.query({})).filter((t) => !t.incognito && !domPin.checkTabBlindfold(t, activeBlindfoldPolicy).blocked);
+    return { tabs: safeTabs.map((t) => ({ id: t.id, windowId: t.windowId ?? null, active: Boolean(t.active), title: String(t.title || ""), url: String(t.url || "") })) };
+  }
+  if (method === "close_other_tabs") {
+    const q = String(params.keep_query || "").trim().toLowerCase();
+    const tabs = await chrome.tabs.query({ currentWindow: true });
+    const keptTabs = q ? tabs.filter((t) => (t.title || "").toLowerCase().includes(q) || (t.url || "").toLowerCase().includes(q)) : tabs.filter((t) => t.active);
+    if (!keptTabs.length) return { ok: false, closed: 0, error: "no_matching_tab" };
+    const keptIds = new Set(keptTabs.map((t) => t.id));
+    const idsToClose = tabs.filter((t) => t.id != null && !keptIds.has(t.id)).map((t) => t.id);
+    if (idsToClose.length) await chrome.tabs.remove(idsToClose);
+    const keep = keptTabs[0];
+    if (keep.id != null && chrome.tabs.update) await chrome.tabs.update(keep.id, { active: true });
+    if (keep.windowId && chrome.windows?.update) {
+      const win = chrome.windows.get ? await chrome.windows.get(keep.windowId).catch(() => null) : null;
+      await chrome.windows.update(keep.windowId, win?.state === "minimized" ? { focused: true, state: "normal" } : { focused: true });
+    }
+    return { ok: true, closed: idsToClose.length, kept: keep.title || "" };
   }
   if (method === "focus_tab") {
     const q = String(params.query || "").trim().toLowerCase();
@@ -287,14 +289,9 @@ async function handleRpc(method, params = {}) {
 
 function startKeepalive() {
   clearInterval(keepaliveTimer);
-  keepaliveTimer = setInterval(() => {
-    if (ws && ws.readyState === WebSocket.OPEN && authenticated) ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
-  }, KEEPALIVE_MS);
+  keepaliveTimer = setInterval(() => { if (ws && ws.readyState === WebSocket.OPEN && authenticated) ws.send(JSON.stringify({ type: "ping", ts: Date.now() })); }, KEEPALIVE_MS);
 }
-function scheduleReconnect(delayMs = RECONNECT_MS) {
-  clearTimeout(reconnectTimer);
-  reconnectTimer = setTimeout(() => void connectBridge(), delayMs);
-}
+function scheduleReconnect(delayMs = RECONNECT_MS) { clearTimeout(reconnectTimer); reconnectTimer = setTimeout(() => void connectBridge(), delayMs); }
 
 async function connectBridge() {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
@@ -339,16 +336,12 @@ async function handleRuntimeMessage(msg) {
   if (msg.type === "set_pairing_token" && typeof msg.token === "string") {
     await chrome.storage.local.set({ [STORAGE_TOKEN_KEY]: msg.token.trim() });
     try { ws?.close(); } catch { /* ignore */ }
-    ws = null;
-    authenticated = false;
-    void connectBridge();
+    ws = null; authenticated = false; void connectBridge();
     return { ok: true };
   }
   if (msg.type === "reconnect") {
     try { ws?.close(); } catch { /* ignore */ }
-    ws = null;
-    authenticated = false;
-    void connectBridge();
+    ws = null; authenticated = false; void connectBridge();
     return { ok: true };
   }
   return null;

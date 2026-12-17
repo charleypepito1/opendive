@@ -11,6 +11,11 @@ from opendive_protocol.actions import (
     PlannedStep,
     SensitiveBlindfoldConfig,
 )
+from opendive_protocol.command_form import (
+    CommandAction,
+    CommandForm,
+    ExecutionMethod,
+)
 from opendive_protocol.config import (
     AudioConfig,
     ClapConfig,
@@ -88,10 +93,13 @@ __all__ = [
     "ChoiceResult",
     "ClapConfig",
     "ClientEvent",
+    "CommandAction",
+    "CommandForm",
     "ConfirmDecisionEvent",
     "ConfirmRequestEvent",
     "ContextProbe",
     "DaemonState",
+    "ExecutionMethod",
     "ExecutionMode",
     "ExecutionTier",
     "HoldStateEvent",

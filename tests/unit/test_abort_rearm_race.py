@@ -232,8 +232,8 @@ def test_standalone_goodbye_while_executing_aborts_cleanly() -> None:
         assert daemon.fsm.state == DaemonState.EXECUTING
 
         outcome = daemon.on_utterance(phrase, TriggerSource.VOICE)
-        assert outcome.status == "aborted"
-        assert outcome.message == "Stopped"
+        assert outcome.status == "executed"
+        assert outcome.message == "All good — stopped"
         assert daemon.fsm.state == DaemonState.IDLE
         assert loop.steerer.cancelled_event.is_set()
 

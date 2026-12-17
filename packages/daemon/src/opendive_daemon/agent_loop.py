@@ -18,6 +18,7 @@ from opendive_daemon.agent_backends import (
 )
 from opendive_daemon.app_notes import AppNotesStore
 from opendive_daemon.browser_bridge import BrowserBridgeServer
+from opendive_daemon.form_executor import run_command_form_stage
 from opendive_daemon.speculative_capture import SpeculativeCaptureBuffer, capture_via_win_rpc
 from opendive_daemon.telemetry import LatencyLogger
 from opendive_daemon.verification import OutcomeLedger, WhylineLog
@@ -34,23 +35,11 @@ from opendive_mcp.vision_tier3 import FrontierBurstBudget, capture_active_window
 from opendive_mcp.visual_planner import VisualPlannerClient, resolve_vision_planner_endpoint
 from opendive_os.base import OSAdapter
 from opendive_os.win_native_rpc import UiaNode, WinNativeRpcClient
+from opendive_protocol import events as ev
 from opendive_protocol.actions import ContextProbe
 from opendive_protocol.config import OpenDiveConfig
-from opendive_protocol.events import (
-    ExecutionMode,
-    ExecutionTier,
-    OverlayClearEvent,
-    OverlayHighlightEvent,
-    ScreenRect,
-)
-from opendive_router.safety_gate import (
-    blindfold_config_from_safety,
-    check_blindfold,
-    check_name_floor_override,
-    check_scoped_app,
-    is_clipboard_paste_action,
-    is_denied_shell_text,
-)
+from opendive_router import safety_gate as _sg
+from opendive_router.command_form_filler import CommandFormFiller
 from opendive_router.structured_router import scrub_secrets
 
 _BROWSER_APP_HINTS: tuple[str, ...] = ("chrome", "chromium", "brave", "edge", "safari", "firefox", "arc", "opera")
@@ -91,11 +80,12 @@ class LiveAgentLoop:
         change_gate: ChangeGate | None = None, app_notes: AppNotesStore | None = None,
         telemetry: LatencyLogger | None = None, outcome_ledger: OutcomeLedger | None = None,
         whyline_log: WhylineLog | None = None, win_native_rpc: WinNativeRpcClient | None = None,
-        on_event: Callable[[Any], None] | None = None, max_steps: int = 12,
+        form_filler: CommandFormFiller | None = None, on_event: Callable[[Any], None] | None = None, max_steps: int = 12,
     ) -> None:
         self.config = config or OpenDiveConfig()
         self._planner, self._planner_explicit = planner, planner is not None
-        self._visual_planner, self._adapter = visual_planner, adapter
+        self._visual_planner, self._visual_planner_explicit, self._adapter = visual_planner, visual_planner is not None, adapter
+        self._form_filler, self._form_filler_explicit = (form_filler if form_filler is not None else CommandFormFiller()), form_filler is not None
         self._ocu, self._playwright, self.browser_bridge = ocu_client, playwright_client, browser_bridge
         self._qa_engine, self.win_native_rpc = qa_engine, win_native_rpc
         self.steerer = steerer or MidTaskSteerer()
@@ -105,7 +95,7 @@ class LiveAgentLoop:
         self.outcome_ledger = outcome_ledger if outcome_ledger is not None else OutcomeLedger()
         self.whyline_log = whyline_log if whyline_log is not None else WhylineLog()
         self.on_event, self.max_steps = on_event, max(1, int(max_steps))
-        self.last_observed_bounds: list[ScreenRect] = []
+        self.last_observed_bounds: list[ev.ScreenRect] = []
         self._ocu_started, self._pw_started = False, False
         self.speculative_capture = SpeculativeCaptureBuffer()
 
@@ -161,7 +151,7 @@ class LiveAgentLoop:
         """Prefetch an annotated frame in RAM on trigger onset unless vision is off or blindfolded."""
         if not self.config.vision.enabled:
             return False
-        if probe is not None and check_blindfold(probe, blindfold_config_from_safety(self.config.safety)).blocked:
+        if probe is not None and _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(self.config.safety)).blocked:
             self.speculative_capture.clear()
             return False
         self.speculative_capture.start_prefetch(
@@ -192,29 +182,29 @@ class LiveAgentLoop:
             self._pw_started = False
 
     def _check_privacy_gates(self, probe: ContextProbe) -> str | None:
-        scoped_ok, scoped_reason = check_scoped_app(probe, self.config.safety)
+        scoped_ok, scoped_reason = _sg.check_scoped_app(probe, self.config.safety)
         if not scoped_ok:
             return scoped_reason
-        bf = check_blindfold(probe, blindfold_config_from_safety(self.config.safety))
+        bf = _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(self.config.safety))
         return f"sensitive_app_blindfold: {bf.reason}" if bf.blocked else None
 
     async def observe(
-        self, probe: ContextProbe, *, prefer_browser: bool = False, mode: ExecutionMode | None = None
+        self, probe: ContextProbe, *, prefer_browser: bool = False, mode: ev.ExecutionMode | None = None
     ) -> ObservationSnapshot:
         """Capture and prune active desktop AX tree (or attached browser DOM) into ``#1..#N``."""
         t0 = time.perf_counter()
         eff_mode = mode if mode is not None else self.config.safety.execution_mode
-        if eff_mode == ExecutionMode.BACKGROUND and self.win_native_rpc is not None and not prefer_browser:
+        if eff_mode == ev.ExecutionMode.BACKGROUND and self.win_native_rpc is not None and not prefer_browser:
             with contextlib.suppress(Exception):
                 uia_res = await asyncio.to_thread(self.win_native_rpc.uia_snapshot, max_nodes=self.config.mcp.max_tree_nodes)
                 if uia_res.ok and uia_res.nodes:
                     lines = [f"App: {probe.active_app or 'windows'}", f"Window: {probe.active_window_title or 'hwnd:' + str(uia_res.hwnd)}"]
-                    node_bounds: list[ScreenRect] = []
+                    node_bounds: list[ev.ScreenRect] = []
                     for node in uia_res.nodes:
                         label = "[REDACTED]" if node.is_password else (node.name or node.automation_id or node.id)
                         bx, by, bw, bh = node.bounds
                         if bw > 0 and bh > 0:
-                            node_bounds.append(ScreenRect(x=float(bx), y=float(by), width=float(bw), height=float(bh)))
+                            node_bounds.append(ev.ScreenRect(x=float(bx), y=float(by), width=float(bw), height=float(bh)))
                         dis = " [disabled]" if not node.is_enabled else ""
                         lines.append(f'- {_uia_node_role(node)} "{label}" [ref={node.automation_id or node.id}] bounds=({bx},{by},{bw},{bh}){dis}')
                     snap = prune_ax_snapshot("\n".join(lines), max_tokens=self.config.mcp.max_ax_tokens, max_nodes=self.config.mcp.max_tree_nodes)
@@ -303,7 +293,7 @@ class LiveAgentLoop:
         """Execute Screen-Aware Q&A (or Guide mode) and emit ``QaAnswerEvent``."""
         blocked = self._check_privacy_gates(probe)
         if blocked is not None:
-            return AgentRunResult(status="blocked", message=blocked, tier=ExecutionTier.QA)
+            return AgentRunResult(status="blocked", message=blocked, tier=ev.ExecutionTier.QA)
         obs = await self.observe(probe)
         return await run_qa_turn(
             utterance, probe, obs, config=self.config, planner_fn=self._ensure_planner,
@@ -315,27 +305,35 @@ class LiveAgentLoop:
         utterance: str,
         probe: ContextProbe,
         *,
-        mode: ExecutionMode = ExecutionMode.BACKGROUND,
+        mode: ev.ExecutionMode = ev.ExecutionMode.BACKGROUND,
         abort_check: Callable[[], bool] | None = None,
         human_approved: bool = False,
     ) -> AgentRunResult:
         """Execute a full multi-step Tier-2 / Tier-3 / Guide agent loop with Six Clocks telemetry."""
         blocked = self._check_privacy_gates(probe)
         if blocked is not None:
-            return AgentRunResult(status="blocked", message=blocked, tier=ExecutionTier.TIER2)
-        if mode == ExecutionMode.GUIDE:
+            return AgentRunResult(status="blocked", message=blocked, tier=ev.ExecutionTier.TIER2)
+        if mode == ev.ExecutionMode.GUIDE:
             return await self.run_qa(utterance, probe, guide_highlight=True)
 
         notes = self.app_notes.get_for_app(probe.active_app)
         goal = utterance if not notes else f"{utterance}\nApp notes: {'; '.join(notes)}"
 
+        eff_filler = self._form_filler if (self._form_filler_explicit or not (self._planner_explicit or self._visual_planner_explicit)) else None
+        form_res, goal = await run_command_form_stage(
+            utterance, goal, probe=probe, browser_bridge=self.browser_bridge, adapter=self._adapter,
+            form_filler=eff_filler, safety=self.config.safety, dry_run=(mode == ev.ExecutionMode.DRY_RUN),
+        )
+        if form_res is not None:
+            return form_res
+
         # Turbo Browser Mode: try zero-screenshot loopback MV3 DOM bridge first on browser tabs.
-        if self.browser_bridge is not None and self.browser_bridge.is_connected and mode != ExecutionMode.DRY_RUN and self._is_browser_probe(probe):
+        if self.browser_bridge is not None and self.browser_bridge.is_connected and mode != ev.ExecutionMode.DRY_RUN and self._is_browser_probe(probe):
             with contextlib.suppress(Exception):
                 fast_dom = await self.browser_bridge.try_fast_browser_goal(utterance, probe, safety=self.config.safety, adapter=self._adapter)
                 if fast_dom is not None:
                     dom_ok, dom_msg = fast_dom
-                    return AgentRunResult(status="ok" if dom_ok else "blocked", message=dom_msg, tier=ExecutionTier.TIER2, steps_taken=1, history=[dom_msg])
+                    return AgentRunResult(status="ok" if dom_ok else "blocked", message=dom_msg, tier=ev.ExecutionTier.TIER2, steps_taken=1, history=[dom_msg])
 
         # Prefer the universal multimodal Vision+Native-OS loop whenever a Vision model
         # (Cloud BYOM key or local Ollama/LM Studio Vision) is available, unless a text
@@ -359,7 +357,7 @@ class LiveAgentLoop:
         planner = self._ensure_planner()
         history: list[str] = []
         self.steerer.start_task(goal)
-        last_tier = ExecutionTier.TIER2
+        last_tier = ev.ExecutionTier.TIER2
 
         try:
             for step_idx in range(1, self.max_steps + 1):
@@ -400,25 +398,25 @@ class LiveAgentLoop:
                 bounds = step.target_bounds or (elem.bounds if elem is not None else None)
                 label = (elem.label if elem and elem.label else step.target_ref or step.action)[:48]
                 if bounds is not None:
-                    self._emit(OverlayHighlightEvent(
+                    self._emit(ev.OverlayHighlightEvent(
                         target_id=f"step-{step_idx}", bounds=bounds,
-                        label=f"[dry-run] {label}" if mode == ExecutionMode.DRY_RUN else label,
+                        label=f"[dry-run] {label}" if mode == ev.ExecutionMode.DRY_RUN else label,
                         step_index=step_idx, total_steps=self.max_steps,
                         style="box" if step.action == "type" else "ring", ttl_ms=self.config.overlay.highlight_ttl_ms,
                     ))
 
-                if step.text and is_denied_shell_text(step.text):
+                if step.text and _sg.is_denied_shell_text(step.text):
                     return AgentRunResult(status="blocked", message=f"Blocked by DENY_TEXT safety rule: {step.text[:60]}", tier=last_tier, steps_taken=step_idx, history=history)
 
                 needs_red = (
                     step.is_destructive_ui
-                    or check_name_floor_override(elem.label if elem is not None else step.target_ref)
-                    or (self.config.safety.confirm_clipboard_paste and is_clipboard_paste_action(step.action, step.text))
+                    or _sg.check_name_floor_override(elem.label if elem is not None else step.target_ref)
+                    or (self.config.safety.confirm_clipboard_paste and _sg.is_clipboard_paste_action(step.action, step.text))
                 )
                 if needs_red and not human_approved:
                     return AgentRunResult(status="needs_confirmation", message=f"Confirm irreversible action: {step.action} {label}", tier=last_tier, steps_taken=step_idx - 1, history=history, pending_step=step, target_bounds=bounds)
 
-                if mode == ExecutionMode.DRY_RUN:
+                if mode == ev.ExecutionMode.DRY_RUN:
                     preview = f"[dry-run] Would {step.action} {label}"
                     history.append(preview)
                     return AgentRunResult(status="dry_run", message=preview, tier=last_tier, steps_taken=step_idx, history=history, target_bounds=bounds)
@@ -440,7 +438,7 @@ class LiveAgentLoop:
             return AgentRunResult(status="max_steps_exhausted", message=f"Exhausted max agent steps ({self.max_steps}) without completing goal", tier=last_tier, steps_taken=self.max_steps, history=history)
         finally:
             self.steerer.start_task("")
-            self._emit(OverlayClearEvent(target_id=None))
+            self._emit(ev.OverlayClearEvent(target_id=None))
 
 
 __all__ = ["AgentRunResult", "LiveAgentLoop", "ObservationSnapshot"]
