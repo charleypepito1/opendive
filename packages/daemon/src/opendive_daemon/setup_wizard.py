@@ -51,6 +51,7 @@ from opendive_daemon.whisper_installer import (
 )
 from opendive_mcp.byom import probe_local_runtimes
 from opendive_mcp.visual_planner import find_codex_binary
+from opendive_mcp.visual_redactor import OnnxVisualRedactor
 from opendive_protocol.config import OpenDiveConfig, load_config
 
 _PROFILE_META: dict[str, dict[str, str]] = {
@@ -287,12 +288,14 @@ def scan_pc(
         core_audio_ready=core_audio_ready, core_missing_human=str(free_summary["missing_human"]),
     )
 
+    red_status = OnnxVisualRedactor(model_dir=cfg.vision.visual_redactor_model_dir or str(models_dir / "visual_redactor")).status()
     os_label = f"{platform.system()} {platform.release()} ({platform.machine()})"
     return {
-        "needs_setup": (not audio_ready) or (not cfg_exists),
-        "audio_models_ready": audio_ready,
-        "voice": voice,
-        "best_for_pc": best_for_pc,
+        "needs_setup": (not audio_ready) or (not cfg_exists), "audio_models_ready": audio_ready, "voice": voice, "best_for_pc": best_for_pc,
+        "visual_redactor": {
+            "enabled": cfg.vision.visual_redactor_enabled, "relax_blindfold": cfg.safety.relax_blindfold_with_visual_redactor,
+            "ready": red_status.ready, "model_dir": red_status.model_dir, "model_files": list(red_status.model_files), "reason": red_status.reason, "disclaimer": red_status.disclaimer,
+        },
         "router_readiness": {
             "ready": readiness.ready, "code": readiness.code, "title": readiness.title,
             "detail": readiness.detail, "action_hint": readiness.action_hint,
@@ -332,12 +335,9 @@ def run_setup_install(
     include_moonshine: bool = False,
     input_device: str | None = None,
     allow_bluetooth_hfp: bool = False,
-    provider_mode: str | None = None,
-    frontier_cap_usd: float = 0.0,
-    install_ocu: bool = False,
-    config_path: Path | None = None,
-    cache_dir: Path | None = None,
-    secrets: Mapping[str, str] | None = None,
+    provider_mode: str | None = None, frontier_cap_usd: float = 0.0, install_ocu: bool = False,
+    visual_redactor_enabled: bool = False, relax_blindfold_with_visual_redactor: bool = False, visual_redactor_model_dir: str | None = None,
+    config_path: Path | None = None, cache_dir: Path | None = None, secrets: Mapping[str, str] | None = None,
     emit_fn: Callable[[dict[str, Any]], None] | None = None,
     client: httpx.Client | None = None,
     inspector: OnnxInspector | None = None,
@@ -419,8 +419,9 @@ def run_setup_install(
     written_cfg = write_user_config(
         profile=profile, moonshine=moonshine_variant, input_device=input_device,
         allow_bluetooth_hfp=allow_bluetooth_hfp, provider_mode=provider_mode,
-        frontier_cap_usd=frontier_cap_usd, cache_root=cache_root if cache_dir is not None else None,
-        config_path=config_path, secrets=secrets,
+        frontier_cap_usd=frontier_cap_usd, visual_redactor_enabled=visual_redactor_enabled,
+        relax_blindfold_with_visual_redactor=relax_blindfold_with_visual_redactor, visual_redactor_model_dir=visual_redactor_model_dir,
+        cache_root=cache_root if cache_dir is not None else None, config_path=config_path, secrets=secrets,
     )
     _persist_audio_stt_settings(written_cfg, stt_engine=persisted_stt, stt_language="auto")
     summary = {

@@ -40,6 +40,12 @@ pub struct SetupInstallRequest {
     #[serde(default)]
     pub include_moonshine: bool,
     #[serde(default)]
+    pub visual_redactor_enabled: bool,
+    #[serde(default)]
+    pub relax_blindfold: bool,
+    #[serde(default)]
+    pub visual_redactor_dir: Option<String>,
+    #[serde(default)]
     pub secrets: HashMap<String, String>,
 }
 
@@ -214,6 +220,18 @@ pub fn start_setup_install<R: Runtime>(
             }
             if req.include_moonshine {
                 cmd.arg("--include-moonshine");
+            }
+            if req.visual_redactor_enabled {
+                cmd.arg("--visual-redactor");
+            }
+            if req.relax_blindfold {
+                cmd.arg("--relax-blindfold");
+            }
+            if let Some(ref dir) = req.visual_redactor_dir {
+                let trimmed = dir.trim();
+                if !trimmed.is_empty() {
+                    cmd.args(["--visual-redactor-dir", trimmed]);
+                }
             }
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())

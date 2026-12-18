@@ -207,6 +207,9 @@ def write_user_config(
     allow_bluetooth_hfp: bool = False,
     provider_mode: str | None = None,
     frontier_cap_usd: float = 0.0,
+    visual_redactor_enabled: bool = False,
+    relax_blindfold_with_visual_redactor: bool = False,
+    visual_redactor_model_dir: str | None = None,
     cache_root: Path | str | None = None,
     config_path: Path | None = None,
     secrets: Mapping[str, str] | None = None,
@@ -253,7 +256,14 @@ def write_user_config(
         lines.append(f"input_device = {json.dumps(input_device.strip())}")
     lines.extend(["", "[router]", f"provider_order = {json.dumps(order)}"])
     clamped_cap = max(0.0, round(float(frontier_cap_usd), 2))
-    lines.extend(["", "[vision]", f"frontier_burst_monthly_cap_usd = {clamped_cap}", ""])
+    lines.extend(["", "[vision]", f"frontier_burst_monthly_cap_usd = {clamped_cap}"])
+    if visual_redactor_enabled:
+        lines.append("visual_redactor_enabled = true")
+    if visual_redactor_model_dir and visual_redactor_model_dir.strip():
+        lines.append(f"visual_redactor_model_dir = {json.dumps(visual_redactor_model_dir.strip())}")
+    if relax_blindfold_with_visual_redactor and visual_redactor_enabled:
+        lines.extend(["", "[safety]", "relax_blindfold_with_visual_redactor = true"])
+    lines.append("")
     tmp_cfg = cfg_path.with_suffix(".toml.tmp")
     tmp_cfg.write_text("\n".join(lines), encoding="utf-8")
     load_config(tmp_cfg)

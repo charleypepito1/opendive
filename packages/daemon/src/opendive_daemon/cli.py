@@ -136,6 +136,9 @@ def build_parser() -> argparse.ArgumentParser:
     setup_p.add_argument("--provider-mode", default=None, help="Router provider mode.")
     setup_p.add_argument("--frontier-cap", type=float, default=0.0, help="Monthly Tier-3B frontier cap USD.")
     setup_p.add_argument("--install-ocu", action="store_true", help="Also install ocu via npm.")
+    setup_p.add_argument("--visual-redactor", action="store_true", help="Enable BYO local ONNX visual privacy redactor.")
+    setup_p.add_argument("--relax-blindfold", action="store_true", help="Relax Blindfold when local redactor weights are ready.")
+    setup_p.add_argument("--visual-redactor-dir", default=None, help="Directory holding BYO ONNX visual redactor weights.")
     setup_p.add_argument("--secrets-stdin", action="store_true", help="Read optional JSON secrets from stdin.")
     setup_p.add_argument("--config", type=Path, default=None, help="Override config.toml output path.")
     setup_p.add_argument("--cache-dir", type=Path, default=None, help="Override model cache directory.")
@@ -382,6 +385,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     provider_mode=args.provider_mode,
                     frontier_cap_usd=float(args.frontier_cap),
                     install_ocu=bool(args.install_ocu),
+                    visual_redactor_enabled=bool(args.visual_redactor),
+                    relax_blindfold_with_visual_redactor=bool(args.relax_blindfold),
+                    visual_redactor_model_dir=args.visual_redactor_dir,
                     config_path=args.config,
                     cache_dir=args.cache_dir,
                     secrets=secrets,

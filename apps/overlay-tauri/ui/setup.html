@@ -188,6 +188,26 @@
           <span>Also install <code>open-computer-use</code> (<code>ocu</code>) desktop control MCP via npm</span>
           <span class="badge" id="ocu-badge">Checking…</span>
         </label>
+        <div class="drive-box" id="redactor-box">
+          <label class="check-row" id="redactor-row">
+            <input type="checkbox" id="chk-redactor">
+            <span>Enable BYO Local Visual Privacy Redactor (e.g. Blink-4.3M ONNX — user-supplied, at your own risk)</span>
+            <span class="badge" id="redactor-badge">Off</span>
+          </label>
+          <div id="redactor-options" hidden>
+            <label class="field" style="margin-top:8px;">
+              <span class="field-label">BYO ONNX Weights Folder (drop your own <code>.onnx</code> files here)</span>
+              <input id="redactor-dir-input" type="text" placeholder="e.g. E:\OpenDive\models\visual_redactor" autocomplete="off">
+            </label>
+            <label class="check-row" id="relax-blindfold-row">
+              <input type="checkbox" id="chk-relax-blindfold">
+              <span>Relax Blindfold on personal tabs when local redactor weights are loaded (RED confirmations &amp; kill switches stay ON)</span>
+            </label>
+            <div class="note-banner warn" id="redactor-note" style="margin-top:8px;">
+              <strong>Third-party BYO model (at your own risk):</strong> OpenDive bundles zero proprietary weights. Fail-closed: if weights are missing or fail to load, full Blindfold stays ON.
+            </div>
+          </div>
+        </div>
       </section>
 
       <section class="panel" id="bridge-pair-panel" aria-labelledby="h-bridge">

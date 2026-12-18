@@ -245,6 +245,13 @@
     if (b.ocu_installed) { ocuChk.checked = false; ocuChk.disabled = true; ocuBadge.textContent = "Installed"; ocuBadge.className = "badge ok"; }
     else if (b.npm_available) { ocuChk.disabled = false; ocuBadge.textContent = "Optional"; ocuBadge.className = "badge"; }
     else { ocuChk.checked = false; ocuChk.disabled = true; ocuBadge.textContent = "Needs Node/npm"; ocuBadge.className = "badge"; }
+    const vr = data.visual_redactor || {};
+    if ($("chk-redactor")) {
+      $("chk-redactor").checked = Boolean(vr.enabled);
+      if ($("chk-relax-blindfold")) $("chk-relax-blindfold").checked = Boolean(vr.relax_blindfold);
+      if ($("redactor-dir-input") && vr.model_dir) $("redactor-dir-input").value = vr.model_dir;
+      syncRedactorUi(Boolean(vr.ready));
+    }
 
     updateVoiceUi();
     renderProfiles();
@@ -315,19 +322,13 @@
       $("progress-detail").textContent = `[${evt.index}/${evt.total}] ${evt.relpath} · ${evt.status} (${formatMb(evt.overall_done)} / ${formatMb(evt.overall_total)})`;
     } else if (evt.type === "done") {
       installing = false;
-      $("progress-pct").textContent = "100%";
-      $("progress-fill").style.width = "100%";
+      $("progress-pct").textContent = "100%"; $("progress-fill").style.width = "100%";
       $("progress-title").textContent = "Setup Complete";
       $("progress-detail").textContent = `Saved ${evt.config_path} · Models verified in ${evt.models_dir}`;
-      $("btn-install").hidden = true;
-      $("btn-launch").hidden = false;
-      $("btn-launch").disabled = false;
-      $("btn-rescan").disabled = false;
+      $("btn-install").hidden = true; $("btn-launch").hidden = false; $("btn-launch").disabled = false; $("btn-rescan").disabled = false;
       $("footer-summary").textContent = "All models ready. Click Start OpenDive to launch.";
     } else if (evt.type === "error") {
-      installing = false;
-      $("btn-install").disabled = false;
-      $("btn-rescan").disabled = false;
+      installing = false; $("btn-install").disabled = false; $("btn-rescan").disabled = false;
       showError(evt.message || "Installation failed.");
     }
   }
@@ -375,6 +376,9 @@
           frontier_cap_usd: Number($("frontier-cap").value || 0),
           cache_dir: $("cache-dir-input").value.trim() || customCacheDir || null,
           install_ocu: Boolean($("chk-ocu").checked),
+          visual_redactor_enabled: Boolean($("chk-redactor")?.checked),
+          relax_blindfold: Boolean($("chk-redactor")?.checked && $("chk-relax-blindfold")?.checked),
+          visual_redactor_dir: ($("redactor-dir-input")?.value || "").trim() || null,
           secrets,
         },
       });
@@ -424,6 +428,12 @@
     }
   }
 
+  function syncRedactorUi(ready = Boolean(scan?.visual_redactor?.ready)) {
+    const on = Boolean($("chk-redactor")?.checked), opts = $("redactor-options"), badge = $("redactor-badge");
+    if (opts) opts.hidden = !on;
+    if (badge) { badge.textContent = !on ? "Off" : (ready ? "Weights Ready" : "Drop Weights"); badge.className = "badge " + (!on ? "" : (ready ? "ok" : "warn")); }
+  }
+  $("chk-redactor")?.addEventListener("change", () => syncRedactorUi());
   $("voice-engine-select")?.addEventListener("change", () => { if (!installing) { selectedVoiceEngine = $("voice-engine-select").value; updateVoiceUi(); updateFooterButton(); } });
   $("chk-moonshine")?.addEventListener("change", () => { if (!installing) { includeMoonshine = Boolean($("chk-moonshine").checked); updateVoiceUi(); updateFooterButton(); } });
   $("byom-provider")?.addEventListener("change", () => { if (!installing) { selectedByomProvider = $("byom-provider").value; updateRouterUi(); } });

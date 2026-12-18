@@ -136,3 +136,26 @@ async def test_visual_executor_and_speculative_capture_redact_before_vlm_sees_fr
     # Center pixel of the letterboxed frame sent to VLM must be redacted (#0c0c0c), NOT bright white!
     px = seen_frames[0].getpixel((512, 512))
     assert isinstance(px, tuple) and max(px) <= 20
+
+
+def test_setup_wizard_persists_visual_redactor_and_relax_blindfold(tmp_path: Path) -> None:
+    from opendive_daemon.user_config import write_user_config
+    from opendive_protocol.config import load_config
+
+    model_dir = tmp_path / "blink_dir"
+    model_dir.mkdir()
+    cfg_path = write_user_config(
+        profile="free_hybrid",
+        visual_redactor_enabled=True,
+        relax_blindfold_with_visual_redactor=True,
+        visual_redactor_model_dir=str(model_dir),
+        config_path=tmp_path / "config.toml",
+    )
+    loaded = load_config(cfg_path)
+    assert loaded.vision.visual_redactor_enabled is True
+    assert loaded.vision.visual_redactor_model_dir == str(model_dir)
+    assert loaded.safety.relax_blindfold_with_visual_redactor is True
+
+    # Setup HTML includes the opt-in controls & disclaimer
+    html = Path("apps/overlay-tauri/ui/setup.html").read_text(encoding="utf-8")
+    assert 'id="chk-redactor"' in html and 'id="chk-relax-blindfold"' in html and 'id="redactor-dir-input"' in html
