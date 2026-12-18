@@ -286,10 +286,75 @@ def build_multiframe_request(
     return payload
 
 
+def build_openai_chat_multiframe_content(
+    frames: Sequence[TemporalFrameSpec | Any],
+    user_prompt: str,
+    *,
+    now_image_bytes: bytes | None = None,
+    now_image_mime: str = "image/jpeg",
+) -> list[dict[str, Any]]:
+    """Build OpenAI Chat Completions ``content`` blocks for chronological ``[T-2, T-1, NOW]``."""
+    specs = _normalize_frames(frames)
+    content: list[dict[str, Any]] = []
+    last_idx = len(specs) - 1
+    for idx, spec in enumerate(specs):
+        offset = last_idx - idx
+        content.append({"type": "text", "text": _frame_header(spec, offset_from_now=offset)})
+        if offset == 0:
+            if now_image_bytes is not None:
+                encoded, mime = now_image_bytes, now_image_mime
+            else:
+                encoded = _downscale_if_larger(
+                    spec.jpeg_bytes,
+                    max_width=OPENAI_NOW_MAX_WIDTH,
+                    max_height=OPENAI_NOW_MAX_HEIGHT,
+                    quality=NOW_JPEG_QUALITY,
+                )
+                mime = "image/jpeg"
+            detail = "high"
+        else:
+            encoded = downscale_jpeg_bytes(
+                spec.jpeg_bytes,
+                max_width=OPENAI_HISTORICAL_MAX_WIDTH,
+                max_height=OPENAI_HISTORICAL_MAX_HEIGHT,
+                quality=HISTORICAL_JPEG_QUALITY,
+            )
+            mime, detail = "image/jpeg", "low"
+        b64 = base64.b64encode(encoded).decode("ascii")
+        content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}", "detail": detail}})
+    content.append({"type": "text", "text": user_prompt})
+    return content
+
+
+def build_codex_multiframe_history_items(frames: Sequence[TemporalFrameSpec | Any]) -> list[dict[str, Any]]:
+    """Build downscaled ``[T-2, T-1]`` Codex app-server input items plus a NOW header."""
+    specs = _normalize_frames(frames)
+    if len(specs) <= 1:
+        return []
+    items: list[dict[str, Any]] = []
+    last_idx = len(specs) - 1
+    for idx, spec in enumerate(specs[:-1]):
+        offset = last_idx - idx
+        items.append({"type": "text", "text": _frame_header(spec, offset_from_now=offset), "text_elements": []})
+        encoded = downscale_jpeg_bytes(
+            spec.jpeg_bytes,
+            max_width=OPENAI_HISTORICAL_MAX_WIDTH,
+            max_height=OPENAI_HISTORICAL_MAX_HEIGHT,
+            quality=HISTORICAL_JPEG_QUALITY,
+        )
+        b64 = base64.b64encode(encoded).decode("ascii")
+        items.append({"type": "image", "url": f"data:image/jpeg;base64,{b64}"})
+    items.append(
+        {"type": "text", "text": "[CURRENT SCREEN NOW | 0.0s | CLICKABLE TARGETS ON THIS FRAME ONLY]", "text_elements": []}
+    )
+    return items
+
+
 __all__ = [
     "DEFAULT_TEMPORAL_GEMINI_MODEL", "HISTORICAL_FALLBACK_MAX_EDGE", "HISTORICAL_JPEG_QUALITY",
     "MAX_TEMPORAL_FRAMES", "NOW_JPEG_QUALITY", "OPENAI_HISTORICAL_MAX_HEIGHT",
     "OPENAI_HISTORICAL_MAX_WIDTH", "OPENAI_NOW_MAX_HEIGHT", "OPENAI_NOW_MAX_WIDTH",
-    "TEMPORAL_CUE_PATTERNS", "TemporalFrameSpec", "build_multiframe_request",
+    "TEMPORAL_CUE_PATTERNS", "TemporalFrameSpec", "build_codex_multiframe_history_items",
+    "build_multiframe_request", "build_openai_chat_multiframe_content",
     "downscale_jpeg_bytes", "match_temporal_cue", "needs_temporal_frames",
 ]

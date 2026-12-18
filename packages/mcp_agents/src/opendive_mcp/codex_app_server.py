@@ -23,6 +23,7 @@ import os
 import sys
 import tempfile
 from collections import deque
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -60,26 +61,14 @@ _ENV_KEEP: frozenset[str] = frozenset(
 )
 
 _DISABLE_FEATURES: tuple[str, ...] = (
-    "shell_tool",
-    "unified_exec",
-    "apps",
-    "plugins",
-    "browser_use",
-    "computer_use",
-    "image_generation",
-    "multi_agent",
-    "web_search_request",
-    "standalone_web_search",
+    "shell_tool", "unified_exec", "apps", "plugins", "browser_use",
+    "computer_use", "image_generation", "multi_agent", "web_search_request", "standalone_web_search",
 )
 
-_APPROVAL_METHODS: frozenset[str] = frozenset(
-    {
-        "execCommandApproval",
-        "applyPatchApproval",
-        "item/commandExecution/requestApproval",
-        "item/fileChange/requestApproval",
-    }
-)
+_APPROVAL_METHODS: frozenset[str] = frozenset({
+    "execCommandApproval", "applyPatchApproval",
+    "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+})
 
 TOOL_NAME = "opendive_actions"
 TOOL_SPEC: dict[str, Any] = {
@@ -287,6 +276,7 @@ class CodexAppServerClient:
         image_bytes: bytes,
         image_mime: str = "image/jpeg",
         timeout_s: float = 30.0,
+        extra_input_items: Sequence[dict[str, Any]] | None = None,
     ) -> str:
         """Execute one ephemeral visual turn with an inline base64 data-URL screenshot."""
         await self.start(timeout_s=min(20.0, timeout_s))
@@ -326,6 +316,7 @@ class CodexAppServerClient:
                     "threadId": tid,
                     "reasoningEffort": "none",
                     "input": [
+                        *(extra_input_items or ()),
                         {"type": "image", "url": data_url},
                         {"type": "text", "text": user_prompt, "text_elements": []},
                     ],
@@ -435,12 +426,6 @@ async def close_all_codex_clients() -> None:
 
 
 __all__ = [
-    "TOOL_NAME",
-    "TOOL_SPEC",
-    "CodexAppServerClient",
-    "CodexAppServerError",
-    "build_app_server_argv",
-    "close_all_codex_clients",
-    "get_shared_codex_client",
-    "warm_start_codex_client",
+    "TOOL_NAME", "TOOL_SPEC", "CodexAppServerClient", "CodexAppServerError",
+    "build_app_server_argv", "close_all_codex_clients", "get_shared_codex_client", "warm_start_codex_client",
 ]

@@ -17,6 +17,7 @@ import queue
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,10 +36,21 @@ WH_MOUSE_LL: int = 14
 HC_ACTION: int = 0
 WM_QUIT: int = 0x0012
 WM_KEYDOWN: int = 0x0100
+WM_KEYUP: int = 0x0101
 WM_SYSKEYDOWN: int = 0x0104
+WM_SYSKEYUP: int = 0x0105
 WM_MOUSEMOVE: int = 0x0200
+WM_LBUTTONUP: int = 0x0202
+WM_RBUTTONUP: int = 0x0205
+WM_MBUTTONUP: int = 0x0208
 PM_NOREMOVE: int = 0x0000
 VK_ESCAPE: int = 0x1B
+_WIN_MOUSE_UP_MSGS: frozenset[int] = frozenset({WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP})
+_WIN_WATCHER_VK_MAP: dict[int, str] = {
+    0x1B: "esc", 0x0D: "enter", 0x09: "tab", 0x7A: "f11",
+    0x21: "pageup", 0x22: "pagedown", 0xB3: "mediaplaypause", 0x46: "f",
+}
+_WIN_CHORD_VK_MAP: dict[int, str] = {0x4C: "l", 0x54: "t", 0x57: "w", 0x4B: "k"}
 
 _LRESULT = ctypes.c_ssize_t
 _WPARAM = ctypes.c_size_t
@@ -139,6 +151,39 @@ def key_sample_from_win32_ll(
     )
 
 
+def watcher_mouse_up_from_win32_ll(
+    *, wparam: int, flags: int, extra_info: int, synthetic_tag: int = OPENDIVE_SYNTHETIC_EVENT_TAG,
+) -> tuple[bool, bool] | None:
+    """Return ``(True, injected)`` on passive mouse-button release for visual memory, else ``None``."""
+    if wparam not in _WIN_MOUSE_UP_MSGS:
+        return None
+    return (True, is_windows_injected_mouse_flags(flags) or (extra_info == synthetic_tag))
+
+
+def watcher_key_from_win32_ll(
+    *, wparam: int, vk_code: int, flags: int, modifiers: frozenset[str] = frozenset(),
+) -> tuple[str, bool] | None:
+    """Zero-keylogging O(1) filter: return ``(token, injected)`` ONLY for allowlisted nav keys/chords."""
+    if wparam not in (WM_KEYUP, WM_SYSKEYUP):
+        return None
+    token = _WIN_WATCHER_VK_MAP.get(vk_code)
+    if token is None and (modifiers & {"ctrl", "cmd"}):
+        token = _WIN_CHORD_VK_MAP.get(vk_code)
+    return (token, is_windows_injected_key_flags(flags)) if token is not None else None
+
+
+def _read_win32_nav_modifiers(user32: Any) -> frozenset[str]:
+    mods: set[str] = set()
+    with contextlib.suppress(Exception):
+        if int(user32.GetAsyncKeyState(0x11)) & 0x8000:
+            mods.add("ctrl")
+        if int(user32.GetAsyncKeyState(0x12)) & 0x8000:
+            mods.add("alt")
+        if (int(user32.GetAsyncKeyState(0x5B)) & 0x8000) or (int(user32.GetAsyncKeyState(0x5C)) & 0x8000):
+            mods.add("cmd")
+    return frozenset(mods)
+
+
 def release_all_modifiers() -> bool:
     """Best-effort release of any potentially held modifier keys/buttons on abort."""
     if sys.platform == "win32":
@@ -176,9 +221,13 @@ class LiveInputGuard:
         guard: PhysicalOverrideGuard,
         *,
         assistive_pointer_tolerance: bool = False,
+        on_watcher_mouse_up: Callable[[bool], Any] | None = None,
+        on_watcher_key_event: Callable[[str, frozenset[str], bool], Any] | None = None,
     ) -> None:
         self.guard = guard
         self.assistive_pointer_tolerance = assistive_pointer_tolerance
+        self.on_watcher_mouse_up = on_watcher_mouse_up
+        self.on_watcher_key_event = on_watcher_key_event
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
         self._dispatch_thread: threading.Thread | None = None
@@ -262,6 +311,11 @@ class LiveInputGuard:
                     self.guard.handle_mouse_event(sample)
                 elif kind == "key":
                     self.guard.handle_key_event(sample)
+                elif kind == "watcher_mouse_up" and self.on_watcher_mouse_up is not None:
+                    self.on_watcher_mouse_up(bool(sample[1]) if isinstance(sample, tuple) else bool(sample))
+                elif kind == "watcher_key" and self.on_watcher_key_event is not None:
+                    token, mods, injected = sample
+                    self.on_watcher_key_event(token, mods, injected)
 
     def _run_windows_ll_hooks(self, ready_evt: threading.Event) -> None:
         """Install passive Win32 ``WH_MOUSE_LL`` + ``WH_KEYBOARD_LL`` hooks on a message loop."""
@@ -287,6 +341,8 @@ class LiveInputGuard:
             user32.GetMessageW.restype = ctypes.c_int
             user32.PeekMessageW.argtypes = [ctypes.POINTER(_MSG), ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint]
             user32.PeekMessageW.restype = ctypes.c_int
+            user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+            user32.GetAsyncKeyState.restype = ctypes.c_short
             kernel32.GetCurrentThreadId.argtypes = []
             kernel32.GetCurrentThreadId.restype = ctypes.c_uint32
             kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
@@ -297,34 +353,34 @@ class LiveInputGuard:
             self._win_tid = int(kernel32.GetCurrentThreadId())
 
             def _mouse_cb(n_code: int, w_param: int, l_param: int) -> int:
-                if n_code == HC_ACTION and l_param and self.guard.active:
+                if n_code == HC_ACTION and l_param and (self.guard.active or self.on_watcher_mouse_up is not None):
                     with contextlib.suppress(Exception):
                         info = ctypes.cast(l_param, ctypes.POINTER(_MSLLHOOKSTRUCT)).contents
-                        sample = mouse_sample_from_win32_ll(
-                            wparam=int(w_param),
-                            x=int(info.pt.x),
-                            y=int(info.pt.y),
-                            flags=int(info.flags),
-                            extra_info=int(info.dwExtraInfo),
-                            timestamp_ms=time.monotonic() * 1000.0,
-                            assistive_pointer_tolerance=self.assistive_pointer_tolerance,
-                        )
-                        if sample is not None:
-                            self._event_q.put(("mouse", sample))
+                        wp, fl, ex = int(w_param), int(info.flags), int(info.dwExtraInfo)
+                        if self.guard.active:
+                            sample = mouse_sample_from_win32_ll(
+                                wparam=wp, x=int(info.pt.x), y=int(info.pt.y), flags=fl, extra_info=ex,
+                                timestamp_ms=time.monotonic() * 1000.0, assistive_pointer_tolerance=self.assistive_pointer_tolerance,
+                            )
+                            if sample is not None:
+                                self._event_q.put(("mouse", sample))
+                        if self.on_watcher_mouse_up is not None and (w_up := watcher_mouse_up_from_win32_ll(wparam=wp, flags=fl, extra_info=ex)) is not None:
+                            self._event_q.put(("watcher_mouse_up", w_up[1]))
                 return int(user32.CallNextHookEx(None, n_code, w_param, l_param))
 
             def _kbd_cb(n_code: int, w_param: int, l_param: int) -> int:
-                if n_code == HC_ACTION and l_param and self.guard.active:
+                if n_code == HC_ACTION and l_param and (self.guard.active or self.on_watcher_key_event is not None):
                     with contextlib.suppress(Exception):
                         info = ctypes.cast(l_param, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
-                        sample = key_sample_from_win32_ll(
-                            wparam=int(w_param),
-                            vk_code=int(info.vkCode),
-                            flags=int(info.flags),
-                            timestamp_ms=time.monotonic() * 1000.0,
-                        )
-                        if sample is not None:
-                            self._event_q.put(("key", sample))
+                        wp, vk, fl = int(w_param), int(info.vkCode), int(info.flags)
+                        if self.guard.active:
+                            sample = key_sample_from_win32_ll(wparam=wp, vk_code=vk, flags=fl, timestamp_ms=time.monotonic() * 1000.0)
+                            if sample is not None:
+                                self._event_q.put(("key", sample))
+                        if self.on_watcher_key_event is not None and (vk in _WIN_WATCHER_VK_MAP or vk in _WIN_CHORD_VK_MAP):
+                            mods = _read_win32_nav_modifiers(user32)
+                            if (w_key := watcher_key_from_win32_ll(wparam=wp, vk_code=vk, flags=fl, modifiers=mods)) is not None:
+                                self._event_q.put(("watcher_key", (w_key[0], mods, w_key[1])))
                 return int(user32.CallNextHookEx(None, n_code, w_param, l_param))
 
             mouse_proc = hook_proc_t(_mouse_cb)
@@ -381,9 +437,7 @@ class LiveInputGuard:
 
 
 __all__ = [
-    "HookStatus",
-    "LiveInputGuard",
-    "key_sample_from_win32_ll",
-    "mouse_sample_from_win32_ll",
-    "release_all_modifiers",
+    "WM_KEYUP", "WM_LBUTTONUP", "WM_MBUTTONUP", "WM_RBUTTONUP", "WM_SYSKEYUP",
+    "HookStatus", "LiveInputGuard", "key_sample_from_win32_ll", "mouse_sample_from_win32_ll",
+    "release_all_modifiers", "watcher_key_from_win32_ll", "watcher_mouse_up_from_win32_ll",
 ]

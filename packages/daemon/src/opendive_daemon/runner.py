@@ -9,6 +9,7 @@ import os
 import signal
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -34,23 +35,14 @@ from opendive_os.windows_apps import ensure_windows_dpi_aware
 from opendive_protocol import events as ev
 from opendive_protocol.actions import MacrosFile
 from opendive_protocol.config import OpenDiveConfig, load_config, load_macros
-from opendive_protocol.events import (
-    ClientEvent,
-    DaemonState,
-    ExecutionMode,
-    ExecutionTier,
-    HudFocusChangedEvent,
-    ServerEvent,
-    TriggerSource,
-)
+from opendive_protocol.events import ClientEvent, HudFocusChangedEvent, ServerEvent
 from opendive_router import StructuredChatRouter, SystemOneClient
 
 
 def build_win_native_rpc_from_env(environ: Mapping[str, str] | None = None) -> WinNativeRpcClient | None:
     """Create a loopback-validated ``WinNativeRpcClient`` from Tauri sidecar env vars, if set."""
     env = os.environ if environ is None else environ
-    url = (env.get("OPENDIVE_NATIVE_RPC_URL") or "").strip()
-    token = (env.get("OPENDIVE_NATIVE_RPC_TOKEN") or "").strip()
+    url, token = (env.get("OPENDIVE_NATIVE_RPC_URL") or "").strip(), (env.get("OPENDIVE_NATIVE_RPC_TOKEN") or "").strip()
     if not url or not token:
         return None
     try:
@@ -60,20 +52,35 @@ def build_win_native_rpc_from_env(environ: Mapping[str, str] | None = None) -> W
         return None
 
 
+def _load_runtime_context(
+    config_path: Path | None, macros_path: Path | None, scoped_app: str | None, dry_run: bool, adapter: OSAdapter | None,
+) -> tuple[OpenDiveConfig, MacrosFile, OSAdapter | None]:
+    cfg_path = _sw.resolve_default_config_path(config_path)
+    config = load_config(cfg_path) if cfg_path is not None else OpenDiveConfig()
+    if scoped_app:
+        config = config.model_copy(update={"safety": config.safety.model_copy(update={"scoped_app": scoped_app})})
+    m_path = _sw.resolve_default_macros_path(macros_path, config=config)
+    macros = load_macros(m_path) if m_path is not None else MacrosFile()
+    return config, macros, (adapter if adapter is not None else (None if dry_run else get_os_adapter()))
+
+
 class RuntimeSettingsController:
     """Manages live HUD runtime toggles (mic privacy mode, Gemini Live bridge) & status broadcasts."""
 
     def __init__(
         self, daemon: HeadlessDaemon, *, audio_runner_ref: list[AudioPipelineRunner | None] | None = None,
         browser_bridge: BrowserBridgeServer | None = None, emit: Callable[[Any], None] | None = None,
-        environ: Mapping[str, str] | None = None,
+        environ: Mapping[str, str] | None = None, keyframe_ring: Any | None = None,
+        loop: asyncio.AbstractEventLoop | None = None,
     ) -> None:
         self.daemon, self.browser_bridge = daemon, browser_bridge
         self._audio_runner_ref = audio_runner_ref if audio_runner_ref is not None else [None]
         self._emit, self._environ = emit or (lambda _evt: None), environ
-        self.live_mode_enabled = False
+        self._keyframe_ring, self._loop, self.live_mode_enabled = keyframe_ring, loop, False
         self.live_client: GeminiLiveClient | None = None
         self.live_tool_bridge: SafeLiveToolBridge | None = None
+        self.live_frame_gate: Any | None = None
+        self._live_gate_detach: Callable[[], None] | None = None
 
     def _active_brain(self) -> str:
         if self.live_mode_enabled:
@@ -90,14 +97,21 @@ class RuntimeSettingsController:
         self._emit(evt)
         return evt
 
+    def _detach_live_gate(self) -> None:
+        if self._live_gate_detach is not None:
+            with contextlib.suppress(Exception):
+                self._live_gate_detach()
+        self._live_gate_detach = self.live_frame_gate = None
+
     def cancel_live(self, reason: str = "abort") -> None:
+        self._detach_live_gate()
         if self.live_tool_bridge is not None:
             self.live_tool_bridge.cancel_external(reason)
 
     def _live_tool_handler(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         utterance = str(args.get("utterance") or args.get("command") or args.get("text") or "").strip()
         if utterance:
-            out = self.daemon.on_utterance(utterance, TriggerSource.VOICE)
+            out = self.daemon.on_utterance(utterance, ev.TriggerSource.VOICE)
             return {"ok": out.status in {"executed", "dictated"}, "status": out.status, "message": out.message}
         return {"ok": True, "tool": name, "args": args}
 
@@ -113,8 +127,8 @@ class RuntimeSettingsController:
                     try:
                         ar._open_mic_hardware(reason="runtime_toggle")
                     except Exception as exc:
-                        self._emit(ev.ActionResultEvent(action_id="mic-mode-err", status="rejected", message=f"Mic failed to open ({exc})", tier=ExecutionTier.TIER1, latency_ms=0.0))
-                elif event.mic_privacy_mode == "mic_only_on_trigger" and self.daemon.fsm.state == DaemonState.IDLE:
+                        self._emit(ev.ActionResultEvent(action_id="mic-mode-err", status="rejected", message=f"Mic failed to open ({exc})", tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
+                elif event.mic_privacy_mode == "mic_only_on_trigger" and self.daemon.fsm.state == ev.DaemonState.IDLE:
                     ar.close_mic_if_trigger_only("runtime_toggle")
 
         if event.live_mode_enabled is not None:
@@ -122,13 +136,17 @@ class RuntimeSettingsController:
                 env = os.environ if self._environ is None else self._environ
                 api_key = (env.get("GEMINI_PAID_API_KEY") or env.get("GEMINI_API_KEY") or "").strip()
                 if not api_key:
+                    self._detach_live_gate()
                     self.live_mode_enabled, self.live_client, self.live_tool_bridge = False, None, None
-                    self._emit(ev.ActionResultEvent(action_id="live-mode-err", status="rejected", message="Gemini Live requires GEMINI_API_KEY to be configured", tier=ExecutionTier.TIER1, latency_ms=0.0))
+                    self._emit(ev.ActionResultEvent(action_id="live-mode-err", status="rejected", message="Gemini Live requires GEMINI_API_KEY to be configured", tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
                     self._emit(ev.StatusUpdateEvent(phase="error", detail="Gemini Live unavailable: missing GEMINI_API_KEY"))
                 else:
                     ep = self.daemon.control_plane.begin_task("gemini-live")
                     self.live_client = GeminiLiveClient(api_key, initial_epoch=ep.epoch)
                     self.live_tool_bridge = SafeLiveToolBridge(self.live_client, self._live_tool_handler, gate_check=self.daemon.control_plane.gate.authorize, task_id="gemini-live")
+                    self._detach_live_gate()
+                    if (attached := _v36.attach_live_frame_gate_v36(self._keyframe_ring, self.live_client, loop=self._loop)) is not None:
+                        self.live_frame_gate, self._live_gate_detach = attached
                     self.live_mode_enabled = True
                     self._emit(ev.StatusUpdateEvent(phase="live", detail="Gemini Live mode enabled"))
             else:
@@ -140,7 +158,7 @@ class RuntimeSettingsController:
 
 def run_headless_loop(
     *, config_path: Path | None = None, macros_path: Path | None = None, latency_log: Path | None = None,
-    dry_run: bool = False, no_audio: bool = True, execution_mode: ExecutionMode | None = None,
+    dry_run: bool = False, no_audio: bool = True, execution_mode: ev.ExecutionMode | None = None,
     scoped_app: str | None = None, adapter: OSAdapter | None = None,
     systemone_client: SystemOneClient | StructuredChatRouter | None = None,
     commands: Iterable[str] | None = None, install_signal_handlers: bool = True,
@@ -148,15 +166,8 @@ def run_headless_loop(
 ) -> int:
     """Entrypoint callable from ``opendive run --headless`` with clean SIGINT/SIGTERM handling."""
     ensure_windows_dpi_aware()
-    resolved_cfg_path = _sw.resolve_default_config_path(config_path)
-    config = load_config(resolved_cfg_path) if resolved_cfg_path is not None else OpenDiveConfig()
-    if scoped_app:
-        config = config.model_copy(update={"safety": config.safety.model_copy(update={"scoped_app": scoped_app})})
-    resolved_macros_path = _sw.resolve_default_macros_path(macros_path, config=config)
-    macros = load_macros(resolved_macros_path) if resolved_macros_path is not None else MacrosFile()
-    resolved_adapter = adapter if adapter is not None else (None if dry_run else get_os_adapter())
+    config, macros, resolved_adapter = _load_runtime_context(config_path, macros_path, scoped_app, dry_run, adapter)
     resolved_client = systemone_client if systemone_client is not None else _sw.build_live_systemone_client(config)
-
     clap_detector: ClapDetector | None = None
     speech_branch: SpeechBranch | None = None
     audio_runner: AudioPipelineRunner | None = None
@@ -171,7 +182,7 @@ def run_headless_loop(
         if not daemon_ref:
             return
         d = daemon_ref[0]
-        if reason == "mouse_override" and d.fsm.state in {DaemonState.EXECUTING, DaemonState.AWAITING_CONFIRM}:
+        if reason == "mouse_override" and d.fsm.state in {ev.DaemonState.EXECUTING, ev.DaemonState.AWAITING_CONFIRM}:
             d.handle_mouse_takeover("mouse_override")
         else:
             d.on_abort(reason)
@@ -180,30 +191,19 @@ def run_headless_loop(
 
     override_guard = PhysicalOverrideGuard(on_abort=_on_guard_abort, mouse_override_px=float(config.safety.mouse_override_px))
     live_guard = LiveInputGuard(override_guard, assistive_pointer_tolerance=config.safety.assistive_pointer_tolerance)
-    daemon = HeadlessDaemon(
-        config=config, macros=macros, adapter=resolved_adapter, systemone_client=resolved_client,
-        speech_branch=speech_branch, latency_logger=lat_logger, dry_run=dry_run, agent_loop=agent_loop,
-        execution_mode=execution_mode, input_guard=override_guard,
-    )
+    daemon = HeadlessDaemon(config=config, macros=macros, adapter=resolved_adapter, systemone_client=resolved_client, speech_branch=speech_branch, latency_logger=lat_logger, dry_run=dry_run, agent_loop=agent_loop, execution_mode=execution_mode, input_guard=override_guard)
     daemon_ref.append(daemon)
     daemon.refresh_keyterms()
     if commands is None and not dry_run:
-        live_guard.start(require_attached=(daemon.execution_mode == ExecutionMode.DRIVE))
-
+        live_guard.start(require_attached=(daemon.execution_mode == ev.ExecutionMode.DRIVE))
     if not no_audio and commands is None:
-        audio_runner = AudioPipelineRunner(daemon, stream=DuplexAudioStream(config.audio), clap_detector=clap_detector, speech_branch=speech_branch)
-        audio_runner_ref[0] = audio_runner
+        audio_runner = audio_runner_ref[0] = AudioPipelineRunner(daemon, stream=DuplexAudioStream(config.audio), clap_detector=clap_detector, speech_branch=speech_branch)
 
-    shutdown = stop_event or threading.Event()
-    previous_handlers: dict[int, Any] = {}
-
-    def _handle_signal(_signum: int, _frame: Any) -> None:
-        shutdown.set()
-
+    shutdown, previous_handlers = (stop_event or threading.Event()), {}
     if install_signal_handlers and threading.current_thread() is threading.main_thread():
         for sig in (signal.SIGINT, signal.SIGTERM):
             previous_handlers[sig] = signal.getsignal(sig)
-            signal.signal(sig, _handle_signal)
+            signal.signal(sig, lambda _s, _f: shutdown.set())
     try:
         if audio_runner is not None:
             try:
@@ -218,7 +218,7 @@ def run_headless_loop(
             for cmd in commands:
                 if shutdown.is_set():
                     break
-                daemon.on_utterance(cmd, TriggerSource.CLI)
+                daemon.on_utterance(cmd, ev.TriggerSource.CLI)
             return 0
         while not shutdown.is_set():
             shutdown.wait(timeout=0.1)
@@ -240,38 +240,24 @@ def run_idle_housekeeping(
     ram_gb: float = 8.0, is_windows: bool = False, online: bool = True, now: int | None = None,
 ) -> Any:
     """Invoke battery-gated v3.6 idle housekeeping & optional skill reflection."""
-    return _v36.run_idle_housekeeping_v36(
-        learning_runtime, idle_seconds=idle_seconds, battery_guard=battery_guard, emit=emit,
-        reflector_fn=reflector_fn, ram_gb=ram_gb, is_windows=is_windows, online=online, now=now,
-    )
+    return _v36.run_idle_housekeeping_v36(learning_runtime, idle_seconds=idle_seconds, battery_guard=battery_guard, emit=emit, reflector_fn=reflector_fn, ram_gb=ram_gb, is_windows=is_windows, online=online, now=now)
 
 
 async def run_ws_server_loop(
     *, config_path: Path | None = None, macros_path: Path | None = None, latency_log: Path | None = None,
-    dry_run: bool = False, no_audio: bool = True, execution_mode: ExecutionMode | None = None,
-    scoped_app: str | None = None, port: int | None = None, stdin_watchdog: bool = True,
-    emit_handshake: bool = True, adapter: OSAdapter | None = None,
-    learning_runtime: Any | None = None, keyframe_watcher: Any | None = None,
-    keyframe_ring: Any | None = None, battery_guard: Any | None = None,
+    dry_run: bool = False, no_audio: bool = True, execution_mode: ev.ExecutionMode | None = None, scoped_app: str | None = None,
+    port: int | None = None, stdin_watchdog: bool = True, emit_handshake: bool = True, adapter: OSAdapter | None = None,
+    learning_runtime: Any | None = None, keyframe_watcher: Any | None = None, keyframe_ring: Any | None = None, battery_guard: Any | None = None,
 ) -> int:
     """Run the authenticated loopback WebSocket daemon for the Tauri v2 overlay sidecar."""
     init_daemon_log()
     ensure_windows_dpi_aware()
-    resolved_cfg_path = _sw.resolve_default_config_path(config_path)
-    config = load_config(resolved_cfg_path) if resolved_cfg_path is not None else OpenDiveConfig()
-    if scoped_app:
-        config = config.model_copy(update={"safety": config.safety.model_copy(update={"scoped_app": scoped_app})})
-    resolved_macros_path = _sw.resolve_default_macros_path(macros_path, config=config)
-    macros = load_macros(resolved_macros_path) if resolved_macros_path is not None else MacrosFile()
-    resolved_adapter = adapter if adapter is not None else (None if dry_run else get_os_adapter())
+    config, macros, resolved_adapter = _load_runtime_context(config_path, macros_path, scoped_app, dry_run, adapter)
     llama_mgr = LocalLlamaManager(config)
     if not dry_run and (not config.router.skip_systemone_on_explicit_trigger or config.profile in {"local_8gb", "local_16gb"}):
         llama_mgr.ensure_running(wait_s=6.0)
-    resolved_client = _sw.build_live_systemone_client(config)
-    readiness = diagnose_router_readiness(config, auto_started=llama_mgr.auto_started)
-
-    loop = asyncio.get_running_loop()
-    shutdown_evt = asyncio.Event()
+    resolved_client, readiness = _sw.build_live_systemone_client(config), diagnose_router_readiness(config, auto_started=llama_mgr.auto_started)
+    loop, shutdown_evt = asyncio.get_running_loop(), asyncio.Event()
     server_holder: list[LoopbackWsServer] = []
 
     def _on_daemon_event(event: Any) -> None:
@@ -290,8 +276,11 @@ async def run_ws_server_loop(
         with contextlib.suppress(OSError):
             await browser_bridge.start()
             log_diag(f"browser_bridge_started: port={browser_bridge.bound_port}")
-    win_rpc, eff_ring = (None if dry_run else build_win_native_rpc_from_env()), (keyframe_ring if keyframe_ring is not None else _v36.make_default_ring_v36(config))
-    agent_loop = LiveAgentLoop(config=config, adapter=resolved_adapter, browser_bridge=browser_bridge, telemetry=lat_logger, win_native_rpc=win_rpc, keyframe_ring=eff_ring, keyframe_watcher=keyframe_watcher, learning_runtime=learning_runtime, on_event=_on_daemon_event)
+    win_rpc = None if dry_run else build_win_native_rpc_from_env()
+    bundle = _v36.bootstrap_v36_live(config, adapter=resolved_adapter, win_native_rpc=win_rpc, emit=_on_daemon_event, keyframe_ring=keyframe_ring, keyframe_watcher=keyframe_watcher, learning_runtime=learning_runtime, battery_guard=battery_guard, dry_run=dry_run)
+    if browser_bridge is not None and bundle.watcher is not None:
+        browser_bridge.set_state_trigger_handler(bundle.watcher.on_browser_state_trigger)
+    agent_loop = LiveAgentLoop(config=config, adapter=resolved_adapter, browser_bridge=browser_bridge, telemetry=lat_logger, win_native_rpc=win_rpc, keyframe_ring=bundle.ring, keyframe_watcher=bundle.watcher, mog_grounder=bundle.mog_grounder, learning_runtime=bundle.learning_runtime, on_event=_on_daemon_event)
     daemon_ref: list[HeadlessDaemon] = []
     audio_runner_ref: list[AudioPipelineRunner | None] = [None]
 
@@ -301,7 +290,7 @@ async def run_ws_server_loop(
         d = daemon_ref[0]
         if runtime_ctrl_ref:
             runtime_ctrl_ref[0].cancel_live(reason)
-        if reason == "mouse_override" and d.fsm.state in {DaemonState.EXECUTING, DaemonState.AWAITING_CONFIRM}:
+        if reason == "mouse_override" and d.fsm.state in {ev.DaemonState.EXECUTING, ev.DaemonState.AWAITING_CONFIRM}:
             d.handle_mouse_takeover("mouse_override")
         else:
             d.on_abort(reason)
@@ -310,35 +299,46 @@ async def run_ws_server_loop(
 
     override_guard = PhysicalOverrideGuard(on_abort=_on_guard_abort, mouse_override_px=float(config.safety.mouse_override_px))
     live_guard = LiveInputGuard(override_guard, assistive_pointer_tolerance=config.safety.assistive_pointer_tolerance)
-    daemon = HeadlessDaemon(config=config, macros=macros, adapter=resolved_adapter, systemone_client=resolved_client, latency_logger=lat_logger, dry_run=dry_run, on_event=_on_daemon_event, agent_loop=agent_loop, execution_mode=execution_mode, input_guard=override_guard, keyframe_ring=eff_ring, keyframe_watcher=keyframe_watcher, learning_runtime=learning_runtime)
+    if bundle.watcher is not None:
+        _w = bundle.watcher
+        for _attr, _cb in (("on_watcher_mouse_up", lambda inj=False: _w.on_mouse_up(injected=bool(inj))), ("on_watcher_key_event", lambda k, m=frozenset(), inj=False: _w.on_key_event(k, modifiers=m, injected=bool(inj)))):
+            if hasattr(live_guard, _attr):
+                setattr(live_guard, _attr, _cb)
+    daemon = HeadlessDaemon(config=config, macros=macros, adapter=resolved_adapter, systemone_client=resolved_client, latency_logger=lat_logger, dry_run=dry_run, on_event=_on_daemon_event, agent_loop=agent_loop, execution_mode=execution_mode, input_guard=override_guard, keyframe_ring=bundle.ring, keyframe_watcher=bundle.watcher, learning_runtime=bundle.learning_runtime)
     daemon_ref.append(daemon)
-    runtime_ctrl = RuntimeSettingsController(daemon, audio_runner_ref=audio_runner_ref, browser_bridge=browser_bridge, emit=_on_daemon_event)
+    runtime_ctrl = RuntimeSettingsController(daemon, audio_runner_ref=audio_runner_ref, browser_bridge=browser_bridge, emit=_on_daemon_event, keyframe_ring=bundle.ring, loop=loop)
     runtime_ctrl_ref.append(runtime_ctrl)
     broadcast_runtime_settings = runtime_ctrl.broadcast_runtime_settings
     daemon.refresh_keyterms()
     live_guard.start(require_attached=False)
+    last_activity = [time.monotonic()]
+
+    def _on_ws_connect() -> None:
+        broadcast_runtime_settings()
+        _on_daemon_event(_v36.make_initial_memory_status_v36(bundle.ring, enabled=config.keyframe_memory.enabled))
 
     async def _on_client_event(event: ClientEvent) -> None:
         log_diag(f"event_in: {event.type} {event.model_dump()}")
         if isinstance(event, ev.TypedCommandEvent):
+            last_activity[0] = time.monotonic()
             if audio_runner_ref[0] is not None:
                 if audio_runner_ref[0].speech_branch is not None:
                     audio_runner_ref[0].speech_branch.reset()
                 audio_runner_ref[0].close_mic_if_trigger_only("typed_command")
-            src = TriggerSource.TYPED if event.source == "hud_pill" else TriggerSource.CLI
+            src = ev.TriggerSource.TYPED if event.source == "hud_pill" else ev.TriggerSource.CLI
             daemon.capture_trigger_context(src)
             try:
                 await asyncio.to_thread(daemon.on_utterance, event.text, src)
             except Exception as exc:
                 _on_daemon_event(daemon.fsm.abort("command_error"))
-                _on_daemon_event(ev.ActionResultEvent(action_id="err-typed", status="error", message=f"Command error: {exc}", tier=ExecutionTier.TIER1, latency_ms=0.0))
+                _on_daemon_event(ev.ActionResultEvent(action_id="err-typed", status="error", message=f"Command error: {exc}", tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
         elif isinstance(event, ev.ConfirmDecisionEvent):
             await asyncio.to_thread(daemon.confirm_red, event.action_id, approved=(event.decision == "approve"))
         elif isinstance(event, ev.AbortRequestEvent):
             runtime_ctrl.cancel_live(event.reason)
-            if event.reason == "mouse_override" and daemon.fsm.state in {DaemonState.EXECUTING, DaemonState.AWAITING_CONFIRM}:
+            if event.reason == "mouse_override" and daemon.fsm.state in {ev.DaemonState.EXECUTING, ev.DaemonState.AWAITING_CONFIRM}:
                 daemon.handle_mouse_takeover("mouse_override")
-            elif event.reason == "hotkey" and daemon.fsm.state in {DaemonState.EXECUTING, DaemonState.ROUTING} and audio_runner_ref[0] is not None:
+            elif event.reason == "hotkey" and daemon.fsm.state in {ev.DaemonState.EXECUTING, ev.DaemonState.ROUTING} and audio_runner_ref[0] is not None:
                 daemon.on_abort("hotkey_barge_in")
                 audio_runner_ref[0].handle_voice_trigger("arm")
             else:
@@ -352,30 +352,30 @@ async def run_ws_server_loop(
             try:
                 await asyncio.to_thread(daemon.revise_pending_plan, event.task_id, event.epoch, event.slot, event.value)
             except (ValueError, LookupError) as exc:
-                _on_daemon_event(ev.ActionResultEvent(action_id=event.task_id, status="rejected", message=str(exc), tier=ExecutionTier.TIER1, latency_ms=0.0))
+                _on_daemon_event(ev.ActionResultEvent(action_id=event.task_id, status="rejected", message=str(exc), tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
         elif isinstance(event, ev.SetModeEvent):
             try:
-                if event.mode == ExecutionMode.DRIVE:
+                if event.mode == ev.ExecutionMode.DRIVE:
                     live_guard.start(require_attached=True)
                 daemon.set_mode(event.mode, scoped_app=event.scoped_app, reason="hud_mode_switch")
             except (RuntimeError, PermissionError) as exc:
-                _on_daemon_event(ev.ActionResultEvent(action_id="err-mode", status="rejected", message=str(exc), tier=ExecutionTier.TIER1, latency_ms=0.0))
+                _on_daemon_event(ev.ActionResultEvent(action_id="err-mode", status="rejected", message=str(exc), tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
         elif isinstance(event, ev.UpdateRuntimeSettingsEvent):
             runtime_ctrl.apply_update(event)
         elif isinstance(event, ev.VoiceTriggerEvent):
+            last_activity[0] = time.monotonic()
             if audio_runner_ref[0] is not None:
                 audio_runner_ref[0].handle_voice_trigger(event.action)
                 broadcast_runtime_settings()
-            elif event.action in {"arm", "toggle"} and daemon.fsm.state == DaemonState.IDLE:
-                daemon.capture_trigger_context(TriggerSource.HOTKEY)
+            elif event.action in {"arm", "toggle"} and daemon.fsm.state == ev.DaemonState.IDLE:
+                daemon.capture_trigger_context(ev.TriggerSource.HOTKEY)
         elif isinstance(event, HudFocusChangedEvent):
             # Bug 13a: Focusing the HUD or clicking "Type a command" MUST NOT arm the microphone.
             log_diag(f"hud_focus_changed: focused={event.focused}")
-        elif _v36.handle_client_v36_event(event, keyframe_watcher=keyframe_watcher, learning_runtime=learning_runtime, keyframe_ring=eff_ring, emit=_on_daemon_event):
+        elif _v36.handle_client_v36_event(event, keyframe_watcher=bundle.watcher, learning_runtime=bundle.learning_runtime, keyframe_ring=bundle.ring, emit=_on_daemon_event):
             pass
 
-    bind_port = config.overlay.ws_port if port is None else port
-    server = LoopbackWsServer(host=config.overlay.ws_host, port=bind_port, on_client_event=_on_client_event, on_client_connect=broadcast_runtime_settings)
+    server = LoopbackWsServer(host=config.overlay.ws_host, port=config.overlay.ws_port if port is None else port, on_client_event=_on_client_event, on_client_connect=_on_ws_connect)
     server_holder.append(server)
 
     audio_runner: AudioPipelineRunner | None = None
@@ -383,8 +383,7 @@ async def run_ws_server_loop(
         clap_detector, speech_branch = build_local_audio_components(config)
         daemon.speech_branch = speech_branch
         daemon.refresh_keyterms()
-        audio_runner = AudioPipelineRunner(daemon, stream=DuplexAudioStream(config.audio), clap_detector=clap_detector, speech_branch=speech_branch)
-        audio_runner_ref[0] = audio_runner
+        audio_runner = audio_runner_ref[0] = AudioPipelineRunner(daemon, stream=DuplexAudioStream(config.audio), clap_detector=clap_detector, speech_branch=speech_branch)
 
     await server.start()
     if stdin_watchdog:
@@ -396,6 +395,7 @@ async def run_ws_server_loop(
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, shutdown_evt.set)
 
+    idle_task: asyncio.Task[None] | None = None
     try:
         if audio_runner is not None:
             try:
@@ -405,24 +405,33 @@ async def run_ws_server_loop(
             except Exception as exc:
                 log_diag(f"audio_start_failed: {exc!r}")
                 audio_runner = audio_runner_ref[0] = None
-                _on_daemon_event(ev.ActionResultEvent(action_id="startup-audio-err", status="rejected", message=f"Mic failed to open ({exc}) — typing still works; run `opendive doctor`", tier=ExecutionTier.TIER1, latency_ms=0.0))
+                _on_daemon_event(ev.ActionResultEvent(action_id="startup-audio-err", status="rejected", message=f"Mic failed to open ({exc}) — typing still works; run `opendive doctor`", tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
         _on_daemon_event(ev.ModeChangedEvent(mode=daemon.execution_mode, scoped_app=daemon.config.safety.scoped_app, allow_drive_mode=daemon.config.safety.allow_drive_mode, reason="startup"))
-        broadcast_runtime_settings()
+        _on_ws_connect()
         if not dry_run:
-            warm_task = loop.create_task(agent_loop.warm_start_vision())
-            _ = warm_task
+            _ = loop.create_task(agent_loop.warm_start_vision())
         if not readiness.ready and not dry_run:
-            _on_daemon_event(ev.ActionResultEvent(action_id="startup-readiness", status="rejected", message=f"{readiness.title} — {readiness.action_hint}".strip(" —"), tier=ExecutionTier.TIER1, latency_ms=0.0))
+            _on_daemon_event(ev.ActionResultEvent(action_id="startup-readiness", status="rejected", message=f"{readiness.title} — {readiness.action_hint}".strip(" —"), tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
         def _idle_hook(idle_s: float, **kw: Any) -> Any:
-            return run_idle_housekeeping(learning_runtime, idle_seconds=idle_s, battery_guard=battery_guard, emit=_on_daemon_event, **kw)
+            return run_idle_housekeeping(bundle.learning_runtime, idle_seconds=idle_s, battery_guard=bundle.battery_guard, emit=_on_daemon_event, **kw)
         daemon._run_idle_housekeeping = _idle_hook  # type: ignore[attr-defined]
+        async def _idle_loop() -> None:
+            while not shutdown_evt.is_set():
+                await asyncio.sleep(30.0)
+                if (idle_s := time.monotonic() - last_activity[0]) >= 180.0 and bundle.learning_runtime is not None:
+                    with contextlib.suppress(Exception):
+                        _idle_hook(idle_s)
+        idle_task = loop.create_task(_idle_loop())
         await shutdown_evt.wait()
         return 0
     finally:
         log_diag("daemon_shutdown")
+        if idle_task is not None:
+            idle_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await idle_task
         runtime_ctrl.cancel_live("shutdown")
-        if keyframe_watcher is not None:
-            keyframe_watcher.stop()
+        bundle.stop()
         if audio_runner is not None:
             audio_runner.stop()
         live_guard.stop()
@@ -435,8 +444,4 @@ async def run_ws_server_loop(
         close_daemon_log()
 
 
-__all__ = [
-    "AudioPipelineRunner", "RuntimeSettingsController", "ServerEvent",
-    "build_local_audio_components", "build_win_native_rpc_from_env",
-    "run_headless_loop", "run_idle_housekeeping", "run_ws_server_loop",
-]
+__all__ = ["AudioPipelineRunner", "RuntimeSettingsController", "ServerEvent", "build_local_audio_components", "build_win_native_rpc_from_env", "run_headless_loop", "run_idle_housekeeping", "run_ws_server_loop"]

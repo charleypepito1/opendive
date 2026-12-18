@@ -21,6 +21,7 @@ from typing import Any, Literal
 import httpx
 from pydantic import Field
 
+from opendive_mcp import temporal_vision as _tv
 from opendive_mcp.ax_pruner import wrap_untrusted_ui_state
 from opendive_mcp.byom import (
     DEFAULT_ANTHROPIC_URL,
@@ -302,6 +303,7 @@ class VisualPlannerClient:
     async def _post_gemini_native(
         self, *, user_prompt: str, screenshot_bytes: bytes, image_mime: str,
         som_markers: Mapping[int, SomMarker] | None, media_resolution: str, compact_dialog: bool, t0: float,
+        temporal_frames: Sequence[Any] | None = None,
     ) -> VisualPlanOutcome:
         ep, client = self.endpoint, self._get_http_client()
         headers = {"Content-Type": "application/json", "Accept": "application/json", **({"x-goog-api-key": ep.api_key} if ep.api_key else {})}
@@ -310,10 +312,17 @@ class VisualPlannerClient:
             attempts.append((ep.escalation_model, gemini_native_url(ep.escalation_model)))
         last_err: Exception | None = None
         for active_model, active_url in attempts:
-            payload = build_gemini_vision_payload(
-                active_model, VISUAL_PLANNER_SYSTEM_PROMPT, user_prompt, screenshot_bytes,
-                image_mime=image_mime, max_output_tokens=450, media_resolution=media_resolution, compact_dialog=compact_dialog,
-            )
+            if temporal_frames is not None and len(temporal_frames) >= 2:
+                payload = _tv.build_multiframe_request(
+                    temporal_frames, user_prompt, model=active_model, provider="gemini",
+                    system_prompt=VISUAL_PLANNER_SYSTEM_PROMPT, max_output_tokens=450,
+                    high_res_now=(media_resolution.lower() == "high"), now_som_overlay_fn=lambda _raw: screenshot_bytes,
+                )
+            else:
+                payload = build_gemini_vision_payload(
+                    active_model, VISUAL_PLANNER_SYSTEM_PROMPT, user_prompt, screenshot_bytes,
+                    image_mime=image_mime, max_output_tokens=450, media_resolution=media_resolution, compact_dialog=compact_dialog,
+                )
             try:
                 resp = await client.post(active_url, json=payload, headers=headers)
                 if resp.status_code >= 400:
@@ -330,6 +339,7 @@ class VisualPlannerClient:
         active_app: str = "", image_mime: str = "image/png", content_bounds: tuple[float, float, float, float] | None = None,
         platform_name: str | None = None, som_markers: Mapping[int, SomMarker] | None = None,
         media_resolution: str = "medium", compact_dialog: bool = False,
+        temporal_frames: Sequence[Any] | None = None,
     ) -> VisualPlanOutcome:
         hist_block = ("Completed steps so far:\n" + "\n".join(f"- {h}" for h in history) + "\n\n") if history else ""
         ax_block = f"Accessibility elements (untrusted):\n{wrap_untrusted_ui_state(ax_text)}\n" if ax_text.strip() else ""
@@ -351,19 +361,23 @@ class VisualPlannerClient:
         )
 
         ep, t0 = self.endpoint, time.perf_counter()
+        has_temporal = temporal_frames is not None and len(temporal_frames) >= 2
         if ep.wire_format == "gemini_native":
             return await self._post_gemini_native(
                 user_prompt=user_prompt, screenshot_bytes=screenshot_png, image_mime=image_mime,
                 som_markers=som_markers, media_resolution=media_resolution, compact_dialog=compact_dialog, t0=t0,
+                temporal_frames=temporal_frames if has_temporal else None,
             )
         if ep.wire_format == "codex_cli":
             raw_text = ""
             if self._use_app_server:
                 try:
                     codex = get_shared_codex_client(ep.url)
+                    extra_items = _tv.build_codex_multiframe_history_items(temporal_frames) if (has_temporal and temporal_frames is not None) else None
+                    turn_kw: dict[str, Any] = {"extra_input_items": extra_items} if extra_items else {}
                     raw_text = await codex.run_visual_turn(
                         model=ep.model, system_prompt=VISUAL_PLANNER_SYSTEM_PROMPT, user_prompt=user_prompt,
-                        image_bytes=screenshot_png, image_mime=image_mime, timeout_s=self.timeout_s,
+                        image_bytes=screenshot_png, image_mime=image_mime, timeout_s=self.timeout_s, **turn_kw,
                     )
                 except CodexAppServerError:
                     raw_text = ""
@@ -389,14 +403,21 @@ class VisualPlannerClient:
                 ]}],
             }
         else:
+            user_content: list[dict[str, Any]] = (
+                _tv.build_openai_chat_multiframe_content(
+                    temporal_frames, user_prompt, now_image_bytes=screenshot_png, now_image_mime=image_mime,
+                )
+                if (has_temporal and temporal_frames is not None)
+                else [
+                    {"type": "text", "text": user_prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:{image_mime};base64,{b64}"}},
+                ]
+            )
             payload = {
                 "model": ep.model, "max_tokens": 450, "temperature": 0.0,
                 "messages": [
                     {"role": "system", "content": VISUAL_PLANNER_SYSTEM_PROMPT},
-                    {"role": "user", "content": [
-                        {"type": "text", "text": user_prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:{image_mime};base64,{b64}"}},
-                    ]},
+                    {"role": "user", "content": user_content},
                 ],
             }
             if ep.provider == "openai" and "terra" in ep.model.lower():

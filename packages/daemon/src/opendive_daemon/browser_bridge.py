@@ -178,6 +178,7 @@ class BrowserBridgeServer:
         token_path: Path | None = None, safety: SafetyConfig | None = None,
         allowed_extension_ids: Sequence[str] | None = None, auth_timeout_s: float = DEFAULT_AUTH_TIMEOUT_S,
         on_status_change: Callable[[bool], Any] | None = None,
+        on_state_trigger: Callable[[dict[str, Any]], Any] | None = None,
     ) -> None:
         if not (0 <= port <= 65535):
             raise ValueError(f"port must be in 0..65535, got {port}")
@@ -200,7 +201,7 @@ class BrowserBridgeServer:
         self._next_id, self._pending = 0, {}
         self._pins_by_tab: dict[int, PinnedTabIdentity] = {}
         self._last_pin: PinnedTabIdentity | None = None
-        self._on_status_change = on_status_change
+        self._on_status_change, self._on_state_trigger = on_status_change, on_state_trigger
 
     @property
     def is_connected(self) -> bool: return self._client is not None
@@ -218,6 +219,7 @@ class BrowserBridgeServer:
     def last_pin(self) -> PinnedTabIdentity | None: return self._last_pin
     def get_pinned_identity(self, tab_id: int | None = None) -> PinnedTabIdentity | None: return self._last_pin if tab_id is None else self._pins_by_tab.get(tab_id)
     def record_pin(self, pin: PinnedTabIdentity) -> None: self._pins_by_tab[pin.tab_id] = self._last_pin = pin
+    def set_state_trigger_handler(self, cb: Callable[[dict[str, Any]], Any] | None) -> None: self._on_state_trigger = cb
 
     def get_pairing_info(self) -> dict[str, Any]:
         """Return pairing metadata for Setup / Chrome extension 1-click pairing."""
@@ -300,12 +302,11 @@ class BrowserBridgeServer:
                 if msg.get("type") == "ping":
                     with contextlib.suppress(Exception):
                         await ws.send(json.dumps({"type": "pong", "ts": msg.get("ts")}, separators=(",", ":")))
-                elif (
-                    msg.get("type") not in {"hello", "auth_hello"}
-                    and isinstance(msg.get("id"), int)
-                    and (fut := self._pending.pop(msg["id"], None)) is not None
-                    and not fut.done()
-                ):
+                elif msg.get("type") == "browser_state_trigger":
+                    if self._on_state_trigger is not None:
+                        with contextlib.suppress(Exception):
+                            self._on_state_trigger(msg)
+                elif msg.get("type") not in {"hello", "auth_hello"} and isinstance(msg.get("id"), int) and (fut := self._pending.pop(msg["id"], None)) is not None and not fut.done():
                     fut.set_result(msg)
         except ConnectionClosed:
             pass

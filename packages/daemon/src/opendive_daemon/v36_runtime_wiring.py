@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import os
 from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 from PIL import Image
 
 from opendive_daemon.keyframe_ring import KeyframeEntry, KeyframeRingBuffer
-from opendive_daemon.learning_runtime import PreparedTurn, TurnOutcome
-from opendive_daemon.mog_grounder import render_mog_som_overlay
+from opendive_daemon.keyframe_watcher import CaptureSample, KeyframeWatcher
+from opendive_daemon.learning_runtime import LearningRuntime, PreparedTurn, TurnOutcome
+from opendive_daemon.mog_grounder import MogGrounder, render_mog_som_overlay
+from opendive_daemon.speculative_capture import capture_via_win_rpc
 from opendive_daemon.triage_gate import normalize_etld_plus_1
+from opendive_mcp.live_frame_gate import LiveFrameGate
 from opendive_mcp.temporal_vision import needs_temporal_frames
+from opendive_mcp.vision_tier3 import capture_active_window_ram
+from opendive_os.game_battery_guard import GameAndBatteryGuard
 from opendive_protocol.actions import ContextProbe
 from opendive_protocol.config import OpenDiveConfig
 from opendive_protocol.events import (
@@ -20,9 +29,11 @@ from opendive_protocol.events import (
     SkillDecisionEvent,
     VisualMemoryStatusEvent,
 )
+from opendive_router.safety_gate import blindfold_config_from_safety, check_blindfold
 from opendive_router.skill_schema import SkillTier
 
 MemoryStatus = Literal["ready", "paused_game", "paused_battery", "blindfold_purged", "disabled"]
+_VALID_MEMORY_STATUSES: frozenset[str] = frozenset({"ready", "paused_game", "paused_battery", "blindfold_purged", "disabled"})
 
 
 def _emit_envelopes(envelopes: Any, emit: Callable[[Any], None] | None) -> list[Any]:
@@ -205,9 +216,156 @@ def run_idle_housekeeping_v36(
     return summary
 
 
+@dataclass
+class V36LiveBundle:
+    """Bundled live-boot v3.6 visual-memory, grounding, and learning components."""
+
+    ring: KeyframeRingBuffer | None = None
+    watcher: KeyframeWatcher | None = None
+    learning_runtime: LearningRuntime | None = None
+    mog_grounder: MogGrounder | None = None
+    battery_guard: GameAndBatteryGuard | None = None
+
+    def stop(self) -> None:
+        if self.watcher is not None:
+            with contextlib.suppress(Exception):
+                self.watcher.stop()
+        if self.learning_runtime is not None:
+            with contextlib.suppress(Exception):
+                self.learning_runtime.close()
+
+
+def resolve_default_skills_dir(skills_dir: Path | str | None = None) -> Path | None:
+    """Resolve skills dir via explicit arg, ``OPENDIVE_CACHE_DIR``, or user config (never real HOME in tests)."""
+    if skills_dir is not None:
+        return Path(skills_dir).expanduser()
+    if cache_dir := os.environ.get("OPENDIVE_CACHE_DIR", "").strip():
+        return Path(cache_dir).expanduser() / "skills"
+    if os.environ.get("OPENDIVE_TEST_MODE") == "1":
+        return None
+    return Path.home() / ".config" / "opendive" / "skills"
+
+
+def make_live_capture_sample_fn(
+    config: OpenDiveConfig, adapter: Any | None = None, win_native_rpc: Any | None = None,
+) -> Callable[[], CaptureSample | None]:
+    """Build a RAM-only foreground capture callback returning ``None`` cleanly on errors or test mode."""
+    def _capture() -> CaptureSample | None:
+        if os.environ.get("OPENDIVE_TEST_MODE") == "1":
+            return None
+        try:
+            cap = capture_via_win_rpc(win_native_rpc, config) or capture_active_window_ram(None)
+        except Exception:
+            return None
+        if cap is None:
+            return None
+        app_id = window_title = url = ""
+        if adapter is not None:
+            with contextlib.suppress(Exception):
+                win = adapter.get_active_window()
+                app_id = str(getattr(win, "app_name", "") or "")
+                window_title = str(getattr(win, "window_title", "") or "")
+                url = str(getattr(win, "url", "") or "")
+        b = cap.window_bounds
+        bounds = (float(b.x), float(b.y), float(b.width), float(b.height)) if b is not None else (0.0, 0.0, float(cap.image.width), float(cap.image.height))
+        return CaptureSample(
+            image=cap.image, app_id=app_id, window_title=window_title,
+            etld_plus_1=normalize_etld_plus_1(url), url=url, logical_bounds=bounds,
+        )
+    return _capture
+
+
+def make_initial_memory_status_v36(ring: Any | None, *, enabled: bool = True) -> VisualMemoryStatusEvent:
+    """Build startup/connect ``VisualMemoryStatusEvent`` so HUD immediately reflects ring readiness."""
+    return make_memory_status_event(ring, status="ready" if (enabled and ring is not None) else "disabled", reason="startup")
+
+
+def attach_live_frame_gate_v36(
+    ring: Any | None, live_client: Any | None, *,
+    loop: asyncio.AbstractEventLoop | None = None,
+    blindfold_fn: Callable[[Any], bool] | None = None,
+    redactor_fn: Callable[[Image.Image], Image.Image | None] | None = None,
+) -> tuple[LiveFrameGate, Callable[[], None]] | None:
+    """Attach a ``LiveFrameGate`` ring observer feeding settled keyframes to ``live_client.send_video_jpeg``."""
+    if ring is None or live_client is None:
+        return None
+    gate = LiveFrameGate(live_client.send_video_jpeg, enabled=True, blindfold_fn=blindfold_fn, redactor_fn=redactor_fn)
+    obs = gate.make_ring_observer(loop=loop)
+    ring.add_observer(obs)
+
+    def _detach() -> None:
+        gate.enabled = False
+        with contextlib.suppress(Exception):
+            ring.remove_observer(obs)
+
+    return (gate, _detach)
+
+
+def _make_watcher_blindfold_fn(config: OpenDiveConfig) -> Callable[[str, str, str, bool, bool], bool]:
+    bf_cfg = blindfold_config_from_safety(config.safety)
+
+    def _check(app_id: str, title: str, url: str, is_incog: bool, has_pw: bool) -> bool:
+        if is_incog or has_pw:
+            return True
+        if not bf_cfg.enabled:
+            return False
+        return check_blindfold(
+            ContextProbe(utterance="", active_app=app_id, active_window_title=title, active_url=url or None),
+            bf_cfg,
+        ).blocked
+
+    return _check
+
+
+def bootstrap_v36_live(
+    config: OpenDiveConfig, *, adapter: Any | None = None, win_native_rpc: Any | None = None,
+    emit: Callable[[Any], None] | None = None, keyframe_ring: Any | None = None,
+    keyframe_watcher: Any | None = None, learning_runtime: Any | None = None,
+    mog_grounder: Any | None = None, battery_guard: Any | None = None,
+    skills_dir: Path | str | None = None, dry_run: bool = False,
+) -> V36LiveBundle:
+    """Auto-bootstrap v3.6 ring, watcher, learning runtime, MoG grounder, and battery guard."""
+    ring = keyframe_ring if keyframe_ring is not None else make_default_ring_v36(config)
+    km = config.keyframe_memory
+    guard = battery_guard if battery_guard is not None else GameAndBatteryGuard(pause_in_games=km.pause_in_games, low_battery_pct=km.low_battery_pct)
+    test_mode = os.environ.get("OPENDIVE_TEST_MODE") == "1"
+
+    mog = mog_grounder
+    if mog is None and not dry_run and not test_mode:
+        with contextlib.suppress(Exception):
+            mog = MogGrounder()
+
+    lr = learning_runtime
+    if lr is None and not dry_run and (sdir := resolve_default_skills_dir(skills_dir)) is not None:
+        with contextlib.suppress(Exception):
+            lr = LearningRuntime(skills_dir=sdir)
+
+    watcher = keyframe_watcher
+    if watcher is None and ring is not None and not dry_run:
+        def _status_cb(status: str, reason: str) -> None:
+            if emit is not None:
+                st: MemoryStatus = status if status in _VALID_MEMORY_STATUSES else "ready"  # type: ignore[assignment]
+                emit(make_memory_status_event(ring, status=st, reason=reason))
+
+        watcher = KeyframeWatcher(
+            ring=ring, capture_fn=make_live_capture_sample_fn(config, adapter, win_native_rpc),
+            guard=guard, blindfold_fn=_make_watcher_blindfold_fn(config), status_cb=_status_cb,
+            settle_ms=km.settle_ms, second_beat_ms=km.second_beat_ms,
+            min_capture_interval_ms=km.min_capture_interval_ms,
+            typing_cadence_veto_ms=km.typing_cadence_veto_ms, enabled=km.enabled,
+        )
+
+    if ring is not None and emit is not None and hasattr(ring, "add_observer"):
+        ring.add_observer(lambda entry: emit(make_memory_status_event(ring, status="ready", reason=str(getattr(entry, "trigger_event", "") or ""))))
+
+    return V36LiveBundle(ring=ring, watcher=watcher, learning_runtime=lr, mog_grounder=mog, battery_guard=guard)
+
+
 __all__ = [
+    "V36LiveBundle", "attach_live_frame_gate_v36", "bootstrap_v36_live",
     "build_turn_outcome_from_dispatch", "ground_and_overlay_v36", "handle_client_v36_event",
-    "handle_override_v36", "make_default_ring_v36", "make_memory_status_event", "prepare_turn_v36",
-    "record_turn_outcome_v36", "run_idle_housekeeping_v36", "select_temporal_frames_v36",
-    "sync_agent_loop_v36",
+    "handle_override_v36", "make_default_ring_v36", "make_initial_memory_status_v36",
+    "make_live_capture_sample_fn", "make_memory_status_event", "prepare_turn_v36",
+    "record_turn_outcome_v36", "resolve_default_skills_dir", "run_idle_housekeeping_v36",
+    "select_temporal_frames_v36", "sync_agent_loop_v36",
 ]
