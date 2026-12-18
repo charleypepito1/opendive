@@ -47,17 +47,12 @@ _DISALLOWED_MODEL_TOKENS: tuple[str, ...] = (
 def normalize_whisper_language(language: str | None) -> str:
     """Normalize language hint: ``auto``/``bilingual`` -> ``auto``; honor explicit ``en``/``fr``."""
     raw = (language or "").strip().lower()
-    if not raw or raw in {"auto", "bilingual"}:
-        return "auto"
-    return "fr" if raw.startswith("fr") else ("en" if raw.startswith("en") else raw)
+    return "auto" if (not raw or raw in {"auto", "bilingual"}) else ("fr" if raw.startswith("fr") else ("en" if raw.startswith("en") else raw))
 
 
 def is_allowlisted_stt_model_path(path: Path | str, *, license_spdx: str | None = None) -> bool:
     """Return True only when the model path & optional SPDX license satisfy MIT/Apache-2.0/BSD policy."""
-    if license_spdx is not None and license_spdx not in ALLOWLISTED_STT_LICENSES:
-        return False
-    lowered = str(path).lower()
-    return not any(tok in lowered for tok in _DISALLOWED_MODEL_TOKENS)
+    return (license_spdx is None or license_spdx in ALLOWLISTED_STT_LICENSES) and not any(tok in str(path).lower() for tok in _DISALLOWED_MODEL_TOKENS)
 
 
 def find_whisper_server_binary(override: Path | None = None) -> Path | None:
@@ -141,6 +136,7 @@ class WarmWhisperServerTranscriber:
             raise ValueError("WarmWhisperServerTranscriber strictly allows loopback 127.0.0.1 only")
         self._port: int | None = None
         self._proc: subprocess.Popen[Any] | None = None
+        self._ready: bool = False
         self._lock = threading.Lock()
         self._chunks: list[np.ndarray] = []
         self._keyterms: list[str] = []
@@ -180,28 +176,31 @@ class WarmWhisperServerTranscriber:
         if self._external_url:
             return True
         with self._lock:
-            if self._proc is not None and self._proc.poll() is None and self._port is not None:
+            if self._ready and self._proc is not None and self._proc.poll() is None and self._port is not None:
                 return True
-            if self.server_binary is None or self.model_path is None:
-                return False
-            port = _pick_free_loopback_port()
-            kwargs: dict[str, Any] = {
-                "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
-                **({"creationflags": _CREATE_NO_WINDOW} if sys.platform == "win32" else {"start_new_session": True}),
-            }
-            try:
-                self._proc = subprocess.Popen(self.build_server_argv(port), **kwargs)
-            except OSError as exc:
-                self.last_debug = f"whisper_server_spawn_failed:{exc}"
-                return False
-            self._port = port
+            if self._proc is None or self._proc.poll() is not None or self._port is None:
+                if self.server_binary is None or self.model_path is None:
+                    return False
+                self._ready, port = False, _pick_free_loopback_port()
+                kwargs: dict[str, Any] = {
+                    "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+                    "cwd": str(self.server_binary.parent),
+                    **({"creationflags": _CREATE_NO_WINDOW} if sys.platform == "win32" else {"start_new_session": True}),
+                }
+                try:
+                    self._proc = subprocess.Popen(self.build_server_argv(port), **kwargs)
+                except OSError as exc:
+                    self.last_debug = f"whisper_server_spawn_failed:{exc}"
+                    return False
+                self._port = port
         deadline, health_url = time.monotonic() + max(0.5, wait_s), f"http://127.0.0.1:{self._port}/"
         while time.monotonic() < deadline:
             if self._proc is not None and self._proc.poll() is not None:
-                self.last_debug = f"whisper_server_exited:{self._proc.returncode}"
+                self._ready, self.last_debug = False, f"whisper_server_exited:{self._proc.returncode}"
                 return False
             with contextlib.suppress(Exception):
                 if self._client.get(health_url, timeout=0.5).status_code < 500:
+                    self._ready = True
                     return True
             time.sleep(0.1)
         self.last_debug = "whisper_server_startup_timeout"
@@ -230,7 +229,7 @@ class WarmWhisperServerTranscriber:
     def close(self) -> None:
         self._chunks.clear()
         with self._lock:
-            proc, self._proc, self._port = self._proc, None, None
+            proc, self._proc, self._port, self._ready = self._proc, None, None, False
         if proc is not None and proc.poll() is None:
             with contextlib.suppress(OSError):
                 proc.terminate()
