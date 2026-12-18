@@ -33,6 +33,7 @@ from opendive_mcp.qa_steer import MidTaskSteerer, ScreenQaEngine
 from opendive_mcp.vision_helpers import ChangeGate
 from opendive_mcp.vision_tier3 import FrontierBurstBudget, capture_active_window_ram
 from opendive_mcp.visual_planner import VisualPlannerClient, resolve_vision_planner_endpoint
+from opendive_mcp.visual_redactor import VisualRedactor, build_visual_redactor
 from opendive_os.base import OSAdapter
 from opendive_os.win_native_rpc import UiaNode, WinNativeRpcClient
 from opendive_protocol import events as ev
@@ -80,7 +81,7 @@ class LiveAgentLoop:
         change_gate: ChangeGate | None = None, app_notes: AppNotesStore | None = None,
         telemetry: LatencyLogger | None = None, outcome_ledger: OutcomeLedger | None = None,
         whyline_log: WhylineLog | None = None, win_native_rpc: WinNativeRpcClient | None = None,
-        form_filler: CommandFormFiller | None = None, on_event: Callable[[Any], None] | None = None, max_steps: int = 12,
+        form_filler: CommandFormFiller | None = None, visual_redactor: VisualRedactor | None = None, on_event: Callable[[Any], None] | None = None, max_steps: int = 12,
     ) -> None:
         self.config = config or OpenDiveConfig()
         self._planner, self._planner_explicit = planner, planner is not None
@@ -98,6 +99,11 @@ class LiveAgentLoop:
         self.last_observed_bounds: list[ev.ScreenRect] = []
         self._ocu_started, self._pw_started = False, False
         self.speculative_capture = SpeculativeCaptureBuffer()
+        self.visual_redactor: VisualRedactor | None = visual_redactor if visual_redactor is not None else build_visual_redactor(self.config)
+
+    @property
+    def visual_redactor_ready(self) -> bool:
+        return bool(self.visual_redactor is not None and self.visual_redactor.ready)
 
     def _emit(self, event: Any) -> None:
         if self.on_event is not None:
@@ -151,12 +157,12 @@ class LiveAgentLoop:
         """Prefetch an annotated frame in RAM on trigger onset unless vision is off or blindfolded."""
         if not self.config.vision.enabled:
             return False
-        if probe is not None and _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(self.config.safety)).blocked:
+        if probe is not None and _sg.check_blindfold(probe, _sg.blindfold_config_from_config(self.config, redactor_ready=self.visual_redactor_ready)).blocked:
             self.speculative_capture.clear()
             return False
         self.speculative_capture.start_prefetch(
             lambda: capture_via_win_rpc(self.win_native_rpc, self.config) or capture_active_window_ram(None),
-            self.config, app_name=probe.active_app if probe is not None else "",
+            self.config, app_name=probe.active_app if probe is not None else "", visual_redactor=self.visual_redactor,
         )
         return True
 
@@ -185,7 +191,7 @@ class LiveAgentLoop:
         scoped_ok, scoped_reason = _sg.check_scoped_app(probe, self.config.safety)
         if not scoped_ok:
             return scoped_reason
-        bf = _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(self.config.safety))
+        bf = _sg.check_blindfold(probe, _sg.blindfold_config_from_config(self.config, redactor_ready=self.visual_redactor_ready))
         return f"sensitive_app_blindfold: {bf.reason}" if bf.blocked else None
 
     async def observe(
@@ -351,7 +357,7 @@ class LiveAgentLoop:
                 change_gate=self.change_gate, telemetry=self.telemetry, emit=self._emit,
                 abort_check=abort_check, human_approved=human_approved,
                 outcome_ledger=self.outcome_ledger, whyline_log=self.whyline_log,
-                win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture,
+                win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture, visual_redactor=self.visual_redactor,
             )
 
         planner = self._ensure_planner()

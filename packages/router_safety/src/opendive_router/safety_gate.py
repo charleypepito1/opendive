@@ -21,7 +21,7 @@ from opendive_protocol.actions import (
     ContextProbe,
     SensitiveBlindfoldConfig,
 )
-from opendive_protocol.config import ModelThresholds, SafetyConfig
+from opendive_protocol.config import ModelThresholds, OpenDiveConfig, SafetyConfig
 from opendive_protocol.events import ExecutionTier, RiskTier, TriggerSource
 from opendive_protocol.systemone import OOS_CHOICE_KEY, SystemOneResult
 
@@ -130,6 +130,13 @@ def blindfold_config_from_safety(safety_cfg: SafetyConfig) -> SensitiveBlindfold
     if isinstance(explicit, SensitiveBlindfoldConfig):
         return explicit
     return SensitiveBlindfoldConfig(custom_patterns=list(safety_cfg.sensitive_patterns))
+
+
+def blindfold_config_from_config(config: OpenDiveConfig, *, redactor_ready: bool = False) -> SensitiveBlindfoldConfig:
+    """Derive Blindfold policy from ``OpenDiveConfig`` (fail-closed if visual redactor is not ready)."""
+    if config.safety.relax_blindfold_with_visual_redactor and config.vision.visual_redactor_enabled and redactor_ready:
+        return SensitiveBlindfoldConfig(enabled=False)
+    return blindfold_config_from_safety(config.safety)
 
 
 def check_blindfold(probe: ContextProbe, cfg: SensitiveBlindfoldConfig) -> BlindfoldMatch:
@@ -427,6 +434,7 @@ __all__ = [
     "SCREEN_INSPECTION_INTENTS",
     "BlindfoldMatch",
     "SafetyDecision",
+    "blindfold_config_from_config",
     "blindfold_config_from_safety",
     "check_blindfold",
     "check_name_floor_override",

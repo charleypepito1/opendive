@@ -391,7 +391,8 @@ def dispatch_systemone(
         return daemon._finish_routing(status="rejected", reason=f"Ambiguous app launch — did you mean {options}?", utterance=cleaned, tier=ExecutionTier.TIER0.value, stt_ms=stt_ms, router_ms=router_ms, started=started, stage="clarification_needed")
 
     explicit_trigger = trigger_source in _EXPLICIT_TRIGGERS
-    blindfolded = _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(daemon.config.safety)).blocked
+    redactor_ready = bool(getattr(daemon.agent_loop, "visual_redactor_ready", False))
+    blindfolded = _sg.check_blindfold(probe, _sg.blindfold_config_from_config(daemon.config, redactor_ready=redactor_ready)).blocked
     if explicit_trigger and daemon.config.router.skip_systemone_on_explicit_trigger and daemon.agent_loop is not None:
         router_ms = (time.perf_counter() - t_route) * 1000.0
         if blindfolded:

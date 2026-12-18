@@ -32,6 +32,7 @@ from opendive_router.phonetic_slot import (
 from opendive_router.safety_gate import (
     BlindfoldMatch,
     SafetyDecision,
+    blindfold_config_from_config,
     blindfold_config_from_safety,
     check_blindfold,
     check_name_floor_override,
@@ -113,6 +114,7 @@ __all__ = [
     "SystemOneCallOutcome",
     "SystemOneClient",
     "SystemOneError",
+    "blindfold_config_from_config",
     "blindfold_config_from_safety",
     "check_blindfold",
     "check_name_floor_override",

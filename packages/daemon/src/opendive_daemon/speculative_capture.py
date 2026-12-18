@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from PIL import Image
 
@@ -85,13 +86,18 @@ def prepare_visual_frame(
     config: OpenDiveConfig,
     *,
     app_name: str = "",
+    visual_redactor: Any | None = None,
 ) -> PrefetchedVisualFrame:
-    """Mask, letterbox, annotate, and encode ``captured`` in RAM for immediate Step 1 planning."""
+    """Mask, redact, letterbox, annotate, and encode ``captured`` in RAM for Step 1 planning."""
     base_img = (
         mask_outside_window(captured.image, captured.window_bounds)
         if config.safety.scoped_app
         else captured.image
     )
+    if visual_redactor is not None and getattr(visual_redactor, "ready", False):
+        red = visual_redactor.redact_image(base_img)
+        if red.applied:
+            base_img = red.image
     padded, transform = letterbox_pad_image(
         base_img,
         canvas_size=config.vision.letterbox_size,
@@ -135,6 +141,7 @@ class SpeculativeCaptureBuffer:
         config: OpenDiveConfig,
         *,
         app_name: str = "",
+        visual_redactor: Any | None = None,
     ) -> None:
         """Kick off a non-blocking background capture, superseding any older frame or job."""
         done = threading.Event()
@@ -147,7 +154,9 @@ class SpeculativeCaptureBuffer:
         def _worker() -> None:
             try:
                 captured = capture_fn()
-                prepared = prepare_visual_frame(captured, config, app_name=app_name)
+                prepared = prepare_visual_frame(
+                    captured, config, app_name=app_name, visual_redactor=visual_redactor
+                )
                 with self._lock:
                     if self._generation == gen:
                         self._frame = prepared

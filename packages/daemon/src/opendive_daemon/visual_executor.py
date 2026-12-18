@@ -117,7 +117,7 @@ class VisualActionExecutor:
         capture_fn: Callable[[ScreenRect | None], _vt.CapturedWindow] | None = None,
         action_runner: Callable[..., tuple[bool, str]] | None = None,
         win_native_rpc: WinNativeRpcClient | None = None,
-        speculative_capture: SpeculativeCaptureBuffer | None = None,
+        speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None,
         max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE,
         batch_delay_s: float = 0.08, step_delay_s: float = 0.18,
     ) -> None:
@@ -125,7 +125,7 @@ class VisualActionExecutor:
         self.change_gate, self.telemetry, self._emit = change_gate or _vh.ChangeGate(), telemetry or LatencyLogger(None), emit or (lambda _evt: None)
         self.outcome_ledger = outcome_ledger if outcome_ledger is not None else _ver.OutcomeLedger()
         self.whyline_log = whyline_log if whyline_log is not None else _ver.WhylineLog()
-        self.epoch_guard, self.gate_check, self.win_native_rpc, self.speculative_capture = epoch_guard, gate_check, win_native_rpc, speculative_capture
+        self.epoch_guard, self.gate_check, self.win_native_rpc, self.speculative_capture, self.visual_redactor = epoch_guard, gate_check, win_native_rpc, speculative_capture, visual_redactor
         self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _execute_visual_action
         self.max_recrop_retries, self.roi_size = max(0, int(max_recrop_retries)), max(16, int(roi_size))
         self.batch_delay_s, self.step_delay_s = max(0.0, float(batch_delay_s)), max(0.0, float(step_delay_s))
@@ -146,12 +146,11 @@ class VisualActionExecutor:
     def _capture_screen(self) -> tuple[_vt.CapturedWindow, Image.Image]:
         captured = self._try_rpc_capture() or self._capture_fn(None)
         img = _vh.mask_outside_window(captured.image, captured.window_bounds) if self.config.safety.scoped_app else captured.image
-        return (captured, img)
+        red = self.visual_redactor.redact_image(img) if (self.visual_redactor is not None and getattr(self.visual_redactor, "ready", False)) else None
+        return (captured, red.image if (red is not None and red.applied) else img)
 
     def _encode_frame(self, padded: Image.Image) -> tuple[bytes, str]:
-        if self.config.vision.prefer_jpeg:
-            return (_vh.image_to_jpeg_bytes(padded, max_edge=self.config.vision.jpeg_max_edge, quality=self.config.vision.jpeg_quality), "image/jpeg")
-        return (_vt.image_to_png_bytes(padded), "image/png")
+        return (_vh.image_to_jpeg_bytes(padded, max_edge=self.config.vision.jpeg_max_edge, quality=self.config.vision.jpeg_quality), "image/jpeg") if self.config.vision.prefer_jpeg else (_vt.image_to_png_bytes(padded), "image/png")
 
     def _record_oob(self, exc: _vt.OutOfContentBoundsError, task_id: str, epoch: int, step_idx: int, attempt: int) -> None:
         self.outcome_ledger.record(_ver.OutcomeCode.TARGET_STALE, task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", detail="out_of_content_bounds")
@@ -437,13 +436,13 @@ async def run_visual_task(
     outcome_ledger: _ver.OutcomeLedger | None = None, whyline_log: _ver.WhylineLog | None = None,
     epoch_guard: Callable[[], bool] | None = None, gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None,
     win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None,
-    task_id: str | None = None, epoch: int = 0,
+    visual_redactor: Any | None = None, task_id: str | None = None, epoch: int = 0,
 ) -> AgentRunResult:
     """Run a universal screenshot+AX multi-step loop across any desktop or browser app."""
     return await VisualActionExecutor(
         visual_planner=visual_planner, config=config, adapter=adapter, change_gate=change_gate,
         telemetry=telemetry, emit=emit, outcome_ledger=outcome_ledger, whyline_log=whyline_log,
-        epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc, speculative_capture=speculative_capture,
+        epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc, speculative_capture=speculative_capture, visual_redactor=visual_redactor,
     ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch)
 
 

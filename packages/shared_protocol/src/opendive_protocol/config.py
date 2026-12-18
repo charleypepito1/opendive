@@ -155,6 +155,7 @@ class SafetyConfig(StrictProtocolModel):
     assistive_pointer_tolerance: bool = False
     scoped_app: str | None = None
     confirm_clipboard_paste: bool = True
+    relax_blindfold_with_visual_redactor: bool = False
     sensitive_patterns: list[str] = Field(default_factory=default_sensitive_patterns)
 
 
@@ -188,6 +189,10 @@ class VisionConfig(StrictProtocolModel):
     local_vlm_model: str = "qwen3-vl-2b"
     frontier_burst_monthly_cap_usd: float = Field(default=0.0, ge=0.0)
     frontier_burst_strikes: int = Field(default=2, ge=1, le=5)
+    visual_redactor_enabled: bool = False
+    visual_redactor_model_dir: str | None = None
+    visual_redactor_confidence: float = Field(default=0.35, ge=0.05, le=0.99)
+    visual_redactor_padding_px: int = Field(default=4, ge=0, le=32)
 
 
 def default_global_hotkey(platform: str | None = None) -> str:
