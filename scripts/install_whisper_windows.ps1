@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 
 # Resolve OpenDive cache dir (respecting ~/.config/opendive/.env OPENDIVE_CACHE_DIR if set).
 if (-not $CacheDir) {
@@ -94,15 +95,27 @@ if ($Force -or (-not ((Test-Path $whisperServerExe) -and (Test-Path $whisperCliE
     if (-not $asset) {
         throw "Could not find a Windows x64 binary zip (including whisper-bin-x64.zip) in recent whisper.cpp releases."
     }
-    Write-Host "Downloading $($asset.name) ..."
-    $zip = Join-Path $env:TEMP ("opendive-" + $asset.name)
-    $tmp = Join-Path $env:TEMP ("opendive-whisper-" + [guid]::NewGuid().ToString("N"))
-    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
-    Expand-Archive -Path $zip -DestinationPath $tmp -Force
-    Get-ChildItem -Path $tmp -Recurse -Include "whisper-server.exe", "whisper-cli.exe", "*.dll" | ForEach-Object {
-        Copy-Item -Path $_.FullName -Destination (Join-Path $whisperDir $_.Name) -Force
+    Write-Host "Downloading $($asset.name) into $whisperDir (off C: drive) ..."
+    $tmpRoot = Join-Path $whisperDir ("_tmp_" + [guid]::NewGuid().ToString("N"))
+    $zip = Join-Path $tmpRoot $asset.name
+    $tmp = Join-Path $tmpRoot "extracted"
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    try {
+        $curlBin = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+        if ($curlBin) {
+            & $curlBin.Source -fL --progress-bar -o $zip $asset.browser_download_url
+            if ($LASTEXITCODE -ne 0) { throw "curl.exe download failed with exit code $LASTEXITCODE" }
+        } else {
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
+        }
+        Write-Host "Extracting $($asset.name) ..."
+        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        Get-ChildItem -Path $tmp -Recurse -Include "whisper-server.exe", "whisper-cli.exe", "*.dll" | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination (Join-Path $whisperDir $_.Name) -Force
+        }
+    } finally {
+        Remove-Item -Path $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Remove-Item -Path $zip, $tmp -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host "Installed whisper-server.exe & whisper-cli.exe + DLLs -> $whisperDir"
 } else {
     Write-Host "whisper-server.exe and whisper-cli.exe already installed -> $whisperDir"
