@@ -1,10 +1,17 @@
-// OpenDive v3.4/v3.5 Bone Plate Surfaces Controller.
-// Owns #skill-toast, #macro-toast, #hotkey-banner, and #undo-pill with strict textContent safety.
+// OpenDive v3.4-v3.6 Bone Plate Surfaces Controller.
+// Owns #skill-toast, #macro-toast, #hotkey-banner, #undo-pill, and #mem-indicator with strict textContent safety.
 
 const UNDO_PILL_TTL_MS = 2400, SKILL_RECEIPT_TTL_MS = 2000;
 const PROVENANCE_LABELS = Object.freeze({
   USER_OVERRIDE: "USER OVERRIDE", SHADOW_VERIFIED: "SHADOW VERIFIED",
   VOICE_REPAIR: "VOICE REPAIR", IDLE_REFLECTOR: "IDLE REFLECTOR",
+});
+const MEMORY_STATUS_LABELS = Object.freeze({
+  ready: ["MEM READY", "ready"],
+  paused_game: ["MEM GAME", "paused for gaming"],
+  paused_battery: ["MEM BATT", "paused to save battery"],
+  blindfold_purged: ["MEM PURGED", "purged by blindfold"],
+  disabled: ["MEM OFF", "disabled"],
 });
 
 const V34_SURFACES_HTML = `
@@ -66,7 +73,7 @@ function createV34SurfacesController(stage, client, timers = globalThis, onChang
   const setDisabled = (id, f) => { const el = $(id); if (el) el.disabled = Boolean(f); };
   const nowMs = () => (typeof timers?.now === "function" ? timers.now() : Date.now());
 
-  let macro = null, hotkeyConflict = null, undo = null, undoTimer = null;
+  let macro = null, hotkeyConflict = null, undo = null, undoTimer = null, memoryStatus = null;
   let skillProposal = null, skillReceipt = null, skillPending = false, skillError = false;
   let receiptTimer = null, receiptRemainingMs = 0, receiptStartedAt = null, lastBlocked = false;
 
@@ -215,6 +222,24 @@ function createV34SurfacesController(stage, client, timers = globalThis, onChang
 
   function dismissUndo() { if (!undo) return false; clearUndoTimer(); undo = null; onChange(); return true; }
 
+  function onMemoryStatus(event) {
+    if (!event || typeof event !== "object") return false;
+    const entry = typeof event.status === "string" && Object.prototype.hasOwnProperty.call(MEMORY_STATUS_LABELS, event.status)
+      ? MEMORY_STATUS_LABELS[event.status] : null;
+    const el = $("mem-indicator");
+    if (!entry) return false;
+    const frameCount = Math.max(0, Number(event.frame_count ?? 0) || 0);
+    const ramBytes = Math.max(0, Number(event.ram_bytes ?? 0) || 0);
+    const reason = String(event.reason || "");
+    memoryStatus = { status: String(event.status), frame_count: frameCount, ram_bytes: ramBytes, reason };
+    if (!el) return true;
+    if (el.dataset) el.dataset.status = memoryStatus.status;
+    if (el.textContent !== entry[0]) el.textContent = entry[0];
+    el.setAttribute("aria-label", `Visual memory ${entry[1]}`);
+    el.setAttribute("aria-description", `${frameCount} frames, ${(ramBytes / 1048576).toFixed(1)} MiB.${reason ? " " + reason : ""}`);
+    return true;
+  }
+
   function handleEscape() {
     if (hotkeyConflict) return dismissHotkey();
     if (skillProposal) return decideSkill("dismiss");
@@ -295,14 +320,14 @@ function createV34SurfacesController(stage, client, timers = globalThis, onChang
   return {
     onSkillProposal, decideSkill, dismissSkillReceipt, setSkillPending, setSkillError,
     onMacroSuggestion, decideMacro, onHotkeyConflict, useFallbackHotkey, openSetupFromBanner,
-    dismissHotkey, onUndoResult, dismissUndo, handleEscape, render, preferredHeight, reset,
+    dismissHotkey, onUndoResult, dismissUndo, onMemoryStatus, handleEscape, render, preferredHeight, reset,
     hasVisible: (blocked = false) => preferredHeight(blocked) > 0,
-    getState: () => ({ macro, hotkeyConflict, undo, skillProposal, skillReceipt, skillPending, skillError, receiptRemainingMs }),
+    getState: () => ({ macro, hotkeyConflict, undo, skillProposal, skillReceipt, skillPending, skillError, receiptRemainingMs, memoryStatus }),
   };
 }
 
 const OpenDiveV34Surfaces = {
-  UNDO_PILL_TTL_MS, SKILL_RECEIPT_TTL_MS, PROVENANCE_LABELS, V34_SURFACES_HTML, createV34SurfacesController,
+  UNDO_PILL_TTL_MS, SKILL_RECEIPT_TTL_MS, PROVENANCE_LABELS, MEMORY_STATUS_LABELS, V34_SURFACES_HTML, createV34SurfacesController,
 };
 globalThis.OpenDiveV34Surfaces = OpenDiveV34Surfaces;
 if (typeof module !== "undefined" && module.exports) module.exports = OpenDiveV34Surfaces;

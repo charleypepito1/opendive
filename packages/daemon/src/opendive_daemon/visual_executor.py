@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from PIL import Image
 
+from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import verification as _ver
 from opendive_daemon.agent_backends import AgentRunResult, ObservationSnapshot
 from opendive_daemon.diag_log import log_diag
@@ -108,32 +109,31 @@ class VisualActionExecutor:
     """Verified Vision+Native-OS loop with ROI ChangeGate, bounded native recrop, and epoch gates."""
 
     def __init__(
-        self, *, visual_planner: VisualPlannerClient, config: OpenDiveConfig,
-        adapter: OSAdapter | None = None, change_gate: _vh.ChangeGate | None = None,
-        telemetry: LatencyLogger | None = None, emit: Callable[[Any], None] | None = None,
+        self, *, visual_planner: VisualPlannerClient, config: OpenDiveConfig, adapter: OSAdapter | None = None,
+        change_gate: _vh.ChangeGate | None = None, telemetry: LatencyLogger | None = None, emit: Callable[[Any], None] | None = None,
         outcome_ledger: _ver.OutcomeLedger | None = None, whyline_log: _ver.WhylineLog | None = None,
-        epoch_guard: Callable[[], bool] | None = None,
-        gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None,
-        capture_fn: Callable[[ScreenRect | None], _vt.CapturedWindow] | None = None,
-        action_runner: Callable[..., tuple[bool, str]] | None = None,
-        win_native_rpc: WinNativeRpcClient | None = None,
-        speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None,
-        max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE,
-        batch_delay_s: float = 0.08, step_delay_s: float = 0.18,
+        epoch_guard: Callable[[], bool] | None = None, gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None,
+        capture_fn: Callable[[ScreenRect | None], _vt.CapturedWindow] | None = None, action_runner: Callable[..., tuple[bool, str]] | None = None,
+        win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None,
+        visual_redactor: Any | None = None, keyframe_ring: Any | None = None, mog_grounder: Any | None = None,
+        max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE, batch_delay_s: float = 0.08, step_delay_s: float = 0.18,
     ) -> None:
         self.visual_planner, self.config, self.adapter = visual_planner, config, adapter
         self.change_gate, self.telemetry, self._emit = change_gate or _vh.ChangeGate(), telemetry or LatencyLogger(None), emit or (lambda _evt: None)
-        self.outcome_ledger = outcome_ledger if outcome_ledger is not None else _ver.OutcomeLedger()
-        self.whyline_log = whyline_log if whyline_log is not None else _ver.WhylineLog()
+        self.outcome_ledger, self.whyline_log = outcome_ledger if outcome_ledger is not None else _ver.OutcomeLedger(), whyline_log if whyline_log is not None else _ver.WhylineLog()
         self.epoch_guard, self.gate_check, self.win_native_rpc, self.speculative_capture, self.visual_redactor = epoch_guard, gate_check, win_native_rpc, speculative_capture, visual_redactor
+        self.keyframe_ring, self.mog_grounder = keyframe_ring, mog_grounder
+        self.last_mog_marks: tuple[Any, ...] = ()
+        self.last_temporal_frames: list[Any] = []
         self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _execute_visual_action
         self.max_recrop_retries, self.roi_size = max(0, int(max_recrop_retries)), max(16, int(roi_size))
         self.batch_delay_s, self.step_delay_s = max(0.0, float(batch_delay_s)), max(0.0, float(step_delay_s))
-        self._supports_content_bounds = False
+        self._supports_content_bounds, self._supports_temporal_frames = False, False
         with contextlib.suppress(TypeError, ValueError):
             fn = getattr(visual_planner, "plan_visual_step", None)
             params = inspect.signature(fn).parameters if callable(fn) else {}
-            self._supports_content_bounds = "content_bounds" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+            has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+            self._supports_content_bounds, self._supports_temporal_frames = "content_bounds" in params or has_var_kw, "temporal_frames" in params or has_var_kw
 
     def _active_app_name(self) -> str:
         with contextlib.suppress(Exception):
@@ -156,10 +156,7 @@ class VisualActionExecutor:
         self.outcome_ledger.record(_ver.OutcomeCode.TARGET_STALE, task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", detail="out_of_content_bounds")
         self.whyline_log.record(task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", outcome=_ver.OutcomeCode.TARGET_STALE, reason_code=_ver.WhylineReasonCode.OUT_OF_CONTENT_BOUNDS, evidence_fields={"norm_x": round(exc.norm_x, 2), "norm_y": round(exc.norm_y, 2), "recrop_attempt": attempt})
 
-    def _check_safety(
-        self, step: VisualPlanStep, *, step_idx: int, mode: ExecutionMode,
-        human_approved: bool, history: list[str], target_bounds: ScreenRect | None,
-    ) -> AgentRunResult | None:
+    def _check_safety(self, step: VisualPlanStep, *, step_idx: int, mode: ExecutionMode, human_approved: bool, history: list[str], target_bounds: ScreenRect | None) -> AgentRunResult | None:
         if step.text and _sg.is_denied_shell_text(step.text):
             return AgentRunResult(status="blocked", message=f"Blocked by DENY_TEXT safety rule: {step.text[:60]}", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
         needs_red = step.is_destructive_ui or _sg.check_name_floor_override(step.label or step.target_ref) or (self.config.safety.confirm_clipboard_paste and _sg.is_clipboard_paste_action(step.action, step.text))
@@ -171,18 +168,12 @@ class VisualActionExecutor:
             return AgentRunResult(status="dry_run", message=preview, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history, target_bounds=target_bounds)
         return None
 
-    def _record_gate_veto(
-        self, *, status: Any, message: str, outcome: _ver.OutcomeCode, reason: _ver.WhylineReasonCode,
-        detail: str, evidence: dict[str, Any], task_id: str, epoch: int, step_idx: int, history: list[str],
-    ) -> AgentRunResult:
+    def _record_gate_veto(self, *, status: Any, message: str, outcome: _ver.OutcomeCode, reason: _ver.WhylineReasonCode, detail: str, evidence: dict[str, Any], task_id: str, epoch: int, step_idx: int, history: list[str]) -> AgentRunResult:
         self.outcome_ledger.record(outcome, task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", detail=detail)
         receipt = self.whyline_log.record(task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", outcome=outcome, reason_code=reason, evidence_fields=evidence)
         return AgentRunResult(status=status, message=message, tier=ExecutionTier.TIER3A, steps_taken=max(0, step_idx - 1), history=history, whyline_receipt=receipt)
 
-    def _check_control_gates(
-        self, *, step: VisualPlanStep | None, step_idx: int, task_id: str,
-        epoch: int, abort_check: Callable[[], bool] | None, history: list[str],
-    ) -> AgentRunResult | None:
+    def _check_control_gates(self, *, step: VisualPlanStep | None, step_idx: int, task_id: str, epoch: int, abort_check: Callable[[], bool] | None, history: list[str]) -> AgentRunResult | None:
         if abort_check is not None and abort_check():
             return AgentRunResult(status="aborted", message="Aborted by user", tier=ExecutionTier.TIER3A, steps_taken=max(0, step_idx - 1), history=history)
         if self.epoch_guard is not None and not self.epoch_guard():
@@ -203,32 +194,28 @@ class VisualActionExecutor:
         is_stale = "epoch" in reason_str or "stale" in reason_str
         return self._record_gate_veto(status="aborted", message=f"Aborted by actuator gate: {reason_str}", outcome=_ver.OutcomeCode.TARGET_STALE if is_stale else _ver.OutcomeCode.NO_PERMISSION, reason=_ver.WhylineReasonCode.EPOCH_STALE if is_stale else _ver.WhylineReasonCode.UNKNOWN, detail=reason_str, evidence={"gate_reason": reason_str}, task_id=task_id, epoch=epoch, step_idx=step_idx, history=history)
 
-    async def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform) -> Any:
+    async def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None) -> Any:
+        kw: dict[str, Any] = {"screenshot_png": frame_bytes, "ax_text": "", "history": list(history), "active_app": active_app, "image_mime": image_mime}
         if self._supports_content_bounds:
-            return await self.visual_planner.plan_visual_step(goal, screenshot_png=frame_bytes, ax_text="", history=history, active_app=active_app, image_mime=image_mime, content_bounds=_vt.content_bounds_normalized(transform))
-        return await self.visual_planner.plan_visual_step(goal, screenshot_png=frame_bytes, ax_text="", history=history, active_app=active_app, image_mime=image_mime)
+            kw["content_bounds"] = _vt.content_bounds_normalized(transform)
+        if temporal_frames and len(temporal_frames) >= 2:
+            if self._supports_temporal_frames:
+                kw["temporal_frames"] = temporal_frames
+            else:
+                kw["history"] = [f"[Temporal context: {len(temporal_frames)} keyframes]", *kw["history"]]
+        return await self.visual_planner.plan_visual_step(goal, **kw)
 
-    async def _request_native_recrop(
-        self, *, goal: str, probe: ContextProbe, base_img: Image.Image, norm_x: float,
-        norm_y: float, transform: _vt.LetterboxTransform, history: list[str], reason_note: str,
-    ) -> tuple[VisualPlanStep, _vt.LetterboxTransform]:
+    async def _request_native_recrop(self, *, goal: str, probe: ContextProbe, base_img: Image.Image, norm_x: float, norm_y: float, transform: _vt.LetterboxTransform, history: list[str], reason_note: str) -> tuple[VisualPlanStep, _vt.LetterboxTransform]:
         zoom_canvas, zoom_tx = _vt.crop_zoom_quadrant(base_img, norm_x, norm_y, transform)
         zoom_bytes, zoom_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(zoom_canvas, zoom_tx))
         outcome = await self._plan_step(goal, frame_bytes=zoom_bytes, history=[*history, reason_note], active_app=probe.active_app, image_mime=zoom_mime, transform=zoom_tx)
         return (outcome.steps[0] if outcome.steps else outcome.step, zoom_tx)
 
-    def _verify_and_record(
-        self, *, before_img: Image.Image, after_cap: _vt.CapturedWindow, after_img: Image.Image,
-        logical_xy: tuple[float, float] | None, task_id: str, epoch: int, step_idx: int, recrop_attempt: int,
-    ) -> tuple[bool, bool, str]:
+    def _verify_and_record(self, *, before_img: Image.Image, after_cap: _vt.CapturedWindow, after_img: Image.Image, logical_xy: tuple[float, float] | None, task_id: str, epoch: int, step_idx: int, recrop_attempt: int) -> tuple[bool, bool, str]:
         gate_dec = self.change_gate.check(after_img, focus_xy=logical_xy, roi_size=self.roi_size, window_bounds=after_cap.window_bounds)
         verif = _ver.verify_visual_transition(before_img, after_img, focus_xy=logical_xy, roi_size=self.roi_size, window_bounds=after_cap.window_bounds, global_mad_threshold=self.change_gate.diff_threshold)
         self.outcome_ledger.record(verif.outcome, task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", detail=verif.reason)
-        self.whyline_log.record(
-            task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor",
-            outcome=verif.outcome, reason_code=_ver.WhylineReasonCode.UNKNOWN if verif.changed else _ver.WhylineReasonCode.READBACK_MISMATCH,
-            evidence_fields={"verify_reason": verif.reason, "gate_reason": gate_dec.reason, "global_mad": verif.global_mad, "roi_mad": verif.roi_mad, "roi_max_delta": verif.roi_max_delta, "roi_changed_pixels": verif.roi_changed_pixels, "recrop_attempt": recrop_attempt},
-        )
+        self.whyline_log.record(task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", outcome=verif.outcome, reason_code=_ver.WhylineReasonCode.UNKNOWN if verif.changed else _ver.WhylineReasonCode.READBACK_MISMATCH, evidence_fields={"verify_reason": verif.reason, "gate_reason": gate_dec.reason, "global_mad": verif.global_mad, "roi_mad": verif.roi_mad, "roi_max_delta": verif.roi_max_delta, "roi_changed_pixels": verif.roi_changed_pixels, "recrop_attempt": recrop_attempt})
         major_jump = bool(verif.changed and (verif.global_mad >= 8.0 or verif.reason == "global_change"))
         note = f"[VERIFIED: major screen/page transition (mad={verif.global_mad:.1f})]" if major_jump else (f"[LOCAL UI CHANGE (roi_mad={verif.roi_mad:.1f}) — verify goal on current screenshot before done]" if verif.changed else "[NO visual change — click may have missed]")
         return (verif.changed, major_jump, note)
@@ -288,6 +275,7 @@ class VisualActionExecutor:
         """Run a verified screenshot+Native-OS multi-step loop across any desktop or browser app."""
         _ = observe_fn
         resolved_task_id, history = task_id or f"vis-{uuid4().hex[:10]}", []
+        self.last_mog_marks, self.last_temporal_frames = (), []
         verified_major_clicks: dict[str, int] = {}
         last_verified_label, prev_step_was_major_click, prev_nav_action = "", False, False
         expected_app = (probe.active_app or "").strip() or self._active_app_name()
@@ -305,15 +293,22 @@ class VisualActionExecutor:
                 if prefetched is not None:
                     captured, base_img, transform = prefetched.captured, prefetched.base_img, prefetched.transform
                     frame_bytes, image_mime = prefetched.frame_bytes, prefetched.image_mime
+                    self.last_mog_marks = tuple(prefetched.mog_marks) if prefetched.mog_marks else _v36.ground_and_overlay_v36(base_img, self.mog_grounder)[1]
                     self.change_gate.check(base_img, window_bounds=captured.window_bounds)
                 else:
                     captured, base_img = self._capture_screen()
                     self.change_gate.check(base_img, window_bounds=captured.window_bounds)
-                    padded, transform = _vt.letterbox_pad_image(base_img, canvas_size=self.config.vision.letterbox_size, window_bounds=captured.window_bounds)
+                    vlm_src, marks = _v36.ground_and_overlay_v36(base_img, self.mog_grounder)
+                    if marks:
+                        self.last_mog_marks = marks
+                    padded, transform = _vt.letterbox_pad_image(vlm_src, canvas_size=self.config.vision.letterbox_size, window_bounds=captured.window_bounds)
                     frame_bytes, image_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(padded, transform))
+                t_frames = _v36.select_temporal_frames_v36(self.keyframe_ring, goal) if step_idx == 1 else []
+                if len(t_frames) >= 2:
+                    self.last_temporal_frames = t_frames
                 obs_ms, t_inf0 = (time.perf_counter() - t_step) * 1000.0, time.perf_counter()
                 try:
-                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=history, active_app=probe.active_app, image_mime=image_mime, transform=transform)
+                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=history, active_app=probe.active_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None)
                 except Exception as exc:
                     return AgentRunResult(status="error", message=scrub_secrets(f"Visual planner failed: {exc}"), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 inf_ms = (time.perf_counter() - t_inf0) * 1000.0
@@ -436,13 +431,16 @@ async def run_visual_task(
     outcome_ledger: _ver.OutcomeLedger | None = None, whyline_log: _ver.WhylineLog | None = None,
     epoch_guard: Callable[[], bool] | None = None, gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None,
     win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None,
-    visual_redactor: Any | None = None, task_id: str | None = None, epoch: int = 0,
+    visual_redactor: Any | None = None, keyframe_ring: Any | None = None, mog_grounder: Any | None = None,
+    task_id: str | None = None, epoch: int = 0,
 ) -> AgentRunResult:
     """Run a universal screenshot+AX multi-step loop across any desktop or browser app."""
     return await VisualActionExecutor(
         visual_planner=visual_planner, config=config, adapter=adapter, change_gate=change_gate,
         telemetry=telemetry, emit=emit, outcome_ledger=outcome_ledger, whyline_log=whyline_log,
-        epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc, speculative_capture=speculative_capture, visual_redactor=visual_redactor,
+        epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc,
+        speculative_capture=speculative_capture, visual_redactor=visual_redactor,
+        keyframe_ring=keyframe_ring, mog_grounder=mog_grounder,
     ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch)
 
 

@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon.agent_backends import (
     AgentRunResult,
     ObservationSnapshot,
@@ -44,11 +45,7 @@ from opendive_router.command_form_filler import CommandFormFiller
 from opendive_router.structured_router import scrub_secrets
 
 _BROWSER_APP_HINTS: tuple[str, ...] = ("chrome", "chromium", "brave", "edge", "safari", "firefox", "arc", "opera")
-_UIA_ROLE_MAP: dict[int, str] = {
-    50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "textbox",
-    50005: "link", 50007: "listitem", 50011: "menuitem", 50013: "radio",
-    50015: "slider", 50019: "tab",
-}
+_UIA_ROLE_MAP: dict[int, str] = {50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "textbox", 50005: "link", 50007: "listitem", 50011: "menuitem", 50013: "radio", 50015: "slider", 50019: "tab"}
 
 
 def _uia_node_role(node: UiaNode) -> str:
@@ -81,7 +78,10 @@ class LiveAgentLoop:
         change_gate: ChangeGate | None = None, app_notes: AppNotesStore | None = None,
         telemetry: LatencyLogger | None = None, outcome_ledger: OutcomeLedger | None = None,
         whyline_log: WhylineLog | None = None, win_native_rpc: WinNativeRpcClient | None = None,
-        form_filler: CommandFormFiller | None = None, visual_redactor: VisualRedactor | None = None, on_event: Callable[[Any], None] | None = None, max_steps: int = 12,
+        form_filler: CommandFormFiller | None = None, visual_redactor: VisualRedactor | None = None,
+        keyframe_ring: Any | None = None, keyframe_watcher: Any | None = None,
+        mog_grounder: Any | None = None, learning_runtime: Any | None = None,
+        on_event: Callable[[Any], None] | None = None, max_steps: int = 12,
     ) -> None:
         self.config = config or OpenDiveConfig()
         self._planner, self._planner_explicit = planner, planner is not None
@@ -98,7 +98,8 @@ class LiveAgentLoop:
         self.on_event, self.max_steps = on_event, max(1, int(max_steps))
         self.last_observed_bounds: list[ev.ScreenRect] = []
         self._ocu_started, self._pw_started = False, False
-        self.speculative_capture = SpeculativeCaptureBuffer()
+        self.keyframe_ring, self.keyframe_watcher, self.mog_grounder, self.learning_runtime = keyframe_ring, keyframe_watcher, mog_grounder, learning_runtime
+        self.speculative_capture = SpeculativeCaptureBuffer(keyframe_ring=keyframe_ring, keyframe_watcher=keyframe_watcher, mog_grounder=mog_grounder)
         self.visual_redactor: VisualRedactor | None = visual_redactor if visual_redactor is not None else build_visual_redactor(self.config)
 
     @property
@@ -159,12 +160,19 @@ class LiveAgentLoop:
             return False
         if probe is not None and _sg.check_blindfold(probe, _sg.blindfold_config_from_config(self.config, redactor_ready=self.visual_redactor_ready)).blocked:
             self.speculative_capture.clear()
+            if self.keyframe_ring is not None:
+                self.keyframe_ring.purge_blindfold()
+                self._emit(_v36.make_memory_status_event(self.keyframe_ring, status="blindfold_purged", reason="speculative_blindfold"))
             return False
         self.speculative_capture.start_prefetch(
             lambda: capture_via_win_rpc(self.win_native_rpc, self.config) or capture_active_window_ram(None),
             self.config, app_name=probe.active_app if probe is not None else "", visual_redactor=self.visual_redactor,
         )
         return True
+
+    def notify_user_override(self, reason: str, chord: str, turn: Any, *, blindfold_active: bool = False) -> list[Any]:
+        """Compile a post-override chord via ``LearningRuntime`` and emit resulting HUD events."""
+        return _v36.handle_override_v36(self.learning_runtime, reason, chord, turn, self._emit, blindfold_active=blindfold_active)
 
     async def warm_start_vision(self) -> bool:
         """Pre-warm persistent ``codex app-server`` in background while user speaks."""
@@ -273,17 +281,9 @@ class LiveAgentLoop:
                         observation_ms=(time.perf_counter() - t0) * 1000.0,
                         owner_app=target_app, owner_pid=target_pid,
                     )
-        fallback_text = (
-            f"App: {probe.active_app or 'unknown'}\n"
-            f"Window: {probe.active_window_title or 'unknown'}\n"
-            f"URL: {probe.active_url or 'none'}"
-        )
+        fallback_text = f"App: {probe.active_app or 'unknown'}\nWindow: {probe.active_window_title or 'unknown'}\nURL: {probe.active_url or 'none'}"
         snap = prune_ax_snapshot(fallback_text, max_tokens=self.config.mcp.max_ax_tokens)
-        return ObservationSnapshot(
-            source="empty", snapshot=snap, bounds=[],
-            observation_ms=(time.perf_counter() - t0) * 1000.0,
-            owner_app=probe.active_app or None, owner_pid=None,
-        )
+        return ObservationSnapshot(source="empty", snapshot=snap, bounds=[], observation_ms=(time.perf_counter() - t0) * 1000.0, owner_app=probe.active_app or None, owner_pid=None)
 
     def is_near_observed_bounds(self, x: float, y: float, *, tolerance_px: float = 48.0) -> bool:
         """Validate raw (x, y) coordinates lie near an element returned by a recent observe."""
@@ -307,13 +307,8 @@ class LiveAgentLoop:
         )
 
     async def run_task(
-        self,
-        utterance: str,
-        probe: ContextProbe,
-        *,
-        mode: ev.ExecutionMode = ev.ExecutionMode.BACKGROUND,
-        abort_check: Callable[[], bool] | None = None,
-        human_approved: bool = False,
+        self, utterance: str, probe: ContextProbe, *, mode: ev.ExecutionMode = ev.ExecutionMode.BACKGROUND,
+        abort_check: Callable[[], bool] | None = None, human_approved: bool = False,
     ) -> AgentRunResult:
         """Execute a full multi-step Tier-2 / Tier-3 / Guide agent loop with Six Clocks telemetry."""
         blocked = self._check_privacy_gates(probe)
@@ -357,7 +352,8 @@ class LiveAgentLoop:
                 change_gate=self.change_gate, telemetry=self.telemetry, emit=self._emit,
                 abort_check=abort_check, human_approved=human_approved,
                 outcome_ledger=self.outcome_ledger, whyline_log=self.whyline_log,
-                win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture, visual_redactor=self.visual_redactor,
+                win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture,
+                visual_redactor=self.visual_redactor, keyframe_ring=self.keyframe_ring, mog_grounder=self.mog_grounder,
             )
 
         planner = self._ensure_planner()

@@ -32,23 +32,10 @@ import websockets.asyncio.server as ws_server_mod
 from pydantic import ValidationError
 from websockets.exceptions import ConnectionClosed
 
+from opendive_daemon import v36_runtime_wiring as _v36
+from opendive_protocol import events as ev
 from opendive_protocol.config import OverlayConfig
-from opendive_protocol.events import (
-    AbortRequestEvent,
-    ClientEvent,
-    ConfirmDecisionEvent,
-    HudFocusChangedEvent,
-    MacroDecisionEvent,
-    ResumeHoldEvent,
-    RevisePlanEvent,
-    ServerEvent,
-    SetModeEvent,
-    SkillDecisionEvent,
-    TypedCommandEvent,
-    UpdateRuntimeSettingsEvent,
-    VoiceTriggerEvent,
-    WsEnvelope,
-)
+from opendive_protocol.events import ClientEvent, ServerEvent, WsEnvelope
 
 LOGGER = logging.getLogger(__name__)
 
@@ -58,9 +45,10 @@ WS_CLOSE_GOING_AWAY = 1001
 DEFAULT_STDIN_POLL_S = 0.02
 
 CLIENT_EVENT_TYPES: tuple[type[Any], ...] = (
-    TypedCommandEvent, ConfirmDecisionEvent, AbortRequestEvent, HudFocusChangedEvent,
-    SetModeEvent, VoiceTriggerEvent, ResumeHoldEvent, RevisePlanEvent, UpdateRuntimeSettingsEvent,
-    MacroDecisionEvent, SkillDecisionEvent,
+    ev.TypedCommandEvent, ev.ConfirmDecisionEvent, ev.AbortRequestEvent, ev.HudFocusChangedEvent,
+    ev.SetModeEvent, ev.VoiceTriggerEvent, ev.ResumeHoldEvent, ev.RevisePlanEvent,
+    ev.UpdateRuntimeSettingsEvent, ev.MacroDecisionEvent, ev.SkillDecisionEvent,
+    ev.BrowserStateTriggerEvent,
 )
 
 ClientEventCallback = Callable[[ClientEvent], Awaitable[None] | None]
@@ -229,28 +217,25 @@ class LoopbackWsServer:
         on_client_event: ClientEventCallback | None = None,
         on_invalid_frame: InvalidFrameCallback | None = None,
         on_client_connect: ClientConnectCallback | None = None,
+        keyframe_watcher: Any | None = None,
+        learning_runtime: Any | None = None,
+        keyframe_ring: Any | None = None,
     ) -> None:
         if host != LOOPBACK_HOST:
-            raise ValueError(
-                f"LoopbackWsServer strictly binds only to {LOOPBACK_HOST!r}; got {host!r}"
-            )
+            raise ValueError(f"LoopbackWsServer strictly binds only to {LOOPBACK_HOST!r}; got {host!r}")
         if not (0 <= port <= 65535):
             raise ValueError(f"port must be in 0..65535; got {port}")
         if token is not None and not token.strip():
             raise ValueError("bearer token must not be empty")
 
-        self._host = host
-        self._requested_port = int(port)
-        self._bound_port: int | None = None
+        self._host, self._requested_port, self._bound_port = host, int(port), None
         self._token = token if token is not None else generate_bearer_token()
-        self._on_client_event = on_client_event
-        self._on_invalid_frame = on_invalid_frame
-        self._on_client_connect = on_client_connect
+        self._on_client_event, self._on_invalid_frame, self._on_client_connect = on_client_event, on_invalid_frame, on_client_connect
+        self._keyframe_watcher, self._learning_runtime, self._keyframe_ring = keyframe_watcher, learning_runtime, keyframe_ring
         self._server: ws_server_mod.Server | None = None
         self._clients: set[ws_server_mod.ServerConnection] = set()
         self._stdin_watcher: StdinEofWatcher | None = None
-        self._seq = 0
-        self._malformed_count = 0
+        self._seq, self._malformed_count = 0, 0
 
     @classmethod
     def from_config(
@@ -441,6 +426,17 @@ class LoopbackWsServer:
                             await outcome
                     except Exception:
                         LOGGER.exception("Unhandled error in on_client_event callback")
+                if self._keyframe_watcher is not None or self._learning_runtime is not None or self._keyframe_ring is not None:
+                    emitted: list[Any] = []
+                    try:
+                        _v36.handle_client_v36_event(
+                            envelope.event, keyframe_watcher=self._keyframe_watcher,
+                            learning_runtime=self._learning_runtime, keyframe_ring=self._keyframe_ring, emit=emitted.append,
+                        )
+                    except Exception:
+                        LOGGER.exception("Unhandled error in v3.6 client event handler")
+                    for out_ev in emitted:
+                        await self.broadcast(out_ev)
         except ConnectionClosed:
             pass
         finally:

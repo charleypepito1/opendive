@@ -34,6 +34,7 @@ function createHud(stage, client, timers = window) {
       <div id="runtime-strip" class="hud-row runtime-strip">
         <button type="button" id="btn-mic-privacy" class="rt-pill" data-active="false" title="Toggle microphone privacy mode">Mic: Trigger</button>
         <button type="button" id="btn-live-mode" class="rt-pill" data-active="false" title="Toggle realtime Gemini Live mode">Live: Off</button>
+        <span id="mem-indicator" role="status" aria-live="polite" aria-atomic="true" aria-label="Visual memory unavailable" data-status="unknown">MEM —</span>
         <span id="bridge-dot" class="bridge-dot" data-connected="false" title="Chrome Bridge: Offline">Bridge</span>
       </div>
     </form>
@@ -189,7 +190,6 @@ function createHud(stage, client, timers = window) {
   }
 
   function clearConfirm() { timers.clearTimeout(countdownTimer); pending = null; }
-
   function confirm(event) {
     clearConfirm();
     pending = event;
@@ -273,6 +273,7 @@ function createHud(stage, client, timers = window) {
   }
 
   function dispatchEvent(event) {
+    if (event.type === "visual_memory_status") { v34Ctrl?.onMemoryStatus?.(event); return; }
     if (paused && !["state_changed", "blindfold_status", "runtime_settings"].includes(event.type)) return;
     switch (event.type) {
       case "blindfold_status": blindfold(event.active, event.app_name, event.message); break;
@@ -369,7 +370,6 @@ function createHud(stage, client, timers = window) {
     }
     render();
   }
-
   if ($("result-close")) $("result-close").onclick = () => { timers.clearTimeout(resultTimer); feedback = feedbackError = false; render(); };
 
   function setCommand(open, { clear = false } = {}) {

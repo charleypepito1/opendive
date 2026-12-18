@@ -175,3 +175,36 @@
 #btn-skill-undo { width: 64px; background: #111111; border: 1px solid #e8e6e3; color: #e8e6e3; font-weight: 500; }
 #btn-skill-undo:hover:not(:disabled) { background: #e8e6e3; border-color: #e8e6e3; color: #0c0c0c; }
 #btn-skill-undo:active:not(:disabled) { background: #111111; border-color: #e0a33b; color: #e0a33b; }
+
+/* OpenDive v3.6 Bone Plate #mem-indicator (GPT-6.3 Astra Spec: 0px corners, Bone Plate palette, zero shadow/blur). */
+#mem-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 106px;
+  height: 20px;
+  padding: 0 7px;
+  box-sizing: border-box;
+  background: #111111;
+  border: 1px solid #0c0c0c;
+  border-radius: 0;
+  color: #858380;
+  font: 500 11px/1 var(--mono);
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  box-shadow: none;
+  text-shadow: none;
+  filter: none;
+  backdrop-filter: none;
+}
+#mem-indicator::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+}
+#mem-indicator[data-status="ready"] { color: #e8e6e3; }
+#mem-indicator[data-status="paused_game"],
+#mem-indicator[data-status="paused_battery"] { color: #e0a33b; }
+#mem-indicator[data-status="blindfold_purged"] { color: #f0705a; }

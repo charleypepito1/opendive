@@ -12,6 +12,8 @@ from typing import Any
 
 from PIL import Image
 
+from opendive_daemon.keyframe_ring import KeyframeEntry
+from opendive_daemon.mog_grounder import render_mog_som_overlay
 from opendive_mcp.vision_helpers import (
     annotate_letterbox_for_vlm,
     image_to_jpeg_bytes,
@@ -39,6 +41,9 @@ class PrefetchedVisualFrame:
     image_mime: str
     captured_at: float
     app_name: str = ""
+    mog_marks: tuple[Any, ...] = ()
+    dom_summary: str = ""
+    from_ring: bool = False
 
 
 def capture_via_win_rpc(
@@ -81,14 +86,36 @@ def capture_via_win_rpc(
     return None
 
 
+def _run_lazy_grounding(
+    base_img: Image.Image,
+    mog_grounder: Any | None,
+    dom_snapshot_fn: Callable[[], str] | None,
+) -> tuple[tuple[Any, ...], str]:
+    marks: tuple[Any, ...] = ()
+    if mog_grounder is not None:
+        with contextlib.suppress(Exception):
+            marks = tuple(mog_grounder.ground(base_img))
+    dom_summary = ""
+    if dom_snapshot_fn is not None:
+        with contextlib.suppress(Exception):
+            dom_summary = str(dom_snapshot_fn() or "")
+    return (marks, dom_summary)
+
+
 def prepare_visual_frame(
     captured: CapturedWindow,
     config: OpenDiveConfig,
     *,
     app_name: str = "",
     visual_redactor: Any | None = None,
+    mog_grounder: Any | None = None,
+    dom_snapshot_fn: Callable[[], str] | None = None,
+    mog_marks: tuple[Any, ...] = (),
+    dom_summary: str = "",
+    from_ring: bool = False,
+    clock: Callable[[], float] = time.monotonic,
 ) -> PrefetchedVisualFrame:
-    """Mask, redact, letterbox, annotate, and encode ``captured`` in RAM for Step 1 planning."""
+    """Mask, redact, optionally ground, letterbox, annotate, and encode ``captured`` in RAM."""
     base_img = (
         mask_outside_window(captured.image, captured.window_bounds)
         if config.safety.scoped_app
@@ -98,8 +125,12 @@ def prepare_visual_frame(
         red = visual_redactor.redact_image(base_img)
         if red.applied:
             base_img = red.image
+    lazy_marks, lazy_dom = _run_lazy_grounding(base_img, mog_grounder, dom_snapshot_fn)
+    eff_marks = lazy_marks if lazy_marks else tuple(mog_marks)
+    eff_dom = lazy_dom if lazy_dom else dom_summary
+    vlm_src = render_mog_som_overlay(base_img, eff_marks) if eff_marks else base_img
     padded, transform = letterbox_pad_image(
-        base_img,
+        vlm_src,
         canvas_size=config.vision.letterbox_size,
         window_bounds=captured.window_bounds,
     )
@@ -120,20 +151,90 @@ def prepare_visual_frame(
         transform=transform,
         frame_bytes=frame_bytes,
         image_mime=image_mime,
-        captured_at=time.monotonic(),
+        captured_at=clock(),
         app_name=app_name,
+        mog_marks=eff_marks,
+        dom_summary=eff_dom,
+        from_ring=from_ring,
     )
+
+
+def frame_from_ring_entry(
+    entry: KeyframeEntry,
+    config: OpenDiveConfig,
+    *,
+    app_name: str = "",
+    visual_redactor: Any | None = None,
+    mog_grounder: Any | None = None,
+    dom_snapshot_fn: Callable[[], str] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> PrefetchedVisualFrame:
+    """Decode a warm RAM ``KeyframeEntry`` with zero OS capture and lazy MoG/DOM grounding."""
+    with Image.open(io.BytesIO(bytes(entry.jpeg_buf))) as loaded:
+        rgb = loaded.convert("RGB")
+    lx, ly, lw, lh = entry.logical_bounds
+    eff_w = float(lw) if lw > 0.0 else float(rgb.width)
+    eff_h = float(lh) if lh > 0.0 else float(rgb.height)
+    scale = (float(rgb.width) / float(lw)) if lw > 0.0 and rgb.width > 0 else 1.0
+    bounds = ScreenRect(x=float(lx), y=float(ly), width=eff_w, height=eff_h, display_scale=max(0.1, scale))
+    captured = CapturedWindow(image=rgb, window_bounds=bounds, backend="keyframe_ring")
+    prepared = prepare_visual_frame(
+        captured,
+        config,
+        app_name=app_name or entry.app_id,
+        visual_redactor=visual_redactor,
+        mog_grounder=mog_grounder,
+        dom_snapshot_fn=dom_snapshot_fn,
+        from_ring=True,
+        clock=clock,
+    )
+    entry.mog_marks = list(prepared.mog_marks)
+    entry.dom_summary = prepared.dom_summary
+    return prepared
 
 
 class SpeculativeCaptureBuffer:
     """Single-slot thread-safe buffer prefetching a visual frame at trigger onset."""
 
-    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        keyframe_ring: Any | None = None,
+        keyframe_watcher: Any | None = None,
+        mog_grounder: Any | None = None,
+        dom_snapshot_fn: Callable[[], str] | None = None,
+    ) -> None:
         self._clock = clock
+        self.keyframe_ring = keyframe_ring
+        self.keyframe_watcher = keyframe_watcher
+        self.mog_grounder = mog_grounder
+        self.dom_snapshot_fn = dom_snapshot_fn
         self._lock = threading.Lock()
         self._generation = 0
         self._frame: PrefetchedVisualFrame | None = None
         self._done_event: threading.Event | None = None
+
+    def _select_fresh_ring_entry(self, config: OpenDiveConfig, app_name: str) -> KeyframeEntry | None:
+        if self.keyframe_ring is None:
+            return None
+        entry: KeyframeEntry | None = self.keyframe_ring.latest()
+        if entry is None or not entry.jpeg_buf:
+            return None
+        watcher = self.keyframe_watcher
+        watcher_pending = bool(watcher is not None and watcher.has_pending_debounce)
+        if watcher_pending:
+            return None
+        app_matches = (not app_name) or (not entry.app_id) or (entry.app_id.lower() == app_name.lower())
+        if not app_matches:
+            return None
+        now = self._clock()
+        age = now - float(entry.timestamp)
+        no_new_triggers = watcher is None or float(watcher.last_trigger_ts) <= float(entry.timestamp)
+        km = config.keyframe_memory
+        if age <= km.fresh_handoff_max_age_s or (no_new_triggers and age <= km.idle_handoff_max_age_s):
+            return entry
+        return None
 
     def start_prefetch(
         self,
@@ -143,8 +244,9 @@ class SpeculativeCaptureBuffer:
         app_name: str = "",
         visual_redactor: Any | None = None,
     ) -> None:
-        """Kick off a non-blocking background capture, superseding any older frame or job."""
+        """Kick off a non-blocking background capture (or 0 ms warm ring handoff)."""
         done = threading.Event()
+        ring_entry = self._select_fresh_ring_entry(config, app_name)
         with self._lock:
             self._generation += 1
             gen = self._generation
@@ -153,10 +255,38 @@ class SpeculativeCaptureBuffer:
 
         def _worker() -> None:
             try:
-                captured = capture_fn()
-                prepared = prepare_visual_frame(
-                    captured, config, app_name=app_name, visual_redactor=visual_redactor
-                )
+                if ring_entry is not None:
+                    prepared = frame_from_ring_entry(
+                        ring_entry,
+                        config,
+                        app_name=app_name,
+                        visual_redactor=visual_redactor,
+                        mog_grounder=self.mog_grounder,
+                        dom_snapshot_fn=self.dom_snapshot_fn,
+                        clock=self._clock,
+                    )
+                else:
+                    captured = capture_fn()
+                    if self.keyframe_ring is not None:
+                        b = captured.window_bounds
+                        with contextlib.suppress(Exception):
+                            self.keyframe_ring.push_live(
+                                captured.image,
+                                trigger_event="speech_onset",
+                                app_id=app_name,
+                                logical_bounds=(b.x, b.y, b.width, b.height),
+                                timestamp=self._clock(),
+                            )
+                    prepared = prepare_visual_frame(
+                        captured,
+                        config,
+                        app_name=app_name,
+                        visual_redactor=visual_redactor,
+                        mog_grounder=self.mog_grounder,
+                        dom_snapshot_fn=self.dom_snapshot_fn,
+                        from_ring=False,
+                        clock=self._clock,
+                    )
                 with self._lock:
                     if self._generation == gen:
                         self._frame = prepared
@@ -203,5 +333,6 @@ __all__ = [
     "PrefetchedVisualFrame",
     "SpeculativeCaptureBuffer",
     "capture_via_win_rpc",
+    "frame_from_ring_entry",
     "prepare_visual_frame",
 ]

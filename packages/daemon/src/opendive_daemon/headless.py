@@ -13,6 +13,7 @@ import opendive_router as _rtr
 from opendive_daemon import context_binding as _cb
 from opendive_daemon import form_executor as _fe
 from opendive_daemon import headless_dispatch as _hd
+from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon.agent_loop import LiveAgentLoop
 from opendive_daemon.control_plane import ControlPlane, PlanRevisionResult, RevisionSlot
 from opendive_daemon.dispatch_helpers import DispatchOutcome, KeytermTarget, PendingConfirmation
@@ -32,9 +33,7 @@ from opendive_protocol.events import (
     TriggerSource,
 )
 
-_DICTATION_STOP_PHRASES: frozenset[str] = frozenset(
-    {"stop dictating", "stop dictation", "exit dictation", "end dictation"}
-)
+_DICTATION_STOP_PHRASES: frozenset[str] = frozenset({"stop dictating", "stop dictation", "exit dictation", "end dictation"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +56,8 @@ class HeadlessDaemon:
         dry_run: bool = False, apps: Sequence[AppEntry] = (), on_event: Callable[[Any], None] | None = None,
         agent_loop: LiveAgentLoop | None = None, execution_mode: ExecutionMode | None = None,
         input_guard: PhysicalOverrideGuard | None = None, control_plane: ControlPlane | None = None,
-        context_binder: _cb.ContextBinder | None = None,
+        context_binder: _cb.ContextBinder | None = None, keyframe_ring: Any | None = None,
+        keyframe_watcher: Any | None = None, learning_runtime: Any | None = None,
     ) -> None:
         self.config, self.macros, self.adapter = config or OpenDiveConfig(), macros or MacrosFile(), adapter
         self.systemone_client, self.speech_branch = systemone_client, speech_branch
@@ -65,6 +65,8 @@ class HeadlessDaemon:
         self.execution_mode = execution_mode if execution_mode is not None else (ExecutionMode.DRY_RUN if dry_run else self.config.safety.execution_mode)
         self.dry_run, self.apps, self.on_event = dry_run or self.execution_mode == ExecutionMode.DRY_RUN, list(apps), on_event
         self.agent_loop, self.input_guard = agent_loop, input_guard
+        self.keyframe_ring, self.keyframe_watcher, self.learning_runtime, self._last_prepared_turn = keyframe_ring, keyframe_watcher, learning_runtime, None
+        _v36.sync_agent_loop_v36(self.agent_loop, keyframe_ring, keyframe_watcher, learning_runtime)
         self.control_plane, self.context_binder = control_plane or ControlPlane(), context_binder or _cb.ContextBinder()
         self.fsm = _rtr.DaemonStateMachine()
         self.pending_confirmation: PendingConfirmation | None = None
@@ -114,6 +116,7 @@ class HeadlessDaemon:
         """Capture target app/window/URL & optional pointer coordinates at trigger onset."""
         ref = self.context_binder.capture_at_trigger(self.adapter, source, pointer=pointer)
         if not self.dry_run and self.agent_loop is not None and source in {TriggerSource.HOTKEY, TriggerSource.CLAP, TriggerSource.VOICE}:
+            _v36.sync_agent_loop_v36(self.agent_loop, self.keyframe_ring, self.keyframe_watcher, self.learning_runtime)
             with contextlib.suppress(Exception):
                 probe = ContextProbe(
                     utterance="", trigger_source=source, os=ref.os_name, session_type=ref.session_type,
@@ -268,12 +271,7 @@ class HeadlessDaemon:
             self._pending_approval_id = None
             self._remaining_steps.clear()
             self._emit(self.fsm.abort(f"hold_cancelled:{task_id}"))
-            self._emit(
-                ev.HoldStateEvent(
-                    held=False, reason="cancelled", task_id=task_id, epoch=self.control_plane.current_epoch(task_id),
-                    completed_steps=len(released.completed_steps) if released else 0, next_step="",
-                )
-            )
+            self._emit(ev.HoldStateEvent(held=False, reason="cancelled", task_id=task_id, epoch=self.control_plane.current_epoch(task_id), completed_steps=len(released.completed_steps) if released else 0, next_step=""))
             return DispatchOutcome(status="aborted", state=self.fsm.state, action_id=task_id, message="hold_cancelled")
 
         obs: dict[str, Any] = dict(current_observation or {})
@@ -282,13 +280,7 @@ class HeadlessDaemon:
             obs = {"active_app": win.app_name, "window_title": win.window_title, "active_url": win.url}
         satisfied = step_satisfied_fn or (lambda _step, _obs: False)
         soft = self.control_plane.compute_soft_takeover_resume(obs, satisfied, task_id=task_id, expected_epoch=epoch)
-        self._emit(
-            ev.HoldStateEvent(
-                held=False, reason="resumed", task_id=task_id, epoch=soft.epoch,
-                completed_steps=len(snap.completed_steps) + len(soft.skipped_steps),
-                next_step=str(soft.next_steps[0])[:160] if soft.next_steps else "",
-            )
-        )
+        self._emit(ev.HoldStateEvent(held=False, reason="resumed", task_id=task_id, epoch=soft.epoch, completed_steps=len(snap.completed_steps) + len(soft.skipped_steps), next_step=str(soft.next_steps[0])[:160] if soft.next_steps else ""))
         pending_risk = self.fsm.pending_risk
         if self.pending_confirmation is not None and pending_risk in {RiskTier.RED, RiskTier.YELLOW}:
             assert pending_risk is not None
@@ -423,17 +415,22 @@ class HeadlessDaemon:
                     skip_fastpath = True
 
         probe = self._build_probe(cleaned, effective_source)
+        self._last_prepared_turn = _v36.prepare_turn_v36(self.learning_runtime, cleaned, probe)
         t_route = time.perf_counter()
-        if not skip_fastpath:
-            if (why_out := _hd.dispatch_whyline_query(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
-                return why_out
-            plan = self.action_memory.match_followup(cleaned, trigger_source=effective_source) or _rtr.match_fastpath(
-                cleaned, macros=self.macros, apps=self.apps, trigger_source=effective_source,
-                min_score=float(self.config.router.tier0_rapidfuzz_min),
-            )
-            if plan is not None:
-                return self._dispatch_fastpath(plan, probe, cleaned, effective_source, stt_ms, t_route, started)
-        return self._dispatch_systemone(probe, cleaned, effective_source, stt_ms, t_route, started)
+        out: DispatchOutcome
+        if not skip_fastpath and (why_out := _hd.dispatch_whyline_query(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
+            out = why_out
+        elif not skip_fastpath and (plan := self.action_memory.match_followup(cleaned, trigger_source=effective_source) or _rtr.match_fastpath(cleaned, macros=self.macros, apps=self.apps, trigger_source=effective_source, min_score=float(self.config.router.tier0_rapidfuzz_min))) is not None:
+            out = self._dispatch_fastpath(plan, probe, cleaned, effective_source, stt_ms, t_route, started)
+        else:
+            out = self._dispatch_systemone(probe, cleaned, effective_source, stt_ms, t_route, started)
+        if self.learning_runtime is not None and self._last_prepared_turn is not None:
+            _v36.record_turn_outcome_v36(self.learning_runtime, self._last_prepared_turn, _v36.build_turn_outcome_from_dispatch(out, probe, self._last_prepared_turn), self._emit)
+        return out
+
+    def record_v36_override(self, reason: str, chord: str, *, blindfold_active: bool = False) -> list[Any]:
+        """Compile a user override chord against the last prepared turn and emit #skill-toast."""
+        return _v36.handle_override_v36(self.learning_runtime, reason, chord, self._last_prepared_turn, self._emit, blindfold_active=blindfold_active)
 
     def confirm_red(
         self, action_id: str, *, approved: bool, epoch: int | None = None, now_ms: int | None = None
