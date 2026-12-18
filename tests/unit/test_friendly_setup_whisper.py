@@ -135,7 +135,7 @@ def test_scan_pc_returns_local_first_voice_and_honest_codex_quota(
 
     voice = report["voice"]
     assert voice["recommended_engine"] == "whisper_server"
-    assert voice["binary_found"] is True and voice["binary_path"] == "/opt/homebrew/bin/whisper-server"
+    assert voice["binary_found"] is True and Path(voice["binary_path"]) == Path("/opt/homebrew/bin/whisper-server")
     assert voice["model_found"] is False and voice["download_mb"] == 574
 
     best = report["best_for_pc"]
@@ -299,7 +299,7 @@ def test_setup_ui_whisper_first_banner_selector_and_adaptive_cta_in_node() -> No
       console.log(JSON.stringify({{ partial, allReadyCta, allReadyVoice, installReq }}));
     }})();
     """
-    res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+    res = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", check=False)
     assert res.returncode == 0, f"node failed: {res.stderr}"
     out = json.loads(res.stdout)
     assert "Whisper large-v3-turbo" in out["partial"]["headline"] and "whisper-server" in out["partial"]["badges"]

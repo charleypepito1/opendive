@@ -293,7 +293,7 @@ def test_hud_pill_ignores_stale_cancelled_result_and_index_supports_barge_in() -
 
     console.log(JSON.stringify({{ afterArmedStale, afterIdleCancel }}));
     """
-    res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+    res = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", check=False)
     assert res.returncode == 0, f"node failed: {res.stderr}"
     data = json.loads(res.stdout)
     assert data["afterArmedStale"] == {"state": "ARMED", "pillHidden": False, "resultHidden": True}

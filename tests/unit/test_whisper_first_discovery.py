@@ -274,7 +274,8 @@ def test_doctor_dashboard_voice_states_and_recommended_pc_summary(tmp_path: Path
     }
     v_bin = describe_whisper_voice_status(bin_only_info)
     assert v_bin["ok"] is False
-    assert "Found whisper-server on your PC (/opt/homebrew/bin/whisper-server), just needs the ggml-large-v3-turbo-q5_0 model (~574 MB)" in v_bin["summary"]
+    expected_bin = str(Path("/opt/homebrew/bin/whisper-server"))
+    assert f"Found whisper-server on your PC ({expected_bin}), just needs the ggml-large-v3-turbo-q5_0 model (~574 MB)" in v_bin["summary"]
     assert v_bin["fix"] == "Run: uv run opendive doctor --fix"
 
     # Case 3: neither found
@@ -295,7 +296,7 @@ def test_doctor_dashboard_voice_states_and_recommended_pc_summary(tmp_path: Path
         probe_local=False,
         whisper_info=bin_only_info,
     )
-    assert "[WARN] Found whisper-server on your PC (/opt/homebrew/bin/whisper-server)" in dash_text
+    assert f"[WARN] Found whisper-server on your PC ({expected_bin})" in dash_text
     assert "Fix: Run: uv run opendive doctor --fix" in dash_text
     assert "Recommended for Your PC (Local-First · Zero Quota)" in dash_text
     assert "Local First: Whisper large-v3-turbo + Local llama-server (100% Free · Zero Quota)" in dash_text

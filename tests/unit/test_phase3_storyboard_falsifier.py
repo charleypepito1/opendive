@@ -38,10 +38,12 @@ EXPECTED_PRIMITIVES: tuple[str, ...] = (
 
 def _run_node_json(script: str) -> Any:
     proc = subprocess.run(
-        ["node", "-e", script],
+        ["node", "-"],
+        input=script,
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     return json.loads(proc.stdout)

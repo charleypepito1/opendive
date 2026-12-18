@@ -14,7 +14,7 @@ INDEX_HTML_PATH = UI_ROOT / "index.html"
 
 
 def _run_node(script: str) -> dict[str, Any]:
-    res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=False)
+    res = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", check=False)
     assert res.returncode == 0, f"node failed:\nSTDOUT: {res.stdout}\nSTDERR: {res.stderr}"
     return json.loads(res.stdout)
 
