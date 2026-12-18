@@ -273,7 +273,7 @@ def test_whisper_bilingual_sentence_prompt_and_no_context_in_cli_and_warm_server
     huge = build_whisper_initial_prompt([f"ProjectAlphaTerm{i}" for i in range(200)], max_tokens=180)
     assert len(huge.split()) <= 180
 
-    # CLI WhisperCppTranscriber passes --no-context and --prompt when context is set.
+    # CLI WhisperCppTranscriber passes --max-context 0 and --prompt when context is set.
     seen_cmds: list[list[str]] = []
 
     class _FakeProc:
@@ -291,7 +291,8 @@ def test_whisper_bilingual_sentence_prompt_and_no_context_in_cli_and_warm_server
     cli.add_audio(_speech_wave())
     out, _ = cli.finalize_stream()
     assert out == "open x.com"
-    assert "--no-context" in seen_cmds[0] and "--prompt" in seen_cmds[0]
+    assert "--max-context" in seen_cmds[0] and "--prompt" in seen_cmds[0]
+    assert seen_cmds[0][seen_cmds[0].index("--max-context") + 1] == "0"
     assert "x.com" in seen_cmds[0][seen_cmds[0].index("--prompt") + 1]
 
     # WarmWhisperServerTranscriber posts no_context=true and sentence-framed prompt.

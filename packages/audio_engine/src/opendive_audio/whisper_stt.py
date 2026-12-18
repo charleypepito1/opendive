@@ -267,7 +267,7 @@ class WhisperCppTranscriber:
             _write_wav_16k(wav_path, audio, sample_rate=self.sample_rate)
             cmd = [
                 str(self.binary_path), "-m", str(self.model_path), "-f", str(wav_path),
-                "--no-timestamps", "--no-context", "-np", "-l", self.language,
+                "--no-timestamps", "--max-context", "0", "-np", "-l", self.language,
             ]
             if self._keyterms or self._focused_window:
                 prompt = build_whisper_initial_prompt(self._keyterms, focused_window=self._focused_window)
