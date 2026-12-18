@@ -6,11 +6,12 @@
 //! - Window 2 (`hud-pill`): compact top-center interactive floating HUD pill.
 //! - macOS 26 Fullscreen Spaces via `tauri-nspanel` v2.1 (`panel_macos.rs`).
 //! - Zero-orphan Python daemon sidecar with open stdin pipe (`sidecar.rs`).
-//! - Configurable OS-aware global hotkey (`Option+Space` on macOS, `Ctrl+Space` on
-//!   Windows/Linux by default via `[overlay].global_hotkey`; `Cmd+D`/`Ctrl+D` stays
-//!   scoped strictly to `hud-pill` frontend focus and is NEVER registered globally).
+//! - Configurable OS-aware global hotkey (`Option+Space` on macOS, `Win+Alt+Space` on
+//!   Windows, `Ctrl+Space` on Linux by default via `[overlay].global_hotkey`; `Cmd+D`/`Ctrl+D`
+//!   stays scoped strictly to `hud-pill` frontend focus and is NEVER registered globally).
 
 pub mod capture_win;
+mod hotkey_util;
 pub mod native_rpc_win;
 pub mod panel_macos;
 pub mod panel_win;
@@ -32,16 +33,19 @@ use tauri::{
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
+use crate::hotkey_util::{parse_key_code, resolve_config_toml_path};
 use crate::native_rpc_win::NativeRpcState;
 use crate::panel_macos::{
     configure_overlay_panels, show_hud_panel, HUD_PILL_LABEL, OVERLAY_CANVAS_LABEL,
 };
 use crate::sidecar::{DaemonSidecar, SidecarState};
 
-/// OS-aware default global shortcut label (avoids macOS bilingual `Ctrl+Space` collision).
+/// OS-aware default global shortcut label avoiding macOS IME and Windows PowerToys/VS Code collisions.
 #[cfg(target_os = "macos")]
 pub const GLOBAL_HOTKEY_LABEL: &str = "Option+Space";
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub const GLOBAL_HOTKEY_LABEL: &str = "Win+Alt+Space";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub const GLOBAL_HOTKEY_LABEL: &str = "Ctrl+Space";
 
 /// Tauri event emitted to `hud-pill` when the user presses the configured global hotkey.
@@ -50,14 +54,29 @@ pub const GLOBAL_HOTKEY_EVENT: &str = "hotkey-ctrl-space";
 /// Tauri event emitted to `hud-pill` when the user releases the configured global hotkey (tap vs PTT hold).
 pub const GLOBAL_HOTKEY_RELEASE_EVENT: &str = "hotkey-ctrl-space-release";
 
+/// Tauri event emitted to `hud-pill` when startup global hotkey registration collides with another app.
+pub const GLOBAL_HOTKEY_CONFLICT_EVENT: &str = "hotkey-conflict";
+
 /// Tauri event emitted to `hud-pill` when Escape is pressed while a HUD card or active state is visible.
 pub const HUD_ESCAPE_EVENT: &str = "hud-escape";
 
 const PTT_HOLD_THRESHOLD_MS: u128 = 250;
-
 const HUD_PILL_WIDTH: f64 = 160.0;
 const HUD_PILL_HEIGHT: f64 = 28.0;
 const HUD_PILL_TOP_MARGIN: f64 = 0.0;
+
+/// Managed state storing any startup global hotkey registration conflict payload.
+#[derive(Default)]
+pub struct HotkeyConflictState(pub Mutex<Option<serde_json::Value>>);
+
+impl HotkeyConflictState {
+    pub fn set(&self, payload: serde_json::Value) {
+        if let Ok(mut guard) = self.0.lock() { *guard = Some(payload); }
+    }
+    pub fn get(&self) -> Option<serde_json::Value> {
+        self.0.lock().ok().and_then(|g| g.clone())
+    }
+}
 
 /// Tauri IPC commands scoped in a submodule so `#[tauri::command]`'s crate-root
 /// macro exports never collide with `pub` re-exports in `lib.rs` (E0255).
@@ -73,6 +92,7 @@ pub mod commands {
         SetupInstallRequest, SETUP_WINDOW_LABEL,
     };
     use crate::sidecar::{SidecarState, WsHandshake};
+    use crate::HotkeyConflictState;
 
     #[tauri::command]
     pub fn get_ws_handshake(state: State<'_, SidecarState>) -> Result<WsHandshake, String> {
@@ -85,6 +105,12 @@ pub mod commands {
         state: State<'_, NativeRpcState>,
     ) -> Result<NativeRpcHandshake, String> {
         state.handshake()
+    }
+
+    /// Return structured startup hotkey conflict payload if `RegisterHotKey` failed on launch.
+    #[tauri::command]
+    pub fn get_hotkey_conflict(state: State<'_, HotkeyConflictState>) -> Option<serde_json::Value> {
+        state.get()
     }
 
     /// Read the daemon's `0600` browser extension pairing token for Setup UI 1-click copy.
@@ -211,13 +237,6 @@ fn configure_window_geometry(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn default_global_shortcut() -> Shortcut {
-    #[cfg(target_os = "macos")]
-    { Shortcut::new(Some(Modifiers::ALT), Code::Space) }
-    #[cfg(not(target_os = "macos"))]
-    { Shortcut::new(Some(Modifiers::CONTROL), Code::Space) }
-}
-
 pub(crate) fn resolve_browser_token_dir() -> Option<PathBuf> {
     if let Ok(cache) = env::var("OPENDIVE_CACHE_DIR") {
         if !cache.trim().is_empty() { return Some(PathBuf::from(cache.trim())); }
@@ -225,7 +244,7 @@ pub(crate) fn resolve_browser_token_dir() -> Option<PathBuf> {
     let cfg_dir = env::var("XDG_CONFIG_HOME").ok().filter(|v| !v.trim().is_empty())
         .map(|v| PathBuf::from(v.trim()).join("opendive"))
         .or_else(|| env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).map(|h| PathBuf::from(h).join(".config").join("opendive")))?;
-    if let Ok(raw) = std::fs::read_to_string(cfg_dir.join(".env")) {
+    if let Ok(raw) = fs::read_to_string(cfg_dir.join(".env")) {
         for line in raw.lines() {
             if let Some(val) = line.trim().strip_prefix("OPENDIVE_CACHE_DIR=") {
                 let cleaned = val.trim().trim_matches(|c| c == '"' || c == '\'');
@@ -236,15 +255,13 @@ pub(crate) fn resolve_browser_token_dir() -> Option<PathBuf> {
     Some(cfg_dir)
 }
 
-fn resolve_config_toml_path() -> Option<PathBuf> {
-    if let Ok(explicit) = env::var("OPENDIVE_CONFIG") {
-        if !explicit.trim().is_empty() { return Some(PathBuf::from(explicit.trim())); }
-    }
-    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
-        if !xdg.trim().is_empty() { return Some(PathBuf::from(xdg.trim()).join("opendive").join("config.toml")); }
-    }
-    env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(".config").join("opendive").join("config.toml"))
+fn default_global_shortcut() -> Shortcut {
+    #[cfg(target_os = "macos")]
+    { Shortcut::new(Some(Modifiers::ALT), Code::Space) }
+    #[cfg(target_os = "windows")]
+    { Shortcut::new(Some(Modifiers::SUPER | Modifiers::ALT), Code::Space) }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    { Shortcut::new(Some(Modifiers::CONTROL), Code::Space) }
 }
 
 pub fn extract_overlay_global_hotkey(toml_text: &str) -> Option<String> {
@@ -270,29 +287,7 @@ pub fn extract_overlay_global_hotkey(toml_text: &str) -> Option<String> {
     None
 }
 
-fn parse_key_code(token: &str) -> Option<Code> {
-    match token {
-        "space" => Some(Code::Space), "tab" => Some(Code::Tab), "enter" | "return" => Some(Code::Enter),
-        "escape" | "esc" => Some(Code::Escape), "backspace" => Some(Code::Backspace),
-        "backquote" | "grave" | "`" => Some(Code::Backquote),
-        "a" => Some(Code::KeyA), "b" => Some(Code::KeyB), "c" => Some(Code::KeyC), "d" => Some(Code::KeyD),
-        "e" => Some(Code::KeyE), "f" => Some(Code::KeyF), "g" => Some(Code::KeyG), "h" => Some(Code::KeyH),
-        "i" => Some(Code::KeyI), "j" => Some(Code::KeyJ), "k" => Some(Code::KeyK), "l" => Some(Code::KeyL),
-        "m" => Some(Code::KeyM), "n" => Some(Code::KeyN), "o" => Some(Code::KeyO), "p" => Some(Code::KeyP),
-        "q" => Some(Code::KeyQ), "r" => Some(Code::KeyR), "s" => Some(Code::KeyS), "t" => Some(Code::KeyT),
-        "u" => Some(Code::KeyU), "v" => Some(Code::KeyV), "w" => Some(Code::KeyW), "x" => Some(Code::KeyX),
-        "y" => Some(Code::KeyY), "z" => Some(Code::KeyZ),
-        "0" => Some(Code::Digit0), "1" => Some(Code::Digit1), "2" => Some(Code::Digit2), "3" => Some(Code::Digit3),
-        "4" => Some(Code::Digit4), "5" => Some(Code::Digit5), "6" => Some(Code::Digit6), "7" => Some(Code::Digit7),
-        "8" => Some(Code::Digit8), "9" => Some(Code::Digit9),
-        "f1" => Some(Code::F1), "f2" => Some(Code::F2), "f3" => Some(Code::F3), "f4" => Some(Code::F4),
-        "f5" => Some(Code::F5), "f6" => Some(Code::F6), "f7" => Some(Code::F7), "f8" => Some(Code::F8),
-        "f9" => Some(Code::F9), "f10" => Some(Code::F10), "f11" => Some(Code::F11), "f12" => Some(Code::F12),
-        _ => None,
-    }
-}
-
-/// Parse a hotkey label like `"Option+Space"`, `"Alt+Space"`, or `"Ctrl+Shift+K"`.
+/// Parse a hotkey label like `"Option+Space"`, `"Win+Alt+Space"`, or `"Ctrl+Shift+K"`.
 pub fn parse_global_hotkey(raw: &str) -> Option<Shortcut> {
     let mut mods = Modifiers::empty();
     let mut key_code: Option<Code> = None;
@@ -328,10 +323,7 @@ fn resolve_global_hotkey() -> (String, Shortcut) {
     (GLOBAL_HOTKEY_LABEL.to_string(), default_global_shortcut())
 }
 
-fn register_global_hotkey(app: &AppHandle) -> Result<(), String> {
-    // Register configured [overlay].global_hotkey (OS default: Option+Space on macOS,
-    // Ctrl+Space on Windows/Linux). Auto-detect Tap (<250 ms) vs Hold (>=250 ms PTT)
-    // WITHOUT stealing foreground focus from Chrome or the active desktop app.
+fn register_global_hotkey(app: &AppHandle) -> Result<(), (String, String)> {
     let (hotkey_label, shortcut) = resolve_global_hotkey();
     let pressed_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     app.global_shortcut()
@@ -356,7 +348,7 @@ fn register_global_hotkey(app: &AppHandle) -> Result<(), String> {
                 }
             }
         })
-        .map_err(|err| format!("failed to register global {} shortcut: {}", hotkey_label, err))
+        .map_err(|err| (hotkey_label.clone(), format!("failed to register global {} shortcut: {}", hotkey_label, err)))
 }
 
 pub(crate) fn set_global_escape_dismiss(app: &AppHandle, active: bool) -> Result<(), String> {
@@ -395,6 +387,7 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .manage(SidecarState::default())
         .manage(NativeRpcState::default())
+        .manage(HotkeyConflictState::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![])));
 
@@ -403,10 +396,11 @@ pub fn run() {
 
     let app = builder
         .invoke_handler(tauri::generate_handler![
-            commands::get_ws_handshake, commands::get_native_rpc_handshake, commands::get_browser_pairing_token,
-            commands::show_hud_pill, commands::hide_hud_pill, commands::set_hud_focus, commands::resize_hud_pill,
-            commands::set_escape_dismiss, commands::scan_pc_setup, commands::test_microphone,
-            commands::start_setup_install, commands::open_setup_wizard, commands::finish_setup_and_launch
+            commands::get_ws_handshake, commands::get_native_rpc_handshake, commands::get_hotkey_conflict,
+            commands::get_browser_pairing_token, commands::show_hud_pill, commands::hide_hud_pill,
+            commands::set_hud_focus, commands::resize_hud_pill, commands::set_escape_dismiss,
+            commands::scan_pc_setup, commands::test_microphone, commands::start_setup_install,
+            commands::open_setup_wizard, commands::finish_setup_and_launch
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -416,7 +410,12 @@ pub fn run() {
             configure_overlay_panels(handle).map_err(std::io::Error::other)?;
             tray::setup_tray(handle)?;
             crate::panel_macos::request_macos_permissions(false);
-            if let Err(err) = register_global_hotkey(handle) { eprintln!("[opendive-overlay] global shortcut warning: {}", err); }
+            if let Err((hotkey, err)) = register_global_hotkey(handle) {
+                let payload = serde_json::json!({"hotkey": hotkey, "error": err, "fallback": "Win+Alt+Space"});
+                eprintln!("[opendive-overlay] global shortcut conflict warning: {}", payload);
+                handle.state::<HotkeyConflictState>().set(payload.clone());
+                let _ = handle.emit_to(HUD_PILL_LABEL, GLOBAL_HOTKEY_CONFLICT_EVENT, payload);
+            }
             let first_run_handle = handle.clone();
             std::thread::spawn(move || {
                 if setup::needs_first_run_setup() {
@@ -444,5 +443,7 @@ mod tests {
     fn hotkey_toml_extraction_and_parsing() {
         assert_eq!(extract_overlay_global_hotkey("[overlay]\nglobal_hotkey = \"Option+Space\"\n").as_deref(), Some("Option+Space"));
         assert!(parse_global_hotkey("Option+Space").is_some() && parse_global_hotkey("Space").is_none());
+        let win_sc = parse_global_hotkey("Win+Alt+Space").expect("Win+Alt+Space should parse");
+        assert_eq!(win_sc, Shortcut::new(Some(Modifiers::SUPER | Modifiers::ALT), Code::Space));
     }
 }

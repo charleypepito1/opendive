@@ -1,0 +1,39 @@
+//! Helper utilities for hotkey keycode parsing and OpenDive config directory resolution.
+
+use std::env;
+use std::path::PathBuf;
+
+use tauri_plugin_global_shortcut::Code;
+
+pub(crate) fn resolve_config_toml_path() -> Option<PathBuf> {
+    if let Ok(explicit) = env::var("OPENDIVE_CONFIG") {
+        if !explicit.trim().is_empty() { return Some(PathBuf::from(explicit.trim())); }
+    }
+    if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+        if !xdg.trim().is_empty() { return Some(PathBuf::from(xdg.trim()).join("opendive").join("config.toml")); }
+    }
+    env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))
+        .map(|home| PathBuf::from(home).join(".config").join("opendive").join("config.toml"))
+}
+
+pub(crate) fn parse_key_code(token: &str) -> Option<Code> {
+    match token {
+        "space" => Some(Code::Space), "tab" => Some(Code::Tab), "enter" | "return" => Some(Code::Enter),
+        "escape" | "esc" => Some(Code::Escape), "backspace" => Some(Code::Backspace),
+        "backquote" | "grave" | "`" => Some(Code::Backquote),
+        "a" => Some(Code::KeyA), "b" => Some(Code::KeyB), "c" => Some(Code::KeyC), "d" => Some(Code::KeyD),
+        "e" => Some(Code::KeyE), "f" => Some(Code::KeyF), "g" => Some(Code::KeyG), "h" => Some(Code::KeyH),
+        "i" => Some(Code::KeyI), "j" => Some(Code::KeyJ), "k" => Some(Code::KeyK), "l" => Some(Code::KeyL),
+        "m" => Some(Code::KeyM), "n" => Some(Code::KeyN), "o" => Some(Code::KeyO), "p" => Some(Code::KeyP),
+        "q" => Some(Code::KeyQ), "r" => Some(Code::KeyR), "s" => Some(Code::KeyS), "t" => Some(Code::KeyT),
+        "u" => Some(Code::KeyU), "v" => Some(Code::KeyV), "w" => Some(Code::KeyW), "x" => Some(Code::KeyX),
+        "y" => Some(Code::KeyY), "z" => Some(Code::KeyZ),
+        "0" => Some(Code::Digit0), "1" => Some(Code::Digit1), "2" => Some(Code::Digit2), "3" => Some(Code::Digit3),
+        "4" => Some(Code::Digit4), "5" => Some(Code::Digit5), "6" => Some(Code::Digit6), "7" => Some(Code::Digit7),
+        "8" => Some(Code::Digit8), "9" => Some(Code::Digit9),
+        "f1" => Some(Code::F1), "f2" => Some(Code::F2), "f3" => Some(Code::F3), "f4" => Some(Code::F4),
+        "f5" => Some(Code::F5), "f6" => Some(Code::F6), "f7" => Some(Code::F7), "f8" => Some(Code::F8),
+        "f9" => Some(Code::F9), "f10" => Some(Code::F10), "f11" => Some(Code::F11), "f12" => Some(Code::F12),
+        _ => None,
+    }
+}

@@ -9,11 +9,13 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from opendive_daemon.gpu_runtime import GpuRuntimePlan, build_llama_gpu_args, probe_gpu_runtime
 from opendive_daemon.model_catalog import resolve_cache_dir
 from opendive_daemon.user_config import is_tcp_open, load_user_env_file
 from opendive_mcp.byom import probe_local_runtimes
@@ -76,6 +78,21 @@ def find_llama_server_binary() -> Path | None:
     return None
 
 
+def build_llama_server_cmd(
+    binary: Path | str,
+    gguf: Path | str,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8080,
+    base_args: Sequence[str] = (),
+    gpu_plan: GpuRuntimePlan | None = None,
+) -> list[str]:
+    """Build ``llama-server`` CLI args with GPU cascade flags and Turing sm_75 FP16/q8_0 enforcement."""
+    plan = gpu_plan if gpu_plan is not None else probe_gpu_runtime()
+    tuned_args = build_llama_gpu_args(base_args, plan)
+    return [str(binary), "-m", str(gguf), "--host", host, "--port", str(port), *tuned_args]
+
+
 class LocalLlamaManager:
     """Manages an auto-spawned local ``llama-server`` subprocess with zero-orphan teardown."""
 
@@ -97,16 +114,13 @@ class LocalLlamaManager:
         parsed = urlparse(url)
         host = parsed.hostname or "127.0.0.1"
         port = parsed.port or 8080
-        cmd = [
-            str(binary),
-            "-m",
-            str(gguf),
-            "--host",
-            host,
-            "--port",
-            str(port),
-            *self.config.router.local_llama_args,
-        ]
+        cmd = build_llama_server_cmd(
+            binary,
+            gguf,
+            host=host,
+            port=port,
+            base_args=self.config.router.local_llama_args,
+        )
         kwargs: dict[str, Any] = {
             "stdin": subprocess.DEVNULL,
             "stdout": subprocess.DEVNULL,
@@ -264,6 +278,7 @@ __all__ = [
     "KEV_GGUF_RELPATH",
     "LocalLlamaManager",
     "RouterReadiness",
+    "build_llama_server_cmd",
     "diagnose_router_readiness",
     "find_cached_kev_gguf",
     "find_llama_server_binary",

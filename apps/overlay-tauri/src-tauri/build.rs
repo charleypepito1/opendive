@@ -39,9 +39,39 @@ fn compile_apple_speech_helper() {
     fs::rename(&tmp_bin, &stable_bin).expect("failed to install opendive-apple-speech binary");
 }
 
+#[cfg(target_os = "windows")]
+const WINDOWS_PER_MONITOR_V2_MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
+
 fn main() {
     #[cfg(target_os = "macos")]
     compile_apple_speech_helper();
 
+    #[cfg(target_os = "windows")]
+    {
+        let attrs = tauri_build::Attributes::new().windows_attributes(
+            tauri_build::WindowsAttributes::new().app_manifest(WINDOWS_PER_MONITOR_V2_MANIFEST),
+        );
+        tauri_build::try_build(attrs).expect("failed to run tauri-build with PerMonitorV2 manifest");
+    }
+    #[cfg(not(target_os = "windows"))]
     tauri_build::build();
 }

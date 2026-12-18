@@ -188,14 +188,15 @@ def test_lib_rs_hotkeys_clickthrough_and_commands() -> None:
     # Always click-through on overlay-canvas
     assert "set_ignore_cursor_events(true)" in src
 
-    # OS-global hotkey defaults to Option+Space (macOS) / Ctrl+Space (Win/Linux)
+    # OS-global hotkey defaults to Option+Space (macOS) / Win+Alt+Space (Win) / Ctrl+Space (Linux)
     # and reads [overlay].global_hotkey (never hardcoded Cmd+D / Ctrl+D)
     assert "Modifiers::CONTROL" in src
     assert "Modifiers::ALT" in src
+    assert "Modifiers::SUPER | Modifiers::ALT" in src
     assert "Code::Space" in src
     assert "extract_overlay_global_hotkey" in src
     assert not re.search(r"Shortcut::new\([^)]*KeyD", src)
-    assert not re.search(r"Shortcut::new\([^)]*SUPER", src)
+    assert not re.search(r"Shortcut::new\([^)]*SUPER[^)]*KeyD", src)
 
     # Required Tauri IPC commands registered
     for cmd in ("get_ws_handshake", "show_hud_pill", "hide_hud_pill", "set_hud_focus"):

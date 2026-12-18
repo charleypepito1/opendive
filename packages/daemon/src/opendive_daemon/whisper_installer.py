@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from opendive_audio.warm_stt import is_allowlisted_stt_model_path
+from opendive_daemon.gpu_runtime import GpuRuntimePlan, probe_gpu_runtime
 from opendive_daemon.model_catalog import resolve_cache_dir
 from opendive_daemon.user_config import normalize_cache_root
 
@@ -183,18 +184,38 @@ def probe_whisper_installation(
     }
 
 
-def _find_windows_asset_url(releases: list[dict[str, Any]]) -> tuple[str, str] | None:
-    """Find the latest release asset matching ``whisper-bin-x64.zip`` across recent tags."""
-    for rel in releases:
-        assets = rel.get("assets")
-        if not isinstance(assets, list):
-            continue
-        for asset in assets:
-            if not isinstance(asset, dict):
+def _asset_matches_windows_pattern(asset_name: str, pattern: str) -> bool:
+    low = asset_name.lower()
+    pat = pattern.lower()
+    if pat == "whisper-bin-x64.zip":
+        return low == "whisper-bin-x64.zip"
+    if not low.endswith(".zip") or "win32" in low or "arm64" in low:
+        return False
+    return pat in low
+
+
+def _find_windows_asset_url(
+    releases: list[dict[str, Any]],
+    *,
+    gpu_plan: GpuRuntimePlan | None = None,
+) -> tuple[str, str] | None:
+    """Find the best Windows x64 whisper.cpp asset matching GPU plan patterns, falling back to CPU x64."""
+    patterns: tuple[str, ...] = (
+        gpu_plan.whisper_asset_patterns if gpu_plan is not None else ("whisper-bin-x64.zip",)
+    )
+    if "whisper-bin-x64.zip" not in patterns:
+        patterns = (*patterns, "whisper-bin-x64.zip")
+    for pattern in patterns:
+        for rel in releases:
+            assets = rel.get("assets")
+            if not isinstance(assets, list):
                 continue
-            name, url = str(asset.get("name", "")), str(asset.get("browser_download_url", ""))
-            if name == "whisper-bin-x64.zip" and url:
-                return (str(rel.get("tag_name", "")), url)
+            for asset in assets:
+                if not isinstance(asset, dict):
+                    continue
+                name, url = str(asset.get("name", "")), str(asset.get("browser_download_url", ""))
+                if url and _asset_matches_windows_pattern(name, pattern):
+                    return (str(rel.get("tag_name", "")), url)
     return None
 
 
@@ -249,15 +270,21 @@ def _install_whisper_binary(
     http: httpx.Client, whisper_dir: Path, *, cache_dir: Path | None, check_system: bool, log: Callable[[str], None]
 ) -> tuple[Path | None, str | None]:
     if sys.platform == "win32":
-        log("Fetching latest ggml-org/whisper.cpp Windows x64 binary release...")
+        gpu_plan = probe_gpu_runtime()
+        log(
+            f"Fetching latest ggml-org/whisper.cpp Windows x64 binary release "
+            f"(GPU plan: {gpu_plan.backend} -> {gpu_plan.whisper_gpu_backend})..."
+        )
         rel_resp = http.get(WHISPER_RELEASES_API)
         rel_resp.raise_for_status()
         releases = rel_resp.json()
-        found = _find_windows_asset_url(releases if isinstance(releases, list) else [])
+        found = _find_windows_asset_url(
+            releases if isinstance(releases, list) else [], gpu_plan=gpu_plan
+        )
         if found is None:
-            return None, "Could not locate whisper-bin-x64.zip in recent whisper.cpp releases"
+            return None, "Could not locate Windows x64 zip asset in recent whisper.cpp releases"
         tag, zip_url = found
-        log(f"Downloading whisper-bin-x64.zip ({tag})...")
+        log(f"Downloading {zip_url.rsplit('/', 1)[-1]} ({tag})...")
         zip_resp = http.get(zip_url, follow_redirects=True)
         zip_resp.raise_for_status()
         with zipfile.ZipFile(io.BytesIO(zip_resp.content)) as zf:

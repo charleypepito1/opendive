@@ -375,7 +375,7 @@ def test_runner_does_not_arm_mic_on_hud_focus_changed() -> None:
 
 def test_config_os_aware_global_hotkey_and_mic_privacy_mode() -> None:
     assert default_global_hotkey("darwin") == "Option+Space"
-    assert default_global_hotkey("win32") == "Ctrl+Space"
+    assert default_global_hotkey("win32") == "Win+Alt+Space"
     assert default_global_hotkey("linux") == "Ctrl+Space"
 
     cfg = OpenDiveConfig()

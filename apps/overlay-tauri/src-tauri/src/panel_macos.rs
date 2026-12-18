@@ -391,7 +391,7 @@ pub fn capture_display_macos() -> Result<crate::capture_win::WindowCaptureRespon
         ok: true, jpeg_b64: Some(base64_encode(&bytes)), width: w.max(1) as u32, height: h.max(1) as u32,
         bounds: Some(CaptureBounds { x: 0, y: 0, width: w.max(1), height: h.max(1) }), dpi_scale: 1.0,
         backend: "macos_app_screencapture".to_string(), hdr_tone_mapped: false,
-        elapsed_ms: t0.elapsed().as_millis() as u64, error: None,
+        elapsed_ms: t0.elapsed().as_millis() as u64, reason_code: None, error: None,
     })
 }
 

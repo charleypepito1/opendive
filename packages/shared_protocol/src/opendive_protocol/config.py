@@ -190,9 +190,13 @@ class VisionConfig(StrictProtocolModel):
 
 
 def default_global_hotkey(platform: str | None = None) -> str:
-    """Return OS-aware default global hotkey avoiding macOS Ctrl+Space input-source collision."""
+    """Return OS-aware default global hotkey avoiding macOS IME and Windows PowerToys/VS Code collisions."""
     plat = sys.platform if platform is None else platform
-    return "Option+Space" if plat == "darwin" else "Ctrl+Space"
+    if plat == "darwin":
+        return "Option+Space"
+    if plat.startswith("win"):
+        return "Win+Alt+Space"
+    return "Ctrl+Space"
 
 
 class OverlayConfig(StrictProtocolModel):

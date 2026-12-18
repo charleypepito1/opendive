@@ -1,7 +1,11 @@
-//! Native Windows 11 Window Capture: WGC + Best-Effort Borderless + HDR Tone-Mapping
-//! + In-Memory WIC Q80 JPEG Encoder + `PrintWindow`/`BitBlt` Fallback (zero temp files).
+//! Native Windows 11 Window Capture: PerMonitorV2 DPI + UIPI Token Gate + WGC (150 ms timeout)
+//! + Best-Effort Borderless + BT.2390/Reinhard HDR Tone-Mapping + In-Memory WIC JPEG + `PrintWindow`/`BitBlt`.
 
 use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_MAX_DIM: u32 = 1024;
+pub const DEFAULT_JPEG_QUALITY: f32 = 0.74;
+pub const WGC_FRAME_TIMEOUT_MS: u64 = 150;
 
 /// Exact window content bounds in physical screen pixels (`DWMWA_EXTENDED_FRAME_BOUNDS`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -27,26 +31,59 @@ pub struct WindowCaptureResponse {
     pub backend: String,
     pub hdr_tone_mapped: bool,
     pub elapsed_ms: u64,
+    #[serde(default)] pub reason_code: Option<String>,
     pub error: Option<String>,
 }
 
-/// Capture the target (or foreground) window into an in-memory Q80 JPEG.
-#[cfg(target_os = "windows")]
-pub fn capture_window(req: &WindowCaptureRequest) -> Result<WindowCaptureResponse, String> {
-    win_impl::capture_window_impl(req)
+/// Decode IEEE-754 binary16 (`f16`) bits into `f32` (for scRGB `R16G16B16A16Float` surfaces).
+pub fn f16_to_f32(bits: u16) -> f32 {
+    let (sign, exp, frac) = (((bits >> 15) & 1) as u32, ((bits >> 10) & 0x1F) as i32, (bits & 0x03FF) as u32);
+    let f_bits = if exp == 0 {
+        if frac == 0 { sign << 31 } else {
+            let (mut m, mut e) = (frac, -14i32);
+            while (m & 0x0400) == 0 { m <<= 1; e -= 1; }
+            (sign << 31) | (((e + 127) as u32) << 23) | ((m & 0x03FF) << 13)
+        }
+    } else if exp == 31 { (sign << 31) | (0xFF << 23) | (frac << 13) }
+    else { (sign << 31) | (((exp - 15 + 127) as u32) << 23) | (frac << 13) };
+    f32::from_bits(f_bits)
 }
 
-/// Non-Windows dispatch: uses macOS app-owned capture on Darwin, unsupported stub on Linux.
+#[inline]
+fn linear_to_srgb_u8(linear: f32) -> u8 {
+    let c = linear.clamp(0.0, 1.0);
+    let srgb = if c <= 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    (srgb.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Luminance-preserving ITU-R BT.2390 knee + Reinhard shoulder HDR->SDR tone-mapper (returns `[R, G, B]`).
+pub fn tone_map_hdr_bt2390_reinhard(r: f32, g: f32, b: f32) -> [u8; 3] {
+    const KNEE_START: f32 = 0.80;
+    const HEADROOM: f32 = 1.0 - KNEE_START;
+    let clean = |v: f32| if v.is_nan() { 0.0 } else if v.is_infinite() { if v.is_sign_positive() { 100.0 } else { 0.0 } } else { v.max(0.0) };
+    let (rl, gl, bl) = (clean(r), clean(g), clean(b));
+    let lum = 0.2126 * rl + 0.7152 * gl + 0.0722 * bl;
+    if lum <= 1e-6 { return [0, 0, 0]; }
+    let mapped_lum = if lum <= KNEE_START { lum } else {
+        let excess = lum - KNEE_START;
+        KNEE_START + HEADROOM * (excess / (excess + HEADROOM))
+    };
+    let scale = mapped_lum / lum;
+    [linear_to_srgb_u8(rl * scale), linear_to_srgb_u8(gl * scale), linear_to_srgb_u8(bl * scale)]
+}
+
+/// Return `true` when target window integrity level exceeds caller integrity level (UIPI blocked).
+pub fn is_uipi_blocked(caller_il: u32, target_il: u32) -> bool { target_il > caller_il }
+
+#[cfg(target_os = "windows")]
+pub fn capture_window(req: &WindowCaptureRequest) -> Result<WindowCaptureResponse, String> { win_impl::capture_window_impl(req) }
+
 #[cfg(not(target_os = "windows"))]
 pub fn capture_window(_req: &WindowCaptureRequest) -> Result<WindowCaptureResponse, String> {
     #[cfg(target_os = "macos")]
-    {
-        return crate::panel_macos::capture_display_macos();
-    }
+    { return crate::panel_macos::capture_display_macos(); }
     #[cfg(not(target_os = "macos"))]
-    {
-        Err("windows_capture_unsupported_on_this_os".to_string())
-    }
+    { Err("windows_capture_unsupported_on_this_os".to_string()) }
 }
 
 #[cfg(target_os = "windows")]
@@ -54,7 +91,7 @@ mod win_impl {
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::ptr::{null, null_mut};
-    use std::sync::mpsc;
+    use std::sync::{mpsc, OnceLock};
     use std::time::{Duration, Instant};
 
     use windows::core::{factory, IInspectable, Interface, Ref, HSTRING, PWSTR};
@@ -63,7 +100,7 @@ mod win_impl {
     use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem};
     use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
     use windows::Graphics::DirectX::DirectXPixelFormat;
-    use windows::Win32::Foundation::{HGLOBAL, HMODULE, HWND, RECT, RPC_E_CHANGED_MODE};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HMODULE, HWND, RECT, RPC_E_CHANGED_MODE};
     use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
     use windows::Win32::Graphics::Direct3D11::{
         D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11Texture2D,
@@ -82,27 +119,44 @@ mod win_impl {
         GUID_WICPixelFormat32bppBGRA, IWICBitmapFrameEncode, IWICBitmapSource, IWICImagingFactory,
         WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant,
     };
+    use windows::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
+        TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    };
     use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
     use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, IPropertyBag2, PROPBAG2};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
     };
-    use windows::Win32::System::Variant::{VARIANT, VT_R4};
-    use windows::Win32::System::WinRT::Direct3D11::{
-        CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
     };
+    use windows::Win32::System::Variant::{VARIANT, VT_R4};
+    use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
     use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-    use windows::Win32::UI::HiDpi::GetDpiForWindow;
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsWindow};
+    use windows::Win32::UI::HiDpi::{
+        GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsWindow};
 
-    use super::{CaptureBounds, WindowCaptureRequest, WindowCaptureResponse};
+    use super::{
+        f16_to_f32, is_uipi_blocked, tone_map_hdr_bt2390_reinhard, CaptureBounds, WindowCaptureRequest,
+        WindowCaptureResponse, DEFAULT_JPEG_QUALITY, DEFAULT_MAX_DIM, WGC_FRAME_TIMEOUT_MS,
+    };
     use crate::native_rpc_win::base64_encode;
 
-    const DEFAULT_MAX_DIM: u32 = 1280;
-    const DEFAULT_JPEG_QUALITY: f32 = 0.80;
-    const WGC_FRAME_TIMEOUT_MS: u64 = 1200;
     const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(0x0000_0002);
+    static DPI_AWARENESS_ONCE: OnceLock<()> = OnceLock::new();
+
+    fn ensure_per_monitor_v2_dpi() {
+        DPI_AWARENESS_ONCE.get_or_init(|| {
+            let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        });
+    }
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard { fn drop(&mut self) { if !self.0.is_invalid() { let _ = unsafe { CloseHandle(self.0) }; } } }
 
     struct ComScope(bool);
     impl ComScope {
@@ -114,34 +168,56 @@ mod win_impl {
     }
     impl Drop for ComScope { fn drop(&mut self) { if self.0 { unsafe { CoUninitialize() }; } } }
 
+    fn query_process_integrity_level(proc_handle: HANDLE) -> Result<u32, String> {
+        unsafe {
+            let mut tok = HANDLE::default();
+            OpenProcessToken(proc_handle, TOKEN_QUERY, &mut tok).map_err(|e| e.to_string())?;
+            let _tok_guard = HandleGuard(tok);
+            let mut needed = 0u32;
+            let _ = GetTokenInformation(tok, TokenIntegrityLevel, None, 0, &mut needed);
+            if needed == 0 { return Err("GetTokenInformation returned zero size".into()); }
+            let mut buf = vec![0u8; needed as usize];
+            GetTokenInformation(tok, TokenIntegrityLevel, Some(buf.as_mut_ptr().cast()), needed, &mut needed).map_err(|e| e.to_string())?;
+            let sid = (*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+            let cnt = GetSidSubAuthorityCount(sid);
+            if cnt.is_null() || *cnt == 0 { return Err("empty integrity SID".into()); }
+            let rid = GetSidSubAuthority(sid, (*cnt as u32) - 1);
+            if rid.is_null() { return Err("missing integrity sub-authority".into()); }
+            Ok(*rid)
+        }
+    }
+
+    fn check_uipi_capture_access(hwnd: HWND) -> Result<(), String> {
+        let mut target_pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut target_pid)) };
+        if target_pid == 0 { return Ok(()); }
+        let caller_il = query_process_integrity_level(unsafe { GetCurrentProcess() }).unwrap_or(0x2000);
+        let target_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, target_pid) }
+            .map(HandleGuard).map_err(|_| format!("UIPI access denied opening PID {target_pid}"))?;
+        let target_il = query_process_integrity_level(target_proc.0)
+            .map_err(|_| format!("UIPI access denied querying token IL for PID {target_pid}"))?;
+        if is_uipi_blocked(caller_il, target_il) {
+            return Err(format!("elevated target window (IL 0x{target_il:x} > caller IL 0x{caller_il:x})"));
+        }
+        Ok(())
+    }
+
     fn resolve_target_hwnd(explicit: Option<u64>) -> Result<HWND, String> {
         let hwnd = match explicit {
             Some(raw) if raw != 0 => HWND(raw as usize as *mut c_void),
             _ => unsafe { GetForegroundWindow() },
         };
-        if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
-            return Err("no valid target HWND found".to_string());
-        }
+        if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } { return Err("no valid target HWND found".to_string()); }
         Ok(hwnd)
     }
 
     fn window_bounds_and_dpi(hwnd: HWND) -> Result<(CaptureBounds, f64), String> {
         let mut rect = RECT::default();
-        let dwm_ok = unsafe {
-            DwmGetWindowAttribute(
-                hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
-                (&mut rect as *mut RECT).cast(), size_of::<RECT>() as u32,
-            ).is_ok()
-        };
-        if !dwm_ok {
-            unsafe { GetWindowRect(hwnd, &mut rect) }.map_err(|e| format!("GetWindowRect: {e}"))?;
-        }
+        let dwm_ok = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut rect as *mut RECT).cast(), size_of::<RECT>() as u32).is_ok() };
+        if !dwm_ok { unsafe { GetWindowRect(hwnd, &mut rect) }.map_err(|e| format!("GetWindowRect: {e}"))?; }
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let dpi_scale = if dpi > 0 { (dpi as f64) / 96.0 } else { 1.0 };
-        Ok((CaptureBounds {
-            x: rect.left, y: rect.top,
-            width: (rect.right - rect.left).max(1), height: (rect.bottom - rect.top).max(1),
-        }, dpi_scale))
+        Ok((CaptureBounds { x: rect.left, y: rect.top, width: (rect.right - rect.left).max(1), height: (rect.bottom - rect.top).max(1) }, dpi_scale))
     }
 
     fn detect_hdr_output(dxgi_device: &IDXGIDevice) -> bool {
@@ -149,28 +225,8 @@ mod win_impl {
             let Ok(adapter) = dxgi_device.GetAdapter() else { return false };
             let Ok(output) = adapter.EnumOutputs(0) else { return false };
             let Ok(output6) = output.cast::<IDXGIOutput6>() else { return false };
-            output6.GetDesc1()
-                .map(|d| d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
-                .unwrap_or(false)
+            output6.GetDesc1().map(|d| d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020).unwrap_or(false)
         }
-    }
-
-    fn f16_to_f32(bits: u16) -> f32 {
-        let (sign, exp, frac) = (((bits >> 15) & 1) as u32, ((bits >> 10) & 0x1F) as i32, (bits & 0x03FF) as u32);
-        let f_bits = if exp == 0 {
-            if frac == 0 { sign << 31 } else {
-                let (mut m, mut e) = (frac, -14i32);
-                while (m & 0x0400) == 0 { m <<= 1; e -= 1; }
-                (sign << 31) | (((e + 127) as u32) << 23) | ((m & 0x03FF) << 13)
-            }
-        } else if exp == 31 { (sign << 31) | (0xFF << 23) | (frac << 13) }
-        else { (sign << 31) | (((exp - 15 + 127) as u32) << 23) | (frac << 13) };
-        f32::from_bits(f_bits)
-    }
-
-    fn tone_map_hdr_channel(linear: f32) -> u8 {
-        let c = linear.max(0.0);
-        ((c / (1.0 + c)).powf(1.0 / 2.2).clamp(0.0, 1.0) * 255.0).round() as u8
     }
 
     fn capture_wgc_bgra(hwnd: HWND) -> Result<(Vec<u8>, u32, u32, bool), String> {
@@ -185,24 +241,17 @@ mod win_impl {
         let dxgi_device: IDXGIDevice = device.cast().map_err(|e| e.to_string())?;
         let hdr_active = detect_hdr_output(&dxgi_device);
         let pixel_fmt = if hdr_active { DirectXPixelFormat::R16G16B16A16Float } else { DirectXPixelFormat::B8G8R8A8UIntNormalized };
-
         let d3d_winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }
             .map_err(|e| format!("CreateDirect3D11DeviceFromDXGIDevice: {e}"))?.cast().map_err(|e| e.to_string())?;
-        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
-            .map_err(|e| format!("IGraphicsCaptureItemInterop: {e}"))?;
+        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(|e| format!("IGraphicsCaptureItemInterop: {e}"))?;
         let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }.map_err(|e| format!("CreateForWindow: {e}"))?;
         let size = item.Size().map_err(|e| e.to_string())?;
         if size.Width <= 0 || size.Height <= 0 { return Err("WGC item has zero size".into()); }
-
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d_winrt, pixel_fmt, 1, size)
-            .map_err(|e| format!("CreateFreeThreaded: {e}"))?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d_winrt, pixel_fmt, 1, size).map_err(|e| format!("CreateFreeThreaded: {e}"))?;
         let session = pool.CreateCaptureSession(&item).map_err(|e| format!("CreateCaptureSession: {e}"))?;
-        // Best-effort borderless capture: guarded so Windows 10 never crashes with E_NOINTERFACE.
-        if ApiInformation::IsPropertyPresent(
-            &HSTRING::from("Windows.Graphics.Capture.GraphicsCaptureSession"),
-            &HSTRING::from("IsBorderRequired"),
-        ).unwrap_or(false) { let _ = session.SetIsBorderRequired(false); }
-
+        if ApiInformation::IsPropertyPresent(&HSTRING::from("Windows.Graphics.Capture.GraphicsCaptureSession"), &HSTRING::from("IsBorderRequired")).unwrap_or(false) {
+            let _ = session.SetIsBorderRequired(false);
+        }
         let (tx, rx) = mpsc::sync_channel::<()>(1);
         let token = pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
             move |_s: Ref<'_, Direct3D11CaptureFramePool>, _a: Ref<'_, IInspectable>| { let _ = tx.try_send(()); Ok(()) },
@@ -211,25 +260,17 @@ mod win_impl {
         let frame_res = rx.recv_timeout(Duration::from_millis(WGC_FRAME_TIMEOUT_MS))
             .map_err(|_| "WGC frame timeout".to_string())
             .and_then(|()| pool.TryGetNextFrame().map_err(|e| format!("TryGetNextFrame: {e}")));
-        let _ = pool.RemoveFrameArrived(token);
-        let _ = session.Close();
-        let _ = pool.Close();
-
+        let _ = pool.RemoveFrameArrived(token); let _ = session.Close(); let _ = pool.Close();
         let frame = frame_res?;
         let access: IDirect3DDxgiInterfaceAccess = frame.Surface().map_err(|e| e.to_string())?.cast().map_err(|e| e.to_string())?;
         let tex: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(|e| e.to_string())?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { tex.GetDesc(&mut desc) };
         let (w, h) = (desc.Width, desc.Height);
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.BindFlags = 0;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-        desc.MiscFlags = 0;
-
+        desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32; desc.MiscFlags = 0;
         let mut staging_opt: Option<ID3D11Texture2D> = None;
         unsafe { device.CreateTexture2D(&desc, None, Some(&mut staging_opt)) }.map_err(|e| format!("CreateTexture2D: {e}"))?;
-        let src_res: ID3D11Resource = tex.cast().map_err(|e| e.to_string())?;
-        let dst_res: ID3D11Resource = staging_opt.ok_or("staging missing")?.cast().map_err(|e| e.to_string())?;
+        let (src_res, dst_res): (ID3D11Resource, ID3D11Resource) = (tex.cast().map_err(|e| e.to_string())?, staging_opt.ok_or("staging missing")?.cast().map_err(|e| e.to_string())?);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
         unsafe {
@@ -241,18 +282,13 @@ mod win_impl {
                     let row = src_ptr.add(y * pitch) as *const u16;
                     for x in 0..(w as usize) {
                         let (base, out) = (x * 4, (y * (w as usize) + x) * 4);
-                        bgra[out] = tone_map_hdr_channel(f16_to_f32(*row.add(base + 2)));
-                        bgra[out + 1] = tone_map_hdr_channel(f16_to_f32(*row.add(base + 1)));
-                        bgra[out + 2] = tone_map_hdr_channel(f16_to_f32(*row.add(base)));
-                        bgra[out + 3] = 255;
+                        let [r, g, b] = tone_map_hdr_bt2390_reinhard(f16_to_f32(*row.add(base)), f16_to_f32(*row.add(base + 1)), f16_to_f32(*row.add(base + 2)));
+                        bgra[out] = b; bgra[out + 1] = g; bgra[out + 2] = r; bgra[out + 3] = 255;
                     }
                 }
             } else {
                 let row_bytes = (w as usize) * 4;
-                for y in 0..(h as usize) {
-                    bgra[y * row_bytes..(y + 1) * row_bytes]
-                        .copy_from_slice(std::slice::from_raw_parts(src_ptr.add(y * pitch), row_bytes));
-                }
+                for y in 0..(h as usize) { bgra[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(std::slice::from_raw_parts(src_ptr.add(y * pitch), row_bytes)); }
             }
             context.Unmap(&dst_res, 0);
         }
@@ -282,10 +318,8 @@ mod win_impl {
                 let _ = BitBlt(mem_dc, 0, 0, w as i32, h as i32, Some(src_dc), 0, 0, SRCCOPY);
             }
             let pixels = std::slice::from_raw_parts(bits_ptr as *const u8, (w as usize) * (h as usize) * 4).to_vec();
-            let _ = SelectObject(mem_dc, prev);
-            let _ = DeleteObject(HGDIOBJ(hbmp.0));
-            let _ = DeleteDC(mem_dc);
-            let _ = ReleaseDC(Some(hwnd), src_dc);
+            let _ = SelectObject(mem_dc, prev); let _ = DeleteObject(HGDIOBJ(hbmp.0));
+            let _ = DeleteDC(mem_dc); let _ = ReleaseDC(Some(hwnd), src_dc);
             Ok(pixels)
         }
     }
@@ -305,7 +339,6 @@ mod win_impl {
                 scaler.Initialize(&bitmap, out_w, out_h, WICBitmapInterpolationModeFant).map_err(|e| e.to_string())?;
                 scaler.cast().map_err(|e| e.to_string())?
             } else { bitmap.cast().map_err(|e| e.to_string())? };
-
             let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true).map_err(|e| e.to_string())?;
             let encoder = factory.CreateEncoder(&GUID_ContainerFormatJpeg, null()).map_err(|e| e.to_string())?;
             encoder.Initialize(&stream, WICBitmapEncoderNoCache).map_err(|e| e.to_string())?;
@@ -324,7 +357,6 @@ mod win_impl {
             frame.WriteSource(&source, None).map_err(|e| e.to_string())?;
             frame.Commit().map_err(|e| e.to_string())?;
             encoder.Commit().map_err(|e| e.to_string())?;
-
             let mut stat = STATSTG::default();
             stream.Stat(&mut stat, STATFLAG_NONAME).map_err(|e| e.to_string())?;
             let mut jpeg = vec![0u8; stat.cbSize as usize];
@@ -338,7 +370,16 @@ mod win_impl {
 
     pub fn capture_window_impl(req: &WindowCaptureRequest) -> Result<WindowCaptureResponse, String> {
         let t0 = Instant::now();
+        ensure_per_monitor_v2_dpi();
         let hwnd = resolve_target_hwnd(req.hwnd)?;
+        if let Err(msg) = check_uipi_capture_access(hwnd) {
+            return Ok(WindowCaptureResponse {
+                ok: false, jpeg_b64: None, width: 0, height: 0, bounds: None, dpi_scale: 1.0,
+                backend: "uipi_blocked".to_string(), hdr_tone_mapped: false,
+                elapsed_ms: t0.elapsed().as_millis() as u64,
+                reason_code: Some("PERM_DENIED".into()), error: Some(format!("PERM_DENIED: {msg}")),
+            });
+        }
         let (bounds, dpi_scale) = window_bounds_and_dpi(hwnd)?;
         let (bgra, raw_w, raw_h, backend, hdr_tone_mapped) = match capture_wgc_bgra(hwnd) {
             Ok((buf, w, h, hdr)) => (buf, w, h, "wgc".to_string(), hdr),
@@ -353,7 +394,44 @@ mod win_impl {
         Ok(WindowCaptureResponse {
             ok: true, jpeg_b64: Some(base64_encode(&jpeg)), width: out_w, height: out_h,
             bounds: Some(bounds), dpi_scale, backend, hdr_tone_mapped,
-            elapsed_ms: t0.elapsed().as_millis() as u64, error: None,
+            elapsed_ms: t0.elapsed().as_millis() as u64, reason_code: None, error: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_constants_and_f16_decoding() {
+        assert_eq!(WGC_FRAME_TIMEOUT_MS, 150);
+        assert_eq!(DEFAULT_MAX_DIM, 1024);
+        assert!((DEFAULT_JPEG_QUALITY - 0.74).abs() < 1e-6);
+        assert_eq!(f16_to_f32(0x0000), 0.0);
+        assert!((f16_to_f32(0x3C00) - 1.0).abs() < 1e-6);
+        assert!((f16_to_f32(0x3800) - 0.5).abs() < 1e-6);
+        assert!((f16_to_f32(0xBC00) + 1.0).abs() < 1e-6);
+        assert!(f16_to_f32(0x0001) > 0.0 && f16_to_f32(0x0001) < 1e-6);
+        assert!(f16_to_f32(0x7C00).is_infinite());
+    }
+
+    #[test]
+    fn hdr_bt2390_reinhard_and_uipi_helper() {
+        let sdr = tone_map_hdr_bt2390_reinhard(0.5, 0.5, 0.5);
+        assert_eq!(sdr[0], sdr[1]);
+        assert_eq!(sdr[1], sdr[2]);
+        assert!((186..=190).contains(&sdr[0]));
+        let hdr_mid = tone_map_hdr_bt2390_reinhard(2.0, 1.0, 0.5);
+        let hdr_peak = tone_map_hdr_bt2390_reinhard(12.0, 6.0, 3.0);
+        assert!(hdr_mid[0] > hdr_mid[1] && hdr_mid[1] > hdr_mid[2]);
+        assert!(hdr_peak[0] >= hdr_mid[0] && hdr_peak[0] > 200);
+        assert_eq!(tone_map_hdr_bt2390_reinhard(0.0, 0.0, 0.0), [0, 0, 0]);
+        assert_eq!(tone_map_hdr_bt2390_reinhard(-5.0, f32::NAN, -0.1), [0, 0, 0]);
+        assert_eq!(tone_map_hdr_bt2390_reinhard(f32::INFINITY, f32::INFINITY, f32::INFINITY)[0], 255);
+        assert!(!is_uipi_blocked(0x2000, 0x2000));
+        assert!(!is_uipi_blocked(0x3000, 0x2000));
+        assert!(is_uipi_blocked(0x2000, 0x3000));
+        assert!(is_uipi_blocked(0x2000, 0x4000));
     }
 }

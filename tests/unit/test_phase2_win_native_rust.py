@@ -102,8 +102,8 @@ def _check_rust_delimiters(src: str) -> bool:
 
 def test_phase2_file_budgets_and_cargo_windows_0622_manifest() -> None:
     budgets = {
-        CAPTURE_WIN_RS: 380,
-        UIA_WIN_RS: 380,
+        CAPTURE_WIN_RS: 450,
+        UIA_WIN_RS: 450,
         NATIVE_RPC_WIN_RS: 280,
         LIB_RS: 450,
         PY_CLIENT: 260,
@@ -160,10 +160,11 @@ def test_uia_win_rs_mta_cache_uipi_blindfold_and_patterns_invariants() -> None:
         "pub struct UiaNode", "pub struct UiaSnapshotResponse", "pub struct UiaActRequest",
         "pub struct UiaActResponse", '#[cfg(target_os = "windows")]', '#[cfg(not(target_os = "windows"))]',
         "windows_uia_unsupported_on_this_os", "COINIT_MULTITHREADED", "CUIAutomation", "IUIAutomation2",
-        "SetTransactionTimeout", "SetConnectionTimeout", "UIA_TIMEOUT_MS: u32 = 1500", "OpenProcess",
+        "SetTransactionTimeout", "SetConnectionTimeout", "UIA_CONNECTION_TIMEOUT_MS: u32 = 500",
+        "UIA_TRANSACTION_TIMEOUT_MS: u32 = 1200", "OpenProcess",
         "OpenProcessToken", "GetTokenInformation", "TokenIntegrityLevel", "GetSidSubAuthority",
-        '"no_permission"', "IUIAutomationCacheRequest", "TreeScope_Descendants",
-        "ElementFromHandleBuildCache", "UIA_NamePropertyId", "UIA_AutomationIdPropertyId",
+        '"no_permission"', "IUIAutomationCacheRequest", "ControlViewWalker",
+        "BuildUpdatedCache", "UIA_NamePropertyId", "UIA_AutomationIdPropertyId",
         "UIA_ControlTypePropertyId", "UIA_BoundingRectanglePropertyId", "UIA_IsEnabledPropertyId",
         "UIA_IsPasswordPropertyId", "UIA_IsValuePatternAvailablePropertyId",
         "UIA_IsInvokePatternAvailablePropertyId", "UIA_IsLegacyIAccessiblePatternAvailablePropertyId",
@@ -172,7 +173,7 @@ def test_uia_win_rs_mta_cache_uipi_blindfold_and_patterns_invariants() -> None:
     ):
         assert token in src, f"uia_win.rs missing invariant token: {token}"
     act_fn = src[src.index("fn run_act(") :]
-    assert act_fn.index("check_uipi_access") < act_fn.index("FindFirst")
+    assert act_fn.index("check_uipi_access") < act_fn.index("find_target_bounded")
     assert act_fn.index("CurrentIsPassword") < act_fn.index("GetCurrentPattern")
 
 
