@@ -4,7 +4,8 @@
 # into OpenDive's models folder ($OPENDIVE_CACHE_DIR\models\whisper\ or %USERPROFILE%\.cache\opendive\models\whisper\).
 
 param(
-    [string]$CacheDir = ""
+    [string]$CacheDir = "",
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,7 +25,12 @@ if (-not $CacheDir) {
     $CacheDir = Join-Path $env:USERPROFILE ".cache\opendive"
 }
 
-$whisperDir = Join-Path $CacheDir "models\whisper"
+$trimmedCache = $CacheDir.TrimEnd('\', '/')
+if ((Split-Path -Leaf $trimmedCache).ToLower() -eq "models") {
+    $whisperDir = Join-Path $trimmedCache "whisper"
+} else {
+    $whisperDir = Join-Path $trimmedCache "models\whisper"
+}
 New-Item -ItemType Directory -Force -Path $whisperDir | Out-Null
 Write-Host "Installing whisper.cpp (large-v3-turbo) into $whisperDir ..."
 
@@ -65,7 +71,7 @@ Write-Host "Selected whisper.cpp GPU backend cascade: $gpuBackend"
 # 1. Download whisper-server.exe + whisper-cli.exe + runtime DLLs (incl. cublas64*.dll / cudart64*.dll).
 $whisperServerExe = Join-Path $whisperDir "whisper-server.exe"
 $whisperCliExe = Join-Path $whisperDir "whisper-cli.exe"
-if (-not ((Test-Path $whisperServerExe) -and (Test-Path $whisperCliExe))) {
+if ($Force -or (-not ((Test-Path $whisperServerExe) -and (Test-Path $whisperCliExe)))) {
     Write-Host "Fetching latest whisper.cpp Windows x64 binary release..."
     $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=10" -Headers @{ "User-Agent" = "OpenDive" }
     $asset = $null

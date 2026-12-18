@@ -167,6 +167,12 @@ def _write_wav_16k(path: Path, samples_f32: np.ndarray, sample_rate: int = SAMPL
 
 
 _TOKEN_APPROX_RE = re.compile(r"\w+|[^\w\s]", re.UNICODE)
+_NOISY_PROMPT_TERM_RE = re.compile(
+    r"(?i)\b(?:manual|help|verifier|uninstall|readme|about|configure|administrative|"
+    r"component\s+services|check\s+for\s+updates|web\s+site|changelog|recovery|"
+    r"control\s+panel|command\s+prompt|character\s+map|computer\s+management)\b"
+)
+_MAX_PROMPT_KEYTERMS = 16
 
 
 def _approx_whisper_tokens(text: str) -> int:
@@ -187,7 +193,10 @@ def build_whisper_initial_prompt(
         cand = f"Active window: {win}."
         if _approx_whisper_tokens(" ".join((*parts, cand))) <= budget:
             parts.append(cand)
-    cleaned = [t for t in sanitize_keyterms(keyterms) if len(t) <= 48]
+    cleaned = [
+        t for t in sanitize_keyterms(keyterms)
+        if len(t) <= 32 and _NOISY_PROMPT_TERM_RE.search(t) is None
+    ][:_MAX_PROMPT_KEYTERMS]
     if cleaned:
         prefix = " ".join(parts)
         chosen: list[str] = []
