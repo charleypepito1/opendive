@@ -29,8 +29,26 @@ final class SpeechWorker {
     private var pendingFinalizeId: String?
     private var finalizeStartNs: UInt64 = 0
     private var finalizeTimer: DispatchWorkItem?
+    private var defaultContextualStrings: [String] = []
 
     init(authorized: Bool) { self.authorized = authorized }
+
+    private func sanitizeContextual(_ raw: Any?) -> [String] {
+        guard let list = raw as? [Any] else { return [] }
+        var out: [String] = []
+        var seen = Set<String>()
+        for item in list {
+            guard let s = item as? String else { continue }
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                out.append(trimmed)
+                if out.count >= 100 { break }
+            }
+        }
+        return out
+    }
 
     func handleLine(_ line: String) {
         guard let data = line.data(using: .utf8),
@@ -38,9 +56,17 @@ final class SpeechWorker {
               let cmd = obj["cmd"] as? String else { return }
         queue.async {
             switch cmd {
+            case "set_context":
+                self.defaultContextualStrings = self.sanitizeContextual(obj["contextual_strings"])
             case "start":
                 let raw = (obj["locale"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                self.startSession(localeId: raw.isEmpty ? "en-US" : raw)
+                let phrases: [String]
+                if let explicit = obj["contextual_strings"] {
+                    phrases = self.sanitizeContextual(explicit)
+                } else {
+                    phrases = self.defaultContextualStrings
+                }
+                self.startSession(localeId: raw.isEmpty ? "en-US" : raw, contextualStrings: phrases)
             case "audio":
                 let sr = (obj["sample_rate"] as? Double) ?? Double(obj["sample_rate"] as? Int ?? 16000)
                 self.appendAudio(base64Pcm16: (obj["pcm16_b64"] as? String) ?? "", sampleRate: sr > 0 ? sr : 16000.0)
@@ -60,7 +86,7 @@ final class SpeechWorker {
         latestPartial = ""; finalText = nil; taskFinished = false
     }
 
-    private func startSession(localeId: String) {
+    private func startSession(localeId: String, contextualStrings: [String]) {
         cancelSession()
         guard authorized else { return }
         let rec = SFSpeechRecognizer(locale: Locale(identifier: localeId)) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
@@ -68,7 +94,11 @@ final class SpeechWorker {
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.shouldReportPartialResults = true
         req.requiresOnDeviceRecognition = rec.supportsOnDeviceRecognition
-        req.taskHint = .dictation; recognizer = rec; request = req; let gen = sessionGen
+        req.taskHint = .dictation
+        if !contextualStrings.isEmpty {
+            req.contextualStrings = Array(contextualStrings.prefix(100))
+        }
+        recognizer = rec; request = req; let gen = sessionGen
         task = rec.recognitionTask(with: req) { [weak self] result, error in
             self?.queue.async {
                 guard let self, self.sessionGen == gen else { return }

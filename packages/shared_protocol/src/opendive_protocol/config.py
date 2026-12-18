@@ -180,8 +180,8 @@ class VisionConfig(StrictProtocolModel):
 
     enabled: bool = True
     letterbox_size: int = Field(default=1024, ge=512, le=2048)
-    jpeg_max_edge: int = Field(default=1280, ge=512, le=2048)
-    jpeg_quality: int = Field(default=80, ge=40, le=95)
+    jpeg_max_edge: int = Field(default=1024, ge=512, le=2048)
+    jpeg_quality: int = Field(default=74, ge=40, le=95)
     prefer_jpeg: bool = True
     zoom_crop_enabled: bool = True
     local_vlm_model: str = "qwen3-vl-2b"

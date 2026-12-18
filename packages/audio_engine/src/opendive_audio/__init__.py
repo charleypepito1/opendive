@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from opendive_audio.aec_bridge import AecMode, SplitAecBridge, SplitAudioFrame, coerce_1d_int16
-from opendive_audio.apple_speech_stt import AppleSpeechTranscriber, find_apple_speech_binary
+from opendive_audio.apple_speech_stt import (
+    DEFAULT_CONTEXTUAL_PHRASES,
+    AppleSpeechTranscriber,
+    build_contextual_strings,
+    find_apple_speech_binary,
+)
 from opendive_audio.clap_detector import (
     AudioRingBuffer,
     ClapDetector,
@@ -58,10 +63,12 @@ from opendive_audio.warm_stt import (
 )
 from opendive_audio.whisper_stt import (
     WhisperCppTranscriber,
+    build_whisper_initial_prompt,
     find_whisper_cli_and_model,
 )
 
 __all__ = [
+    "DEFAULT_CONTEXTUAL_PHRASES",
     "AecMode",
     "AppleSpeechTranscriber",
     "AudioDeviceInfo",
@@ -90,6 +97,8 @@ __all__ = [
     "WarmWhisperServerTranscriber",
     "WhisperCppTranscriber",
     "YamnetOnnxScorer",
+    "build_contextual_strings",
+    "build_whisper_initial_prompt",
     "coerce_1d_int16",
     "default_moonshine_model_dir",
     "default_silero_vad_path",

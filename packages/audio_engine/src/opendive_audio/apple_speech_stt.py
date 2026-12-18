@@ -6,6 +6,7 @@ import base64
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -13,9 +14,10 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import numpy as np
 
@@ -23,8 +25,61 @@ from opendive_audio.moonshine_stt import SAMPLE_RATE, chunk_to_float32, sanitize
 from opendive_audio.whisper_stt import NOISE_ONLY_RE
 
 APPLE_SPEECH_BIN_ENV = "OPENDIVE_APPLE_SPEECH_BIN"
+APPLE_CONTEXTUAL_STRINGS_MAX = 100
 _HELPER_NAME = "opendive-apple-speech"
 _AUDIO_CHUNK_SAMPLES = 4096
+_TITLE_SPLIT_RE = re.compile(r"\s+(?:[-\u2013\u2014|\u00b7\u2022])\s+")
+
+DEFAULT_CONTEXTUAL_PHRASES: tuple[str, ...] = (
+    "x.com", "GitHub", "YouTube", "Brave", "Discord", "Linear", "Notion",
+    "Slack", "VS Code", "OpenDive", "Reddit", "Gmail", "ChatGPT", "Claude",
+    "Gemini", "Spotify", "Terminal", "Finder", "Chrome", "Firefox",
+)
+_CANONICAL_PHRASE_CASE: dict[str, str] = {p.lower(): p for p in DEFAULT_CONTEXTUAL_PHRASES}
+
+
+def _extract_host_and_title(entry: Any) -> list[str]:
+    """Extract normalized hostname and clean title stem from a tab/bookmark mapping or string."""
+    out: list[str] = []
+    url = str(entry.get("url") or "").strip() if isinstance(entry, Mapping) else (str(entry).strip() if "://" in str(entry) else "")
+    title = str(entry.get("title") or entry.get("name") or "").strip() if isinstance(entry, Mapping) else ("" if url else str(entry).strip())
+    if url:
+        parsed = urlparse(url if "://" in url else f"https://{url}")
+        host = (parsed.hostname or "").strip().lower().removeprefix("www.")
+        if host and "." in host and len(host) <= 50:
+            out.append(host)
+            stem = host.split(".")[0]
+            if len(stem) >= 3:
+                out.append(_CANONICAL_PHRASE_CASE.get(stem, stem))
+    if title:
+        clean_title = " ".join(_TITLE_SPLIT_RE.split(title)[0].strip().split())
+        if 2 <= len(clean_title) <= 48:
+            out.append(clean_title)
+    return out
+
+
+def build_contextual_strings(
+    installed_apps: Sequence[str] = (),
+    open_tabs: Sequence[Any] = (),
+    bookmarks: Sequence[Any] = (),
+    extra: Sequence[str] = (),
+    max_phrases: int = APPLE_CONTEXTUAL_STRINGS_MAX,
+) -> list[str]:
+    """Build deduplicated Apple ``SFSpeechRecognizer`` ``contextualStrings`` (capped at 100)."""
+    cap = max(0, min(int(max_phrases), APPLE_CONTEXTUAL_STRINGS_MAX))
+    if cap == 0:
+        return []
+    raw: list[str] = list(extra)
+    for tab in open_tabs:
+        raw.extend(_extract_host_and_title(tab))
+    for bm in bookmarks:
+        raw.extend(_extract_host_and_title(bm))
+    for app in installed_apps:
+        cleaned = re.sub(r"\.(?:app|exe)$", "", str(app).strip(), flags=re.IGNORECASE)
+        if cleaned:
+            raw.append(cleaned)
+    raw.extend(DEFAULT_CONTEXTUAL_PHRASES)
+    return [t for t in sanitize_keyterms(raw) if len(t) <= 60][:cap]
 
 
 def normalize_apple_speech_locale(language: str | None) -> str:
@@ -170,9 +225,30 @@ class AppleSpeechTranscriber:
         return (box[0][0], box[0][1], True)
 
     def set_keyterms(self, terms: Sequence[str]) -> None:
-        self._keyterms = sanitize_keyterms(terms)[:24]
+        self._keyterms = sanitize_keyterms(terms)[:APPLE_CONTEXTUAL_STRINGS_MAX]
         if callable(fn := getattr(self.fallback, "set_keyterms", None)):
-            fn(terms)
+            fn(self._keyterms)
+
+    def update_context(
+        self,
+        *,
+        installed_apps: Sequence[str] = (),
+        open_tabs: Sequence[Any] = (),
+        bookmarks: Sequence[Any] = (),
+        extra: Sequence[str] = (),
+    ) -> list[str]:
+        """Rebuild and apply up to 100 contextual bias phrases from active desktop context."""
+        phrases = build_contextual_strings(
+            installed_apps=installed_apps, open_tabs=open_tabs, bookmarks=bookmarks, extra=extra
+        )
+        self.set_keyterms(phrases)
+        return phrases
+
+    def _start_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"cmd": "start", "locale": self.locale}
+        if self._keyterms:
+            payload["contextual_strings"] = list(self._keyterms[:APPLE_CONTEXTUAL_STRINGS_MAX])
+        return payload
 
     def get_partial_text(self) -> str:
         with self._state_lock:
@@ -182,7 +258,7 @@ class AppleSpeechTranscriber:
         self._reset_stream()
         with self._state_lock:
             self._stream_tried = True
-        active = self.ensure_started() and self.authorized and self._send_cmd({"cmd": "start", "locale": self.locale})
+        active = self.ensure_started() and self.authorized and self._send_cmd(self._start_payload())
         with self._state_lock:
             self._stream_active = active
 
@@ -196,7 +272,7 @@ class AppleSpeechTranscriber:
                 self._stream_tried = True
             active = self._stream_active
         if need_start:
-            active = self.ensure_started() and self.authorized and self._send_cmd({"cmd": "start", "locale": self.locale})
+            active = self.ensure_started() and self.authorized and self._send_cmd(self._start_payload())
             with self._state_lock:
                 self._stream_active = active
         if active and not self._send_pcm_chunk(arr, self.sample_rate if sample_rate is None else sample_rate):
@@ -263,7 +339,7 @@ class AppleSpeechTranscriber:
             return ("", (time.perf_counter() - started) * 1000.0)
         if self.ensure_started() and self.authorized:
             with self._rpc_lock:
-                if self._send_cmd({"cmd": "start", "locale": self.locale}):
+                if self._send_cmd(self._start_payload()):
                     sent = all(self._send_pcm_chunk(arr[i : i + _AUDIO_CHUNK_SAMPLES], self.sample_rate) for i in range(0, arr.size, _AUDIO_CHUNK_SAMPLES))
                     raw, _ms, ok = self._request_final() if sent else ("", 0.0, False)
                     return self._filter_or_fallback(raw, ok, arr, started)
@@ -300,4 +376,12 @@ class AppleSpeechTranscriber:
             fn()
 
 
-__all__ = ["APPLE_SPEECH_BIN_ENV", "AppleSpeechTranscriber", "find_apple_speech_binary", "normalize_apple_speech_locale"]
+__all__ = [
+    "APPLE_CONTEXTUAL_STRINGS_MAX",
+    "APPLE_SPEECH_BIN_ENV",
+    "DEFAULT_CONTEXTUAL_PHRASES",
+    "AppleSpeechTranscriber",
+    "build_contextual_strings",
+    "find_apple_speech_binary",
+    "normalize_apple_speech_locale",
+]

@@ -320,8 +320,8 @@ def mask_outside_window(
 def image_to_jpeg_bytes(
     image: Image.Image,
     *,
-    max_edge: int = 1280,
-    quality: int = 80,
+    max_edge: int = 1024,
+    quality: int = 74,
 ) -> bytes:
     """Downscale to ``max_edge`` (preserving aspect ratio) and encode as in-memory JPEG."""
     rgb = image.convert("RGB")

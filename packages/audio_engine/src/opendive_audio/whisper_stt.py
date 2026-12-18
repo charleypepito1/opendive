@@ -166,6 +166,42 @@ def _write_wav_16k(path: Path, samples_f32: np.ndarray, sample_rate: int = SAMPL
         wf.writeframes(pcm16.tobytes())
 
 
+_TOKEN_APPROX_RE = re.compile(r"\w+|[^\w\s]", re.UNICODE)
+
+
+def _approx_whisper_tokens(text: str) -> int:
+    return len(_TOKEN_APPROX_RE.findall(text))
+
+
+def build_whisper_initial_prompt(
+    keyterms: Sequence[str],
+    *,
+    focused_window: str | None = None,
+    max_tokens: int = 180,
+) -> str:
+    """Build a punctuated bilingual sentence-framed Whisper ``initial_prompt`` (``<= max_tokens``)."""
+    budget = max(16, int(max_tokens))
+    parts: list[str] = ["Voice commands in English and français québécois."]
+    win = " ".join((focused_window or "").replace("\n", " ").strip().split())[:64]
+    if win:
+        cand = f"Active window: {win}."
+        if _approx_whisper_tokens(" ".join((*parts, cand))) <= budget:
+            parts.append(cand)
+    cleaned = [t for t in sanitize_keyterms(keyterms) if len(t) <= 48]
+    if cleaned:
+        prefix = " ".join(parts)
+        chosen: list[str] = []
+        for term in cleaned:
+            trial = f"{prefix} Exact spellings: {', '.join((*chosen, term))}."
+            if _approx_whisper_tokens(trial) <= budget:
+                chosen.append(term)
+            else:
+                break
+        if chosen:
+            parts.append(f"Exact spellings: {', '.join(chosen)}.")
+    return " ".join(parts)
+
+
 class WhisperCppTranscriber:
     """Drop-in high-accuracy local ``whisper.cpp`` transcriber matching ``MoonshineTranscriberWrapper``."""
 
@@ -184,6 +220,7 @@ class WhisperCppTranscriber:
         self.sample_rate = sample_rate
         self.timeout_s = max(2.0, float(timeout_s))
         self._keyterms: list[str] = []
+        self._focused_window: str | None = None
         self._chunks: list[np.ndarray] = []
         self.last_debug: str = ""
 
@@ -193,6 +230,9 @@ class WhisperCppTranscriber:
 
     def set_keyterms(self, terms: Sequence[str]) -> None:
         self._keyterms = sanitize_keyterms(terms)[:40]
+
+    def set_focused_window(self, title: str | None) -> None:
+        self._focused_window = " ".join((title or "").strip().split()) or None
 
     def start(self) -> None:
         self._chunks.clear()
@@ -225,12 +265,13 @@ class WhisperCppTranscriber:
         wav_path = tmp_dir / "clip.wav"
         try:
             _write_wav_16k(wav_path, audio, sample_rate=self.sample_rate)
-            # Keep Whisper prompt clean (never dump dozens of random installed .exe names
-            # into --prompt, which causes Whisper decoder hallucinations).
             cmd = [
                 str(self.binary_path), "-m", str(self.model_path), "-f", str(wav_path),
-                "--no-timestamps", "-np", "-l", self.language,
+                "--no-timestamps", "--no-context", "-np", "-l", self.language,
             ]
+            if self._keyterms or self._focused_window:
+                prompt = build_whisper_initial_prompt(self._keyterms, focused_window=self._focused_window)
+                cmd.extend(("--prompt", prompt))
             kwargs: dict[str, object] = {
                 "capture_output": True, "text": True, "encoding": "utf-8",
                 "errors": "replace", "timeout": self.timeout_s, "check": False,
@@ -269,6 +310,7 @@ __all__ = [
     "NOISE_ONLY_RE",
     "PREFERRED_WHISPER_MODELS",
     "WhisperCppTranscriber",
+    "build_whisper_initial_prompt",
     "detect_whisper_installation",
     "find_whisper_cli_and_model",
     "find_whisper_server_binary",

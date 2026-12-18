@@ -29,7 +29,7 @@ from opendive_audio.moonshine_stt import (
     chunk_to_float32,
     sanitize_keyterms,
 )
-from opendive_audio.whisper_stt import NOISE_ONLY_RE
+from opendive_audio.whisper_stt import NOISE_ONLY_RE, build_whisper_initial_prompt
 
 GpuBackend = Literal["auto", "cuda", "vulkan", "cpu"]
 _VALID_GPU_BACKENDS: frozenset[str] = frozenset({"auto", "cuda", "vulkan", "cpu"})
@@ -144,6 +144,7 @@ class WarmWhisperServerTranscriber:
         self._lock = threading.Lock()
         self._chunks: list[np.ndarray] = []
         self._keyterms: list[str] = []
+        self._focused_window: str | None = None
         self.last_debug: str = ""
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(timeout=self.timeout_s, follow_redirects=False, trust_env=False)
@@ -207,7 +208,10 @@ class WarmWhisperServerTranscriber:
         return False
 
     def set_keyterms(self, terms: Sequence[str]) -> None:
-        self._keyterms = sanitize_keyterms(terms)[:24]
+        self._keyterms = sanitize_keyterms(terms)[:40]
+
+    def set_focused_window(self, title: str | None) -> None:
+        self._focused_window = " ".join((title or "").strip().split()) or None
 
     def start_stream(self) -> None:
         self._chunks.clear()
@@ -251,10 +255,12 @@ class WarmWhisperServerTranscriber:
             return ("", (time.perf_counter() - started) * 1000.0)
         if not self.ensure_started() or not (wav_bytes := encode_wav_bytes(samples, sample_rate=self.sample_rate)):
             return ("", (time.perf_counter() - started) * 1000.0)
+        form_data: dict[str, str] = {"response_format": "json", "language": self.language, "temperature": "0.0", "no_context": "true"}
+        if self._keyterms or self._focused_window:
+            form_data["prompt"] = build_whisper_initial_prompt(self._keyterms, focused_window=self._focused_window)
         try:
             resp = self._client.post(
-                self.inference_url, files={"file": ("clip.wav", wav_bytes, "audio/wav")},
-                data={"response_format": "json", "language": self.language, "temperature": "0.0"},
+                self.inference_url, files={"file": ("clip.wav", wav_bytes, "audio/wav")}, data=form_data,
             )
             resp.raise_for_status()
             payload = resp.json()

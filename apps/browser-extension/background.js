@@ -2,14 +2,17 @@
 // Authenticates via 256-bit pairing token, enforces extension-side Blindfold, and pins
 // mutating RPCs to Chromium's (windowId, tabId, frameId, documentId, origin, href, domRevision).
 
-if (typeof importScripts === "function") importScripts("dom_pin.js");
-else if (typeof require === "function" && !globalThis.OpenDiveDomPin) globalThis.OpenDiveDomPin = require("./dom_pin.js");
+if (typeof importScripts === "function") importScripts("dom_pin.js", "dom_map.js");
+else if (typeof require === "function") {
+  if (!globalThis.OpenDiveDomPin) globalThis.OpenDiveDomPin = require("./dom_pin.js");
+  if (!globalThis.OpenDiveDomMap) globalThis.OpenDiveDomMap = require("./dom_map.js");
+}
 
 const DEFAULT_BRIDGE_PORT = 18766;
 const KEEPALIVE_MS = 20_000, RECONNECT_MS = 3_000, UNAUTHORIZED_BACKOFF_MS = 15_000, WS_CLOSE_UNAUTHORIZED = 4401;
 const STORAGE_TOKEN_KEY = "opendive_pairing_token", STORAGE_PORT_KEY = "opendive_bridge_port", SESSION_BLINDFOLD_KEY = "opendive_blindfold_policy";
 
-const domPin = globalThis.OpenDiveDomPin;
+const domPin = globalThis.OpenDiveDomPin, domMap = globalThis.OpenDiveDomMap;
 let ws = null, authenticated = false, keepaliveTimer = null, reconnectTimer = null;
 let activeBlindfoldPolicy = domPin.normalizeBlindfoldPolicy(null);
 
@@ -182,57 +185,19 @@ async function handleRpc(method, params = {}) {
     const tab = Number.isInteger(params.tabId) ? await chrome.tabs.get(params.tabId) : await getActiveTab();
     assertTabAllowed(tab);
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: domPin.installDomRevisionObserver });
-    const [execRes] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: () => {
-        const sel = "a, button, input, textarea, select, [contenteditable='true'], [role='button'], [role='link'], ytd-video-renderer a#video-title, ytd-rich-item-renderer a#video-title-link";
-        const out = [], norm = (v, m = 80) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, m);
-        for (const el of document.querySelectorAll(sel)) {
-          if (out.length >= 60) break;
-          const r = el.getBoundingClientRect();
-          if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > window.innerHeight) continue;
-          const label = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("placeholder") || "").trim().replace(/\s+/g, " ").slice(0, 120);
-          if (!label) continue;
-          out.push({
-            ref: `#${out.length + 1}`, tag: el.tagName.toLowerCase(), text: label, href: el.getAttribute("href") || "",
-            rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
-            fingerprint: { tag: el.tagName.toLowerCase(), role: norm(el.getAttribute("role"), 40).toLowerCase(), id: norm(el.id, 80), name: norm(el.getAttribute("name"), 80), text: norm(label, 80), ariaLabel: norm(el.getAttribute("aria-label"), 80) },
-          });
-        }
-        return { elements: out, origin: String(window.location?.origin || ""), href: String(window.location?.href || ""), domRevision: Number.isInteger(window.__odDomRev) ? window.__odDomRev : 1 };
-      },
-    });
-    const payload = execRes?.result || { elements: [], origin: safeOrigin(tab.url), href: tab.url || "", domRevision: 1 };
+    const [execRes] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: domMap.captureDomMapInPage, args: [params || {}] });
+    const payload = execRes?.result || { elements: [], compact_map: "", scroll_containers: [], webmcp_tools: [], origin: safeOrigin(tab.url), href: tab.url || "", domRevision: 1 };
     const pin = buildPin(tab, execRes, payload);
-    return { url: tab.url, title: tab.title, documentId: pin.documentId, frameId: pin.frameId, domRevision: pin.domRevision, pin, tab: tabMeta(tab), elements: payload.elements || [] };
+    return {
+      url: tab.url, title: tab.title, documentId: pin.documentId, frameId: pin.frameId, domRevision: pin.domRevision, pin, tab: tabMeta(tab),
+      elements: payload.elements || [], compact_map: payload.compact_map || "", scroll_containers: payload.scroll_containers || [], webmcp_tools: payload.webmcp_tools || [],
+    };
   }
   if (method === "click_text") {
     const query = String(params.query || "").trim().toLowerCase();
+    const ref = params.ref != null ? String(params.ref).trim() : "";
     const fp = params.pin?.elementFingerprint ?? params.pin?.element_fingerprint ?? null;
-    const run = await runInTab((q, expectedFp) => {
-      const sel = "a, button, [role='button'], [role='link'], ytd-video-renderer a#video-title, ytd-rich-item-renderer a#video-title-link";
-      const words = q.split(/\s+/).filter((w) => w.length > 1);
-      let best = null, bestScore = 0;
-      for (const el of document.querySelectorAll(sel)) {
-        const r = el.getBoundingClientRect();
-        if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > window.innerHeight) continue;
-        const txt = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim().toLowerCase();
-        if (!txt) continue;
-        const score = txt.includes(q) ? 100 : words.filter((w) => txt.includes(w)).length * 20;
-        if (score > bestScore) { bestScore = score; best = { el, txt: txt.slice(0, 100), rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } }; }
-      }
-      if (!best || bestScore < 20) return { clicked: false, reason: "not_found" };
-      if (expectedFp && typeof expectedFp === "object") {
-        const norm = (v, m = 80) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, m);
-        const actual = { tag: best.el.tagName.toLowerCase(), role: norm(best.el.getAttribute("role"), 40).toLowerCase(), id: norm(best.el.id, 80), name: norm(best.el.getAttribute("name"), 80), text: norm(best.el.innerText ?? best.el.textContent, 80), ariaLabel: norm(best.el.getAttribute("aria-label"), 80) };
-        for (const k of ["tag", "role", "id", "name", "text", "ariaLabel"]) {
-          if (expectedFp[k] && actual[k] !== String(expectedFp[k])) return { ok: false, clicked: false, errorCode: "target_stale", error: "element_fingerprint_mismatch", detail: `element_fingerprint_mismatch:${k}` };
-        }
-      }
-      best.el.scrollIntoView({ behavior: "instant", block: "center" });
-      best.el.click();
-      return { clicked: true, label: best.txt, rect: best.rect };
-    }, [query, fp], params.pin ?? null);
+    const run = await runInTab(domMap.clickInteractiveInPage, [query, fp, ref], params.pin ?? null);
     if (run.failure) return run.failure;
     return { ...(run.result || { clicked: false }), documentId: run.documentId, frameId: run.frameId, pin: run.pin || null, tab: run.tab };
   }

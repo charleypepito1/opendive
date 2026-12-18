@@ -22,6 +22,13 @@ from opendive_router.parametric_fastpath import (
     RecentActionMemory,
     match_parametric,
 )
+from opendive_router.phonetic_slot import (
+    SlotMatchResult,
+    double_metaphone_key,
+    french_phonetic_key,
+    resolve_phonetic_slot,
+    strip_self_repairs,
+)
 from opendive_router.safety_gate import (
     BlindfoldMatch,
     SafetyDecision,
@@ -100,6 +107,7 @@ __all__ = [
     "ProviderEndpoint",
     "RecentActionMemory",
     "SafetyDecision",
+    "SlotMatchResult",
     "StructuredChatRouter",
     "StructuredEndpoint",
     "SystemOneCallOutcome",
@@ -110,9 +118,11 @@ __all__ = [
     "check_name_floor_override",
     "check_plan_safety",
     "check_scoped_app",
+    "double_metaphone_key",
     "evaluate_discourse",
     "evaluate_systemone",
     "fill_command_form_deterministic",
+    "french_phonetic_key",
     "is_clipboard_paste_action",
     "is_denied_shell_text",
     "is_destructive_utterance",
@@ -120,7 +130,9 @@ __all__ = [
     "match_fastpath",
     "match_parametric",
     "match_tier0",
+    "resolve_phonetic_slot",
     "scrub_secrets",
     "should_escalate",
     "strip_conversational_lead_in",
+    "strip_self_repairs",
 ]

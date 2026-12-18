@@ -8,9 +8,7 @@ LM Studio, vLLM, Groq, OpenRouter, DeepSeek, and local ``llama-server``.
 from __future__ import annotations
 
 import base64
-import json
 import os
-import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -18,6 +16,13 @@ from typing import Any
 
 import httpx
 
+from opendive_mcp.fast_vision import (
+    SomMarker,
+    build_gemini_vision_payload,
+    create_pooled_async_client,
+    parse_gemini_native_text,
+    parse_hybrid_som_point,
+)
 from opendive_router.structured_router import scrub_secrets
 
 # 68-byte valid 1x1 transparent PNG for fast vision-capability probing.
@@ -58,6 +63,7 @@ class VisionGroundResult:
     model: str
     latency_ms: float
     raw_text: str = ""
+    marker_id: int | None = None
 
 
 def probe_local_runtimes(
@@ -132,11 +138,17 @@ async def probe_vision_capability(
         if wire_format == "anthropic":
             headers["x-api-key"] = api_key
             headers["anthropic-version"] = "2023-06-01"
+        elif wire_format == "gemini_native":
+            headers["x-goog-api-key"] = api_key
         else:
             headers["Authorization"] = f"Bearer {api_key}"
 
-    if wire_format == "anthropic":
-        payload: dict[str, Any] = {
+    if wire_format == "gemini_native":
+        payload: dict[str, Any] = build_gemini_vision_payload(
+            model, "", "Reply OK", TINY_PROBE_PNG, image_mime="image/png", max_output_tokens=16
+        )
+    elif wire_format == "anthropic":
+        payload = {
             "model": model,
             "max_tokens": 16,
             "messages": [
@@ -174,20 +186,11 @@ async def probe_vision_capability(
         return (False, scrub_secrets(f"{type(exc).__name__}: {exc}"))
 
 
-def _parse_grounding_json(raw_text: str) -> tuple[float, float, str]:
-    cleaned = raw_text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE | re.DOTALL).strip()
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start != -1 and end > start:
-        data = json.loads(cleaned[start : end + 1])
-        if isinstance(data, dict) and "x" in data and "y" in data:
-            return (float(data["x"]), float(data["y"]), str(data.get("label") or "target"))
-    pair = re.search(r"(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)", cleaned)
-    if pair is not None:
-        return (float(pair.group(1)), float(pair.group(2)), "target")
-    raise ValueError(f"Could not parse [0,1000] coordinates from VLM output: {raw_text[:120]}")
+def _parse_grounding_json(
+    raw_text: str, markers: Mapping[int, SomMarker] | None = None
+) -> tuple[float, float, str]:
+    nx, ny, label, _ = parse_hybrid_som_point(raw_text, markers=markers)
+    return (nx, ny, label)
 
 
 async def call_vision_grounder(
@@ -202,25 +205,50 @@ async def call_vision_grounder(
     disable_thinking: bool = True,
     timeout_s: float = 15.0,
     transport: httpx.AsyncBaseTransport | None = None,
+    image_mime: str = "image/png",
+    som_markers: Mapping[int, SomMarker] | None = None,
+    media_resolution: str = "medium",
+    compact_dialog: bool = False,
 ) -> VisionGroundResult:
-    """Send an in-memory letterboxed PNG to a VLM and parse normalized [0, 1000] click coordinates."""
+    """Send an in-memory letterboxed image to a VLM and parse normalized [0, 1000] click coordinates."""
     b64 = base64.b64encode(png_bytes).decode("ascii")
-    prompt = (
-        "Locate the exact center of the requested UI element in this 1024x1024 letterboxed "
-        "screenshot. Respond ONLY with JSON: "
-        '{"x": <0..1000>, "y": <0..1000>, "label": "<short element name>"}.\n'
-        f"Target: {target_description}"
-    )
+    if som_markers:
+        prompt = (
+            "Locate the requested UI element in this annotated screenshot. "
+            'Respond ONLY with compact JSON: {"m": <marker_id>} for a numbered amber tag, '
+            'or {"xy": [<0..1000>, <0..1000>]} if untagged.\n'
+            f"Target: {target_description}"
+        )
+    else:
+        prompt = (
+            "Locate the exact center of the requested UI element in this 1024x1024 letterboxed "
+            "screenshot. Respond ONLY with JSON: "
+            '{"x": <0..1000>, "y": <0..1000>, "label": "<short element name>"}.\n'
+            f"Target: {target_description}"
+        )
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
     if api_key:
         if wire_format == "anthropic":
             headers["x-api-key"] = api_key
             headers["anthropic-version"] = "2023-06-01"
+        elif wire_format == "gemini_native":
+            headers["x-goog-api-key"] = api_key
         else:
             headers["Authorization"] = f"Bearer {api_key}"
 
-    if wire_format == "anthropic":
-        payload: dict[str, Any] = {
+    if wire_format == "gemini_native":
+        payload: dict[str, Any] = build_gemini_vision_payload(
+            model,
+            "",
+            prompt,
+            png_bytes,
+            image_mime=image_mime,
+            max_output_tokens=128,
+            media_resolution=media_resolution,
+            compact_dialog=compact_dialog,
+        )
+    elif wire_format == "anthropic":
+        payload = {
             "model": model,
             "max_tokens": 128,
             "temperature": 0.0,
@@ -228,7 +256,7 @@ async def call_vision_grounder(
                 {
                     "role": "user",
                     "content": [
-                        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
+                        {"type": "image", "source": {"type": "base64", "media_type": image_mime, "data": b64}},
                         {"type": "text", "text": prompt},
                     ],
                 }
@@ -244,7 +272,7 @@ async def call_vision_grounder(
                     "role": "user",
                     "content": [
                         {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                        {"type": "image_url", "image_url": {"url": f"data:{image_mime};base64,{b64}"}},
                     ],
                 }
             ],
@@ -253,18 +281,20 @@ async def call_vision_grounder(
             payload["think"] = False
 
     started = time.perf_counter()
-    async with httpx.AsyncClient(timeout=timeout_s, transport=transport) as client:
+    async with create_pooled_async_client(timeout_s=timeout_s, transport=transport) as client:
         resp = await client.post(url, json=payload, headers=headers)
     elapsed_ms = (time.perf_counter() - started) * 1000.0
     if resp.status_code >= 400:
         raise RuntimeError(scrub_secrets(f"VLM HTTP {resp.status_code}: {resp.text[:240]}"))
     body = resp.json()
-    if wire_format == "anthropic":
+    if wire_format == "gemini_native":
+        raw_text = parse_gemini_native_text(body)
+    elif wire_format == "anthropic":
         blocks = body.get("content", [])
         raw_text = "\n".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text")
     else:
         raw_text = str(body["choices"][0]["message"]["content"])
-    nx, ny, label = _parse_grounding_json(raw_text)
+    nx, ny, label, marker_id = parse_hybrid_som_point(raw_text, markers=som_markers)
     return VisionGroundResult(
         norm_x=min(max(nx, 0.0), 1000.0),
         norm_y=min(max(ny, 0.0), 1000.0),
@@ -273,6 +303,7 @@ async def call_vision_grounder(
         model=model,
         latency_ms=elapsed_ms,
         raw_text=raw_text,
+        marker_id=marker_id,
     )
 
 
