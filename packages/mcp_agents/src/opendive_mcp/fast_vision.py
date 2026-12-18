@@ -7,13 +7,14 @@ import importlib.util
 import io
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from PIL import Image, ImageDraw
 
+from opendive_mcp.temporal_vision import build_multiframe_request
 from opendive_mcp.vision_tier3 import LetterboxTransform, map_logical_point_to_normalized
 from opendive_protocol.events import ScreenPoint, ScreenRect
 from opendive_router.structured_router import scrub_secrets
@@ -308,12 +309,32 @@ def coerce_som_visual_step(
     return out
 
 
+def build_multiframe_vision_payload(
+    frames: Sequence[Any],
+    user_prompt: str,
+    *,
+    model: str = DEFAULT_GEMINI_FAST_MODEL,
+    provider: Literal["gemini", "openai", "codex"] = "gemini",
+    system_prompt: str = "",
+    max_output_tokens: int = 256,
+    high_res_now: bool = False,
+    now_som_overlay_fn: Callable[[bytes], bytes] | None = None,
+) -> dict[str, Any]:
+    """Delegate multi-frame ``[T-2, T-1, NOW]`` vision payloads to ``temporal_vision``."""
+    return build_multiframe_request(
+        frames, user_prompt, model=model, provider=provider, system_prompt=system_prompt,
+        max_output_tokens=max_output_tokens, high_res_now=high_res_now, now_som_overlay_fn=now_som_overlay_fn,
+    )
+
+
 async def call_fast_gemini_vision(
-    *, system_prompt: str, user_prompt: str, image_bytes: bytes, api_key: str,
+    *, system_prompt: str, user_prompt: str, image_bytes: bytes = b"", api_key: str,
     model: str = DEFAULT_GEMINI_FAST_MODEL, escalation_model: str | None = DEFAULT_GEMINI_ESCALATION_MODEL,
     image_mime: str = "image/jpeg", max_output_tokens: int = 160, media_resolution: str = "medium",
     compact_dialog: bool = False, timeout_s: float = 12.0,
     client: httpx.AsyncClient | None = None, transport: httpx.AsyncBaseTransport | None = None,
+    temporal_frames: Sequence[Any] | None = None,
+    now_som_overlay_fn: Callable[[bytes], bytes] | None = None,
 ) -> tuple[str, str]:
     """Call native Gemini fast vision, escalating once to ``gemini-3-flash`` on failure/empty text."""
     headers = {"Content-Type": "application/json", "Accept": "application/json", "x-goog-api-key": api_key}
@@ -323,11 +344,19 @@ async def call_fast_gemini_vision(
     last_err: Exception | None = None
     try:
         for active_model in models:
-            payload = build_gemini_vision_payload(
-                active_model, system_prompt, user_prompt, image_bytes,
-                image_mime=image_mime, max_output_tokens=max_output_tokens,
-                media_resolution=media_resolution, compact_dialog=compact_dialog,
-            )
+            if temporal_frames is not None and len(temporal_frames) >= 2:
+                payload = build_multiframe_request(
+                    temporal_frames, user_prompt, model=active_model, provider="gemini",
+                    system_prompt=system_prompt, max_output_tokens=max_output_tokens,
+                    high_res_now=(media_resolution.strip().lower() == "high"),
+                    now_som_overlay_fn=now_som_overlay_fn,
+                )
+            else:
+                payload = build_gemini_vision_payload(
+                    active_model, system_prompt, user_prompt, image_bytes,
+                    image_mime=image_mime, max_output_tokens=max_output_tokens,
+                    media_resolution=media_resolution, compact_dialog=compact_dialog,
+                )
             try:
                 resp = await http.post(gemini_native_url(active_model), json=payload, headers=headers)
                 if resp.status_code >= 400:
@@ -348,7 +377,8 @@ __all__ = [
     "FAST_VISION_DIALOG_MAX_EDGE", "FAST_VISION_FULL_MAX_EDGE", "FAST_VISION_JPEG_QUALITY_MAX",
     "FAST_VISION_JPEG_QUALITY_MIN", "GEMINI_NATIVE_BASE_URL", "SOM_BORDER_AMBER_RGB",
     "SOM_PILL_OBSIDIAN_RGB", "SOM_TEXT_BONE_RGB", "SomMarker", "build_gemini_vision_payload",
-    "call_fast_gemini_vision", "coerce_som_visual_step", "create_pooled_async_client",
+    "build_multiframe_vision_payload", "call_fast_gemini_vision", "coerce_som_visual_step",
+    "create_pooled_async_client",
     "encode_fast_vision_jpeg", "gemini_native_url", "parse_gemini_native_text",
     "parse_hybrid_som_point", "render_som_overlay", "resolve_hybrid_som_action",
     "validate_gemini_thinking_config",

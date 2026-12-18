@@ -15,6 +15,8 @@ from PIL import Image, ImageDraw
 DEFAULT_ICON_MODEL_FILENAME = "icon_detect_v3.onnx"
 DEFAULT_INPUT_WIDTH = 640
 DEFAULT_INPUT_HEIGHT = 640
+ORT_CUDA_MEM_LIMIT_BYTES: int = 402_653_184  # 384 MiB cap (protects RTX 2060 6 GB VRAM)
+ORT_CUDA_ARENA_STRATEGY: str = "kSameAsRequested"
 
 # Zero-Blue Bone Plate SoM palette (strictly R >= B on every color).
 BONE_PLATE_STRUCTURAL_RGB: tuple[int, int, int] = (232, 230, 227)  # #e8e6e3 bone
@@ -41,12 +43,50 @@ class MogBox:
 
 
 def default_icon_model_path(models_dir: Path | str | None = None) -> Path:
-    """Resolve ``<models_dir>/icon_detect_v3.onnx`` using explicit dir or ``OPENDIVE_CACHE_DIR``."""
+    """Resolve ``<models_dir>/icon_detect_v3.onnx`` via explicit dir, ``OPENDIVE_MODELS_DIR``, or ``OPENDIVE_CACHE_DIR``."""
     if models_dir is not None:
         return Path(models_dir).expanduser() / DEFAULT_ICON_MODEL_FILENAME
+    if env_models := os.environ.get("OPENDIVE_MODELS_DIR", "").strip():
+        return Path(env_models).expanduser() / DEFAULT_ICON_MODEL_FILENAME
     if env_dir := os.environ.get("OPENDIVE_CACHE_DIR", "").strip():
         return Path(env_dir).expanduser() / "models" / DEFAULT_ICON_MODEL_FILENAME
     return Path.home() / ".cache" / "opendive" / "models" / DEFAULT_ICON_MODEL_FILENAME
+
+
+def default_ort_cache_dir(models_dir: Path | str | None = None) -> Path:
+    """Resolve ORT/CoreML cache directory under explicit dir, ``OPENDIVE_MODELS_DIR``, or ``OPENDIVE_CACHE_DIR``."""
+    if models_dir is not None:
+        return Path(models_dir).expanduser() / "cache"
+    if env_models := os.environ.get("OPENDIVE_MODELS_DIR", "").strip():
+        return Path(env_models).expanduser() / "cache"
+    if env_dir := os.environ.get("OPENDIVE_CACHE_DIR", "").strip():
+        return Path(env_dir).expanduser() / "models" / "cache"
+    return Path.home() / ".cache" / "opendive" / "models" / "cache"
+
+
+def build_mog_ort_providers(
+    available_providers: Sequence[str],
+    *,
+    cache_dir: Path | str | None = None,
+    cuda_mem_limit_bytes: int = ORT_CUDA_MEM_LIMIT_BYTES,
+) -> list[Any]:
+    """Select hardware-safe ORT providers (CUDA 384 MiB kSameAsRequested, CoreML cached, or CPU)."""
+    avail = set(available_providers)
+    if "CUDAExecutionProvider" in avail:
+        cuda_opts = {
+            "gpu_mem_limit": int(cuda_mem_limit_bytes),
+            "arena_extend_strategy": ORT_CUDA_ARENA_STRATEGY,
+        }
+        return [("CUDAExecutionProvider", cuda_opts), "CPUExecutionProvider"]
+    if "CoreMLExecutionProvider" in avail:
+        coreml_opts: dict[str, str] = {
+            "ModelFormat": "MLProgram",
+            "MLComputeUnits": "CPUAndNeuralEngine",
+        }
+        if cache_dir is not None:
+            coreml_opts["ModelCacheDirectory"] = str(Path(cache_dir).expanduser())
+        return [("CoreMLExecutionProvider", coreml_opts), "CPUExecutionProvider"]
+    return ["CPUExecutionProvider"]
 
 
 def box_iou(a: MogBox, b: MogBox) -> float:
@@ -196,14 +236,18 @@ def resolve_mog_mark(mark_id: int, marks: Sequence[MogBox]) -> tuple[float, floa
     return next((m.center_xy for m in marks if m.mark_id == target), None)
 
 
-def _create_mog_ort_session(model_path: Path) -> Any:
-    """Create a Gate-S compliant CPU ORT session (1 intra/inter thread, mem arena disabled)."""
+def _create_mog_ort_session(model_path: Path, *, cache_dir: Path | None = None) -> Any:
+    """Create a Gate-S compliant ORT session (1 intra/inter thread, mem arena disabled, bounded EP)."""
     ort = importlib.import_module("onnxruntime")
     opts = ort.SessionOptions()
     opts.intra_op_num_threads, opts.inter_op_num_threads = 1, 1
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     opts.enable_cpu_mem_arena = False
-    return ort.InferenceSession(str(model_path), sess_options=opts, providers=["CPUExecutionProvider"])
+    get_avail: Any = getattr(ort, "get_available_providers", None)
+    raw_avail: Any = get_avail() if callable(get_avail) else ("CPUExecutionProvider",)
+    available = [str(p) for p in raw_avail]
+    providers = build_mog_ort_providers(available, cache_dir=cache_dir)
+    return ort.InferenceSession(str(model_path), sess_options=opts, providers=providers)
 
 
 class MogGrounder:
@@ -224,7 +268,7 @@ class MogGrounder:
             self._bind_session(session)
         elif self._model_path.is_file():
             try:
-                self._bind_session(_create_mog_ort_session(self._model_path))
+                self._bind_session(_create_mog_ort_session(self._model_path, cache_dir=default_ort_cache_dir(models_dir)))
             except Exception as exc:
                 self._load_error = str(exc)
 
@@ -282,6 +326,8 @@ class MogGrounder:
 __all__ = [
     "BONE_PLATE_ICON_RGB", "BONE_PLATE_OBSIDIAN_RGB", "BONE_PLATE_STRUCTURAL_RGB",
     "DEFAULT_ICON_MODEL_FILENAME", "DEFAULT_INPUT_HEIGHT", "DEFAULT_INPUT_WIDTH",
-    "MogBox", "MogGrounder", "box_iou", "decode_yolo_icon_outputs", "default_icon_model_path",
-    "merge_structural_and_icon_boxes", "nms_boxes", "render_mog_som_overlay", "resolve_mog_mark",
+    "ORT_CUDA_ARENA_STRATEGY", "ORT_CUDA_MEM_LIMIT_BYTES",
+    "MogBox", "MogGrounder", "box_iou", "build_mog_ort_providers", "decode_yolo_icon_outputs",
+    "default_icon_model_path", "default_ort_cache_dir", "merge_structural_and_icon_boxes",
+    "nms_boxes", "render_mog_som_overlay", "resolve_mog_mark",
 ]
