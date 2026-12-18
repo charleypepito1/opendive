@@ -170,22 +170,103 @@ _TOKEN_APPROX_RE = re.compile(r"\w+|[^\w\s]", re.UNICODE)
 _NOISY_PROMPT_TERM_RE = re.compile(
     r"(?i)\b(?:manual|help|verifier|uninstall|readme|about|configure|administrative|"
     r"component\s+services|check\s+for\s+updates|web\s+site|changelog|recovery|"
-    r"control\s+panel|command\s+prompt|character\s+map|computer\s+management)\b"
+    r"control\s+panel|command\s+prompt|character\s+map|computer\s+management|"
+    r"event\s+viewer|registry\s+editor|task\s+scheduler|resource\s+monitor|"
+    r"performance\s+monitor|system\s+configuration|system\s+information|"
+    r"disk\s+cleanup|defragment|windows\s+memory\s+diagnostic|odbc\s+data\s+sources|"
+    r"iscsi\s+initiator|release\s+notes|documentation|license)\b"
 )
+_APP_SUFFIX_RE = re.compile(r"\.(?:app|exe)$", re.IGNORECASE)
 _MAX_PROMPT_KEYTERMS = 16
+MAX_FOREGROUND_PROMPT_TOKENS: int = 24
+_FOREGROUND_APP_VOCAB: dict[str, tuple[str, ...]] = {
+    "discord": ("channels", "mute", "deafen", "thread"),
+    "slack": ("channels", "huddle", "thread", "DM"),
+    "brave": ("tab", "bookmarks", "URL", "back"),
+    "chrome": ("tab", "bookmarks", "URL", "DevTools"),
+    "code": ("terminal", "explorer", "sidebar", "debug"),
+    "vs code": ("terminal", "explorer", "sidebar", "debug"),
+    "visual studio code": ("terminal", "explorer", "sidebar", "debug"),
+    "spotify": ("playlist", "queue", "shuffle", "skip"),
+    "linear": ("issue", "cycle", "inbox", "triage"),
+    "notion": ("page", "sidebar", "database", "block"),
+}
 
 
 def _approx_whisper_tokens(text: str) -> int:
     return len(_TOKEN_APPROX_RE.findall(text))
 
 
+def _clean_prompt_terms(terms: Sequence[str], *, limit: int) -> list[str]:
+    return [
+        t for t in sanitize_keyterms(terms)
+        if len(t) <= 32 and _NOISY_PROMPT_TERM_RE.search(t) is None
+    ][:limit]
+
+
+def _clean_app_name(active_app: str) -> str:
+    cleaned = _APP_SUFFIX_RE.sub("", " ".join((active_app or "").replace("\n", " ").split())).strip()
+    if not cleaned or _NOISY_PROMPT_TERM_RE.search(cleaned) is not None:
+        return ""
+    return cleaned[:48]
+
+
+def _fits_token_budget(text: str, budget: int) -> bool:
+    return len(text.split()) <= budget and _approx_whisper_tokens(text) <= budget
+
+
+def build_foreground_whisper_prompt(
+    active_app: str,
+    custom_terms: Sequence[str] = (),
+    *,
+    max_tokens: int = MAX_FOREGROUND_PROMPT_TOKENS,
+) -> str:
+    """Build a strictly ``< 25``-token foreground-app Whisper glossary (use with ``no_context=true``)."""
+    budget = max(1, min(int(max_tokens), MAX_FOREGROUND_PROMPT_TOKENS))
+    app = _clean_app_name(active_app)
+    if app and not _fits_token_budget(app, budget):
+        words = app.split()
+        while words and not _fits_token_budget(" ".join(words), budget):
+            words.pop()
+        app = " ".join(words)
+
+    candidates: list[str] = _clean_prompt_terms(custom_terms, limit=MAX_FOREGROUND_PROMPT_TOKENS)
+    if app:
+        candidates.extend(_FOREGROUND_APP_VOCAB.get(app.lower(), ()))
+
+    seen: set[str] = {app.lower()} if app else set()
+    chosen: list[str] = []
+    for term in candidates:
+        key = term.lower()
+        if key in seen:
+            continue
+        joined = ", ".join((*chosen, term))
+        trial = f"{app}: {joined}" if app else joined
+        if _fits_token_budget(trial, budget):
+            chosen.append(term)
+            seen.add(key)
+        else:
+            break
+
+    if app and chosen:
+        return f"{app}: {', '.join(chosen)}"
+    return app or ", ".join(chosen)
+
+
 def build_whisper_initial_prompt(
     keyterms: Sequence[str],
     *,
     focused_window: str | None = None,
+    foreground_app: str | None = None,
     max_tokens: int = 180,
 ) -> str:
     """Build a punctuated bilingual sentence-framed Whisper ``initial_prompt`` (``<= max_tokens``)."""
+    if foreground_app and foreground_app.strip():
+        return build_foreground_whisper_prompt(
+            foreground_app,
+            keyterms,
+            max_tokens=min(int(max_tokens), MAX_FOREGROUND_PROMPT_TOKENS),
+        )
     budget = max(16, int(max_tokens))
     parts: list[str] = ["Voice commands in English and français québécois."]
     win = " ".join((focused_window or "").replace("\n", " ").strip().split())[:64]
@@ -193,10 +274,7 @@ def build_whisper_initial_prompt(
         cand = f"Active window: {win}."
         if _approx_whisper_tokens(" ".join((*parts, cand))) <= budget:
             parts.append(cand)
-    cleaned = [
-        t for t in sanitize_keyterms(keyterms)
-        if len(t) <= 32 and _NOISY_PROMPT_TERM_RE.search(t) is None
-    ][:_MAX_PROMPT_KEYTERMS]
+    cleaned = _clean_prompt_terms(keyterms, limit=_MAX_PROMPT_KEYTERMS)
     if cleaned:
         prefix = " ".join(parts)
         chosen: list[str] = []
@@ -222,6 +300,8 @@ class WhisperCppTranscriber:
         language: str | None = "en",
         sample_rate: int = SAMPLE_RATE,
         timeout_s: float = 20.0,
+        foreground_app: str | None = None,
+        max_prompt_tokens: int | None = None,
     ) -> None:
         self.binary_path = Path(binary_path)
         self.model_path = Path(model_path)
@@ -230,6 +310,10 @@ class WhisperCppTranscriber:
         self.timeout_s = max(2.0, float(timeout_s))
         self._keyterms: list[str] = []
         self._focused_window: str | None = None
+        self._foreground_app: str | None = _clean_app_name(foreground_app or "") or None
+        self._max_prompt_tokens: int | None = (
+            max(1, int(max_prompt_tokens)) if max_prompt_tokens is not None else None
+        )
         self._chunks: list[np.ndarray] = []
         self.last_debug: str = ""
 
@@ -242,6 +326,9 @@ class WhisperCppTranscriber:
 
     def set_focused_window(self, title: str | None) -> None:
         self._focused_window = " ".join((title or "").strip().split()) or None
+
+    def set_foreground_app(self, app_name: str | None) -> None:
+        self._foreground_app = _clean_app_name(app_name or "") or None
 
     def start(self) -> None:
         self._chunks.clear()
@@ -278,9 +365,22 @@ class WhisperCppTranscriber:
                 str(self.binary_path), "-m", str(self.model_path), "-f", str(wav_path),
                 "--no-timestamps", "--max-context", "0", "-bo", "1", "-bs", "1", "-nf", "-np", "-l", self.language,
             ]
-            if self._keyterms or self._focused_window:
-                prompt = build_whisper_initial_prompt(self._keyterms, focused_window=self._focused_window)
-                cmd.extend(("--prompt", prompt))
+            if self._foreground_app:
+                prompt = build_foreground_whisper_prompt(
+                    self._foreground_app,
+                    self._keyterms,
+                    max_tokens=self._max_prompt_tokens or MAX_FOREGROUND_PROMPT_TOKENS,
+                )
+                if prompt:
+                    cmd.extend(("--prompt", prompt))
+            elif self._keyterms or self._focused_window:
+                prompt = build_whisper_initial_prompt(
+                    self._keyterms,
+                    focused_window=self._focused_window,
+                    max_tokens=self._max_prompt_tokens or 180,
+                )
+                if prompt:
+                    cmd.extend(("--prompt", prompt))
             kwargs: dict[str, object] = {
                 "capture_output": True, "text": True, "encoding": "utf-8",
                 "errors": "replace", "timeout": self.timeout_s, "check": False,
@@ -315,10 +415,12 @@ class WhisperCppTranscriber:
 
 
 __all__ = [
+    "MAX_FOREGROUND_PROMPT_TOKENS",
     "MIN_WHISPER_MODEL_BYTES",
     "NOISE_ONLY_RE",
     "PREFERRED_WHISPER_MODELS",
     "WhisperCppTranscriber",
+    "build_foreground_whisper_prompt",
     "build_whisper_initial_prompt",
     "detect_whisper_installation",
     "find_whisper_cli_and_model",

@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -59,24 +60,18 @@ def _extract_host_and_title(entry: Any) -> list[str]:
 
 
 def build_contextual_strings(
-    installed_apps: Sequence[str] = (),
-    open_tabs: Sequence[Any] = (),
-    bookmarks: Sequence[Any] = (),
-    extra: Sequence[str] = (),
+    installed_apps: Sequence[str] = (), open_tabs: Sequence[Any] = (),
+    bookmarks: Sequence[Any] = (), extra: Sequence[str] = (),
     max_phrases: int = APPLE_CONTEXTUAL_STRINGS_MAX,
 ) -> list[str]:
     """Build deduplicated Apple ``SFSpeechRecognizer`` ``contextualStrings`` (capped at 100)."""
-    cap = max(0, min(int(max_phrases), APPLE_CONTEXTUAL_STRINGS_MAX))
-    if cap == 0:
+    if (cap := max(0, min(int(max_phrases), APPLE_CONTEXTUAL_STRINGS_MAX))) == 0:
         return []
     raw: list[str] = list(extra)
-    for tab in open_tabs:
-        raw.extend(_extract_host_and_title(tab))
-    for bm in bookmarks:
-        raw.extend(_extract_host_and_title(bm))
+    for item in (*open_tabs, *bookmarks):
+        raw.extend(_extract_host_and_title(item))
     for app in installed_apps:
-        cleaned = re.sub(r"\.(?:app|exe)$", "", str(app).strip(), flags=re.IGNORECASE)
-        if cleaned:
+        if cleaned := re.sub(r"\.(?:app|exe)$", "", str(app).strip(), flags=re.IGNORECASE):
             raw.append(cleaned)
     raw.extend(DEFAULT_CONTEXTUAL_PHRASES)
     return [t for t in sanitize_keyterms(raw) if len(t) <= 60][:cap]
@@ -230,17 +225,11 @@ class AppleSpeechTranscriber:
             fn(self._keyterms)
 
     def update_context(
-        self,
-        *,
-        installed_apps: Sequence[str] = (),
-        open_tabs: Sequence[Any] = (),
-        bookmarks: Sequence[Any] = (),
-        extra: Sequence[str] = (),
+        self, *, installed_apps: Sequence[str] = (), open_tabs: Sequence[Any] = (),
+        bookmarks: Sequence[Any] = (), extra: Sequence[str] = (),
     ) -> list[str]:
         """Rebuild and apply up to 100 contextual bias phrases from active desktop context."""
-        phrases = build_contextual_strings(
-            installed_apps=installed_apps, open_tabs=open_tabs, bookmarks=bookmarks, extra=extra
-        )
+        phrases = build_contextual_strings(installed_apps, open_tabs, bookmarks, extra)
         self.set_keyterms(phrases)
         return phrases
 
@@ -376,12 +365,81 @@ class AppleSpeechTranscriber:
             fn()
 
 
+DEFAULT_CUSTOM_LM_TEMPLATES: tuple[str, ...] = (
+    "open <app>", "ouvre <app>", "switch to <app>", "passe à <app>", "close <app>", "ferme <app>",
+)
+_XSAMPA_SAFE_RE = re.compile(r"^[A-Za-z0-9 ~@`:\"'_\-.\\/{}&?^%$+=|<>()]+$")
+_BUILTIN_XSAMPA: dict[str, tuple[str, ...]] = {
+    "x.com": ("E k s d Q t k Q m", "i k s p w e~ k O m"), "github": ("g I t h V b", "g i t O b"),
+    "discord": ("d I s k O: r d", "d i s k O R d"), "youtube": ("j u: t u: b", "j u t y b"),
+    "linear": ("l I n i @ r", "l i n e a R"), "notion": ("n oU S @ n", "n O s j o~"),
+    "slack": ("s l { k", "s l a k"), "opendive": ("oU p @ n d aI v", "O p E n d a j v"),
+    "vs code": ("v i: E s k oU d", "v e E s k O d"),
+}
+
+
+def build_apple_custom_lm_spec(
+    apps: Sequence[str], aliases: Sequence[Mapping[str, Any]] = (), *, locale: str = "en_US",
+) -> dict[str, Any]:
+    """Build an ``SFCustomLanguageModelData``-compatible JSON spec for idle macOS compilation."""
+    norm_locale = normalize_apple_speech_locale(locale).replace("-", "_")
+    cleaned_apps = sanitize_keyterms([re.sub(r"\.(?:app|exe)$", "", str(a).strip(), flags=re.IGNORECASE) for a in apps])
+    phrase_map: dict[str, int] = {app: 3 for app in cleaned_apps}
+    pron_map: dict[str, list[str]] = {}
+
+    def _add_xsampa(grapheme: str, phonemes: Sequence[str]) -> None:
+        bucket = pron_map.setdefault(grapheme, [])
+        for raw_p in phonemes:
+            if (p := " ".join(str(raw_p).strip().split())) and len(p) <= 96 and _XSAMPA_SAFE_RE.match(p) and p not in bucket:
+                bucket.append(p)
+
+    for app in cleaned_apps:
+        if built := _BUILTIN_XSAMPA.get(app.lower()):
+            _add_xsampa(app, built)
+    for alias in aliases:
+        target = str(alias.get("canonical_target") or alias.get("grapheme") or alias.get("target") or alias.get("phrase") or "").strip()
+        if not target or len(target) > 60:
+            continue
+        raw_cnt = alias.get("count", 5)
+        phrase_map[target] = max(phrase_map.get(target, 0), max(1, int(raw_cnt)) if isinstance(raw_cnt, (int, float)) else 5)
+        if heard := str(alias.get("heard_phrase") or "").strip():
+            phrase_map.setdefault(heard[:60], 2)
+        raw_xs = alias.get("xsampa_pronunciations", alias.get("xsampa", alias.get("phonemes")))
+        xs_list = [raw_xs] if isinstance(raw_xs, str) else (list(raw_xs) if isinstance(raw_xs, Sequence) else [])
+        if xs_list := xs_list or list(_BUILTIN_XSAMPA.get(target.lower(), ())):
+            _add_xsampa(target, xs_list)
+    return {
+        "version": 1, "locale": norm_locale, "templates": list(DEFAULT_CUSTOM_LM_TEMPLATES),
+        "slots": {"app": cleaned_apps},
+        "phrase_counts": [{"phrase": p, "count": c} for p, c in phrase_map.items()],
+        "custom_pronunciations": [{"grapheme": g, "xsampa": ps} for g, ps in pron_map.items() if ps],
+    }
+
+
+def write_apple_custom_lm_spec(spec: Mapping[str, Any], path: Path | str) -> Path:
+    """Atomically write an ``SFCustomLanguageModelData`` JSON spec via ``os.replace``."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(dict(spec), indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, prefix=f".{target.name}.", suffix=".tmp", delete=False) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+        raise
+    return target
+
+
 __all__ = [
-    "APPLE_CONTEXTUAL_STRINGS_MAX",
-    "APPLE_SPEECH_BIN_ENV",
-    "DEFAULT_CONTEXTUAL_PHRASES",
-    "AppleSpeechTranscriber",
-    "build_contextual_strings",
-    "find_apple_speech_binary",
-    "normalize_apple_speech_locale",
+    "APPLE_CONTEXTUAL_STRINGS_MAX", "APPLE_SPEECH_BIN_ENV", "DEFAULT_CONTEXTUAL_PHRASES",
+    "DEFAULT_CUSTOM_LM_TEMPLATES", "AppleSpeechTranscriber", "build_apple_custom_lm_spec",
+    "build_contextual_strings", "find_apple_speech_binary", "normalize_apple_speech_locale",
+    "write_apple_custom_lm_spec",
 ]
