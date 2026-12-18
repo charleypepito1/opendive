@@ -166,8 +166,12 @@ mod macos {
 
 #[cfg(not(target_os = "macos"))]
 mod fallback {
-    use super::{HUD_FOCUS_CHANGED_EVENT, HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT};
-    use tauri::{AppHandle, Emitter, Manager, Runtime};
+    use super::HUD_PILL_LABEL;
+    #[cfg(not(target_os = "windows"))]
+    use super::{HUD_FOCUS_CHANGED_EVENT, HUD_RESIGN_KEY_EVENT};
+    #[cfg(not(target_os = "windows"))]
+    use tauri::Emitter;
+    use tauri::{AppHandle, Manager, Runtime};
 
     pub fn configure_overlay_panels<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         #[cfg(target_os = "windows")]

@@ -354,7 +354,7 @@ mod win_impl {
             frame.SetSize(out_w, out_h).map_err(|e| e.to_string())?;
             let mut pix_fmt = GUID_WICPixelFormat24bppBGR;
             frame.SetPixelFormat(&mut pix_fmt).map_err(|e| e.to_string())?;
-            frame.WriteSource(&source, None).map_err(|e| e.to_string())?;
+            frame.WriteSource(&source, null()).map_err(|e| e.to_string())?;
             frame.Commit().map_err(|e| e.to_string())?;
             encoder.Commit().map_err(|e| e.to_string())?;
             let mut stat = STATSTG::default();
