@@ -18,6 +18,7 @@ from opendive_daemon.dispatch_helpers import (
     build_escalated_plan,
     run_coro_sync,
 )
+from opendive_daemon.form_executor import try_execute_fastpath_via_bridge
 from opendive_daemon.substrate import build_whyline_response, is_whyline_query
 from opendive_daemon.verification import OutcomeCode
 from opendive_os import AdapterResult
@@ -251,7 +252,7 @@ def execute_verified_plan(
     daemon._active_task_id = plan.action_id
     daemon._emit(daemon.fsm.begin_executing(plan.action_id, risk=risk, human_approved=human_approved))
     t_exec = time.perf_counter()
-    res = AdapterResult(ok=True, code="dry_run" if daemon.dry_run else "approved_handoff", message=f"Approved execution: {plan.summary}") if all(step.kind in _MCP_KINDS for step in plan.steps) else execute_plan(plan, daemon.adapter, dry_run=daemon.dry_run)
+    res = AdapterResult(ok=True, code="dry_run" if daemon.dry_run else "approved_handoff", message=f"Approved execution: {plan.summary}") if all(step.kind in _MCP_KINDS for step in plan.steps) else (try_execute_fastpath_via_bridge(daemon, plan, probe) or execute_plan(plan, daemon.adapter, dry_run=daemon.dry_run))
     exec_ms, total_ms = (time.perf_counter() - t_exec) * 1000.0, stt_ms + (time.perf_counter() - started) * 1000.0
     if daemon.fsm.state != DaemonState.EXECUTING or (daemon._active_task_id is not None and daemon._active_task_id != plan.action_id):
         return DispatchOutcome(status="aborted", state=daemon.fsm.state, action_id=plan.action_id, tier=plan.tier.value, message="aborted_during_execution", result=res, plan=plan, total_ms=total_ms)

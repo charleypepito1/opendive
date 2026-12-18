@@ -16,6 +16,7 @@ from opendive_protocol.actions import (
     PlannedStep,
 )
 from opendive_protocol.events import ExecutionTier, RiskTier, TriggerSource
+from opendive_router.phonetic_slot import resolve_phonetic_slot, strip_self_repairs
 from opendive_router.tier0_bilingual import (
     BILINGUAL_FOLLOWUP_HALF,
     BILINGUAL_FOLLOWUP_REPEAT,
@@ -293,6 +294,7 @@ def match_parametric(
     if not cleaned:
         return None
     normalized = strip_bilingual_polite_prefix(POLITE_PREFIX_RE.sub("", cleaned).strip()) or cleaned
+    normalized = strip_self_repairs(normalized) or normalized
 
     # 0. Exact viewport tab/zoom shortcuts FIRST ("open a new tab", "next tab", "close tab", "zoom in")
     # so "open a new tab" never gets captured as a tab-search query ("a new").
@@ -353,6 +355,13 @@ def match_parametric(
     domain_match = OPEN_DOMAIN_RE.match(normalized)
     if domain_match is not None and not any(m in normalized.lower() for m in (" and ", " then ", " et ", " puis ")):
         host = domain_match.group(1).strip()
+        if "/" not in host:
+            known_hosts = tuple(dict.fromkeys(
+                u.split("://", 1)[1].split("/", 1)[0].removeprefix("www.") for u in KNOWN_WEB_SITES.values()
+            ))
+            slot = resolve_phonetic_slot("target_domain", host, known_hosts)
+            if slot.matched and slot.resolved:
+                host = slot.resolved
         url = f"https://{host}"
         return _tier15_plan(
             utterance=utterance, kind=ActionKind.OPEN_URL, target=url, summary=f"Open {host}",

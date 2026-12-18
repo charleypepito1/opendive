@@ -14,10 +14,10 @@ from opendive_daemon.agent_backends import AgentRunResult
 from opendive_daemon.browser_bridge import BlindfoldBlockedError, BrowserBridgeServer
 from opendive_daemon.diag_log import log_diag
 from opendive_daemon.dispatch_helpers import DispatchOutcome
-from opendive_os import AppEntry, MediaCommand, OSAdapter, VolumeCommand
+from opendive_os import AdapterResult, AppEntry, MediaCommand, OSAdapter, VolumeCommand
 from opendive_os.native_actions import press_hotkey, scroll_with_focus_restore
 from opendive_os.tab_switcher import focus_browser_tab, surface_macos_browser
-from opendive_protocol.actions import ContextProbe, MacrosFile
+from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe, MacrosFile
 from opendive_protocol.command_form import CommandAction, CommandForm, ExecutionMethod
 from opendive_protocol.config import SafetyConfig
 from opendive_protocol.events import (
@@ -336,4 +336,29 @@ async def run_command_form_stage(
     return (None, goal)
 
 
-__all__ = ["execute_command_form", "handle_discourse_precheck", "run_command_form_stage", "try_resolve_command_form"]
+def try_execute_fastpath_via_bridge(
+    daemon: HeadlessDaemon, plan: ActionPlan, probe: ContextProbe | None
+) -> AdapterResult | None:
+    """Prefer the connected MV3 browser bridge for fast-path OPEN_URL / WEB_SEARCH plans."""
+    if daemon.dry_run or len(plan.steps) != 1 or plan.steps[0].kind not in {ActionKind.OPEN_URL, ActionKind.WEB_SEARCH}:
+        return None
+    bridge = getattr(daemon.agent_loop, "browser_bridge", None) if daemon.agent_loop is not None else None
+    if bridge is None or not bridge.is_connected:
+        return None
+    url = str(plan.steps[0].params.get("url") or plan.steps[0].target).strip()
+    if not url.lower().startswith(("http://", "https://")):
+        return None
+    from opendive_daemon.dispatch_helpers import run_coro_sync
+
+    try:
+        run_coro_sync(bridge.call("open_url", {"url": url}, safety=daemon.config.safety, probe=probe))
+        if sys.platform == "darwin":
+            surface_macos_browser()
+        return AdapterResult(ok=True, code="ok", message=f"Opened {url} via Turbo Browser", data={"url": url})
+    except BlindfoldBlockedError as exc:
+        return AdapterResult(ok=False, code="blindfold_blocked", message=str(exc))
+    except Exception:
+        return None
+
+
+__all__ = ["execute_command_form", "handle_discourse_precheck", "run_command_form_stage", "try_execute_fastpath_via_bridge", "try_resolve_command_form"]
