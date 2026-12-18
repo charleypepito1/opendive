@@ -244,6 +244,74 @@ def test_ordinal_option_pick_rejects_out_of_range() -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "expected_idx", "expected_label"),
+    [
+        ("Yeah the first one", 0, "Alpha"),
+        ("Yes, the second one", 1, "Beta"),
+        ("Hey the first one", 0, "Alpha"),
+        ("uh the first one", 0, "Alpha"),
+        ("yep first one", 0, "Alpha"),
+        ("sure, option 2", 1, "Beta"),
+        ("ok, number 3 please", 2, "Gamma"),
+        ("no, the second one", 1, "Beta"),
+        ("no, wait, the third one", 2, "Gamma"),
+        ("I'll take the first one", 0, "Alpha"),
+        ("can you pick the second one", 1, "Beta"),
+        ("open the third one thank you", 2, "Gamma"),
+        ("the first one, actually the second one", 1, "Beta"),
+        ("Yeah. The first one", 0, "Alpha"),
+        ("oui le premier", 0, "Alpha"),
+        ("ouais le deuxième", 1, "Beta"),
+        ("oui, la première option", 0, "Alpha"),
+        ("ouais la seconde", 1, "Beta"),
+        ("d'accord le dernier", 2, "Gamma"),
+        ("euh prends le troisième s'il te plaît", 2, "Gamma"),
+        ("l'option 2", 1, "Beta"),
+    ],
+)
+def test_ordinal_option_pick_with_affirm_filler_and_wrappers(
+    text: str, expected_idx: int, expected_label: str
+) -> None:
+    options = ("Alpha", "Beta", "Gamma")
+    match = evaluate_discourse(
+        text, state=DaemonState.ARMED, has_pending_question=True, question_options=options
+    )
+    assert match.intent == DiscourseIntent.PICK_OPTION
+    assert match.option_index == expected_idx
+    assert match.cleaned_text == expected_label
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "wait a second",
+        "yeah wait a second",
+        "just one second",
+        "give me a second",
+        "no one",
+        "not the first one",
+        "open the first video",
+        "no scroll down",
+        "yeah",
+        "yeah option 5",
+    ],
+)
+def test_ordinal_option_pick_rejects_wait_and_non_option_phrases(phrase: str) -> None:
+    match = evaluate_discourse(
+        phrase,
+        state=DaemonState.ARMED,
+        has_pending_question=True,
+        question_options=("Alpha", "Beta", "Gamma"),
+    )
+    assert match.intent == DiscourseIntent.NONE
+
+
+def test_awaiting_confirm_without_options_does_not_pick_number() -> None:
+    match = evaluate_discourse("1", state=DaemonState.AWAITING_CONFIRM)
+    assert match.intent == DiscourseIntent.NONE
+
+
+@pytest.mark.parametrize(
     ("text", "state", "source"),
     [
         ("dictate please wait and say thank you", DaemonState.ARMED, TriggerSource.VOICE),

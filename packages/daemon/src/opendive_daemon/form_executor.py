@@ -102,10 +102,12 @@ def handle_discourse_precheck(
         if match.intent == DiscourseIntent.PICK_OPTION and match.option_index is not None and 0 <= match.option_index < len(pq.options):
             chosen = pq.options[match.option_index]
             daemon._pending_question = None
+            log_diag(f"discourse_pick: idx={match.option_index} chosen={chosen!r} raw={text!r}")
             clarified = f"{pq.original_goal} (Clarification — Assistant asked: {pq.question} | User answered: {chosen})"
             return (None, clarified, True)
         if match.intent == DiscourseIntent.CONFIRM_NO:
             daemon._pending_question = None
+            log_diag(f"discourse_dismiss_question: raw={text!r}")
             if daemon.fsm.state == DaemonState.ARMED:
                 daemon._emit(daemon.fsm.complete("question_dismissed"))
             return (DispatchOutcome(status="aborted", state=daemon.fsm.state, tier="discourse", message="Dismissed"), "", False)

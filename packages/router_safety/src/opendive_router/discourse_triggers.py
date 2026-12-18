@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from opendive_protocol.events import DaemonState, TriggerSource
+from opendive_router.phonetic_slot import strip_self_repairs
 from opendive_router.tier0_bilingual import normalize_bilingual_text
 
 _NON_VOICE_SOURCES: frozenset[TriggerSource] = frozenset({TriggerSource.TYPED, TriggerSource.CLI})
@@ -25,7 +26,7 @@ _LEAD_IN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(?:can|could|would|will)\s+you(?:\s+(?:please|just))?[\s,;:-]+", re.I),
     re.compile(r"^go\s+ahead\s+and[\s,;:-]+", re.I),
     re.compile(r"^like(?=\s*,\s*|\s+(?:can|could|would|will|tu\s+peux|peux[-\s]tu|est[-\s]ce))[\s,;:-]+", re.I),
-    re.compile(r"^(?:hey|hi|oh|um+|uh+|hmm+|well|so|ok|okay|alright|all\s+right|please|just|actually|bon|euh+|ben|salut|allo)[\s,;:-]+", re.I),
+    re.compile(r"^(?:hey|hi|oh|um+|uh+|uhm+|erm+|hmm+|well|so|ok|okay|alright|all\s+right|please|just|actually|yeah|yep|yup|bon|euh+|ben|salut|allo|ouais)[\s,;:-]+", re.I),
 )
 
 _EXPLICIT_WAKE_RE = re.compile(r"^((?:(?:hey|ok|okay|salut|allo)\s+)?opendive)(?:[\s,;:-]+(.*))?$", re.I)
@@ -87,19 +88,45 @@ _CONFIRM_NO_PHRASES: frozenset[str] = frozenset({
     "never mind", "nevermind", "non", "annule", "arrete", "laisse faire", "oublie ca",
 })
 _ORDINAL_MAP: dict[str, int] = {
-    "1": 0, "1st": 0, "first": 0, "one": 0, "premier": 0, "premiere": 0, "un": 0, "une": 0,
-    "2": 1, "2nd": 1, "second": 1, "two": 1, "deuxieme": 1, "deux": 1,
-    "3": 2, "3rd": 2, "third": 2, "three": 2, "troisieme": 2, "trois": 2,
-    "4": 3, "4th": 3, "fourth": 3, "four": 3, "quatrieme": 3, "quatre": 3,
-    "5": 4, "5th": 4, "fifth": 4, "five": 4, "cinquieme": 4, "cinq": 4,
+    "1": 0, "1st": 0, "1er": 0, "1ere": 0, "first": 0, "one": 0, "premier": 0, "premiere": 0, "un": 0, "une": 0,
+    "2": 1, "2nd": 1, "2e": 1, "2eme": 1, "second": 1, "seconde": 1, "two": 1, "deuxieme": 1, "deux": 1,
+    "3": 2, "3rd": 2, "3e": 2, "3eme": 2, "third": 2, "three": 2, "troisieme": 2, "trois": 2,
+    "4": 3, "4th": 3, "4e": 3, "4eme": 3, "fourth": 3, "four": 3, "quatrieme": 3, "quatre": 3,
+    "5": 4, "5th": 4, "5e": 4, "5eme": 4, "fifth": 4, "five": 4, "cinquieme": 4, "cinq": 4,
     "last": -1, "dernier": -1, "derniere": -1,
 }
 _ORDINAL_PICK_RE = re.compile(
-    r"^(?:(?:pick|choose|select|take|prends|choisis)\s+)?(?:(?:the|le|la)\s+)?"
-    r"(?:(?:option|number|numero)\s+#?(\d+|one|two|three|four|five|un|une|deux|trois|quatre|cinq)|"
-    r"#?(\d+)|(1st|2nd|3rd|4th|5th|first|second|third|fourth|fifth|last|"
-    r"premiere?|deuxieme|troisieme|quatrieme|cinquieme|derniere?)(?:\s+one)?)$",
+    r"^(?:(?:pick|choose|select|take|prends|choisis)\s+)?(?:(?:the|that|this|le|la)\s+|l'\s*)?"
+    r"(?:(?:option(?:\s+number)?|choice|choix|number|numero)\s+#?(\d+|one|two|three|four|five|un|une|deux|trois|quatre|cinq)|"
+    r"#?(\d+)|(1st|2nd|3rd|4th|5th|1er|1ere|2e|2eme|3e|3eme|4e|4eme|5e|5eme|"
+    r"first|second|seconde|third|fourth|fifth|last|"
+    r"premiere?|deuxieme|troisieme|quatrieme|cinquieme|derniere?)(?:\s+(?:one|option|choice|choix))?)$",
     re.I,
+)
+_PICK_SEP = r"(?:[.,;:-]+\s+|[,;:-]\s*|\s+)"
+_PICK_LEAD_IN_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        rf"^(?:yes|yeah|yep|yup|sure(?:\s+thing)?|of\s+course|definitely|probably|maybe|only|"
+        rf"no|nope|nah|wait|hold\s+on|hang\s+on|instead|rather|"
+        rf"oui|ouais|non|d'\s*accord|parfait|finalement|plutot|attends){_PICK_SEP}",
+        re.I,
+    ),
+    re.compile(
+        rf"^(?:oh\s+)?i(?:'d|\s+would|\s+will|'ll)?\s+"
+        rf"(?:said|want|like|prefer|take|pick|choose|select|do|go\s+with|mean|meant)"
+        rf"(?:\s+to(?:\s+(?:pick|choose|select|open|click|do|use|try|run|take))?)?{_PICK_SEP}",
+        re.I,
+    ),
+    re.compile(r"^(?:i\s+(?:think|guess)|that['\u2019]?s|it['\u2019]?s)(?:[,;:-]\s*|\s+)(?:(?:probably|maybe|like)[\s,]+)?", re.I),
+    re.compile(rf"^(?:let['\u2019]?s|lets)\s+(?:go\s+with|do|pick|choose|try|open|take){_PICK_SEP}", re.I),
+    re.compile(rf"^(?:go\s+ahead\s+with|go\s+with|make\s+it|give\s+me|how\s+about|what\s+about){_PICK_SEP}", re.I),
+    re.compile(rf"^je\s+(?:veux|voudrais|prends|choisis|prefere|pense)(?:\s+(?:prendre|choisir|ouvrir|faire))?{_PICK_SEP}", re.I),
+    re.compile(rf"^(?:on\s+(?:prend|fait|choisit|ouvre|va\s+avec)|vas[-\s]y\s+(?:avec|pour)|donne[-\s]moi|mets|fais|essaie){_PICK_SEP}", re.I),
+    re.compile(
+        rf"^(?:pick|choose|select|take|open|click(?:\s+on)?|press|tap(?:\s+on)?|hit|do|try|run|use|play|show|"
+        rf"prends|choisis|selectionne|ouvre|clique(?:\s+sur)?|appuie(?:\s+sur)?|joue|lance){_PICK_SEP}",
+        re.I,
+    ),
 )
 _SPATIAL_PREFIX = r"(?:(?:no|non|not\s+that\s+one|wrong\s+one|pas\s+celui[-\s]la)[\s,]+)?"
 _SPATIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -176,8 +203,35 @@ def _match_spatial(norm: str, raw: str) -> DiscourseMatch | None:
     return None
 
 
+def _strip_pick_wrappers(norm: str) -> str:
+    work = strip_self_repairs(norm)
+    for _ in range(4):
+        if (cm := _TRAILING_COMMIT_RE.search(work)) is None:
+            break
+        head = work[: cm.start()].strip(" ,;:-.")
+        if not head:
+            break
+        work = head
+    for _ in range(8):
+        stripped = strip_conversational_lead_in(work)
+        if stripped != work:
+            work = stripped
+            continue
+        changed = False
+        for pattern in _PICK_LEAD_IN_PATTERNS:
+            m = pattern.match(work)
+            if m is not None and (rem := work[m.end() :].strip(" ,;:-")):
+                work = rem
+                changed = True
+                break
+        if not changed:
+            break
+    return work
+
+
 def _match_ordinal_pick(norm: str, question_options: Sequence[str], raw: str) -> DiscourseMatch | None:
-    m = _ORDINAL_PICK_RE.match(norm)
+    candidate = _strip_pick_wrappers(norm)
+    m = _ORDINAL_PICK_RE.match(candidate)
     if m is None:
         return None
     token = (m.group(1) or m.group(2) or m.group(3) or "").lower()
@@ -192,6 +246,8 @@ def _match_ordinal_pick(norm: str, question_options: Sequence[str], raw: str) ->
         elif idx < 0 or idx >= len(question_options):
             return None
         return DiscourseMatch(DiscourseIntent.PICK_OPTION, question_options[idx], option_index=idx, stripped_cue=raw)
+    if idx > 8:
+        return None
     return DiscourseMatch(DiscourseIntent.PICK_OPTION, raw, option_index=idx, stripped_cue=raw)
 
 
@@ -213,7 +269,7 @@ def evaluate_discourse(
     norm = _norm_key(collapsed)
 
     if state == DaemonState.AWAITING_CONFIRM or has_pending_question:
-        if (pick := _match_ordinal_pick(norm, question_options, collapsed)) is not None:
+        if (has_pending_question or question_options) and (pick := _match_ordinal_pick(norm, question_options, collapsed)) is not None:
             return pick
         if norm in _CONFIRM_NO_PHRASES:
             return DiscourseMatch(DiscourseIntent.CONFIRM_NO, "", stripped_cue=collapsed)

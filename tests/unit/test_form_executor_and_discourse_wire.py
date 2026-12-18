@@ -298,15 +298,24 @@ def test_headless_discourse_triggers_while_executing_and_pending_question() -> N
     assert daemon.fsm.state == DaemonState.IDLE
     assert adapter.calls[-1] == ("volume_control", (VolumeCommand.MUTE, None))
 
-    # 4. PendingQuestion + "first one" and "le deuxième" -> resolves exact option into clarified goal
-    for phrase, expected_option in (("first one", "Pointer"), ("le deuxième", "Window")):
+    # 4. PendingQuestion + "first one", "Yeah the first one", "Hey the first one", "le deuxième" -> resolves exact option
+    for phrase, expected_option in (
+        ("first one", "Pointer"),
+        ("Yeah the first one", "Pointer"),
+        ("Hey the first one", "Pointer"),
+        ("yes the second one", "Window"),
+        ("le deuxième", "Window"),
+        ("oui le premier", "Pointer"),
+    ):
+        daemon.fsm.arm(TriggerSource.HOTKEY, reason="q_reply")
+        daemon._armed_trigger = TriggerSource.HOTKEY
         daemon._pending_question = PendingQuestion(
             original_goal="move it right",
             question="Move the pointer or the window?",
             options=("Pointer", "Window"),
             asked_at=time.monotonic(),
         )
-        out_pick = daemon.on_utterance(phrase, TriggerSource.HOTKEY)
+        out_pick = daemon.on_utterance(phrase, TriggerSource.VOICE)
         assert out_pick.status == "executed"
         assert daemon._pending_question is None
         assert f"User answered: {expected_option}" in agent.goals[-1]
