@@ -42,6 +42,8 @@ from opendive_router.structured_router import scrub_secrets
 
 _POINTER_VERIFY_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "type"})
 _RECROP_CLICK_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click"})
+_NAV_ACTIONS: frozenset[str] = frozenset({"open_url", "focus_tab"})
+_FOCUS_SHIFT_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "press", "type", "open_url", "focus_tab"})
 
 
 def _extract_question_options(step: VisualPlanStep) -> tuple[str, ...]:
@@ -132,6 +134,11 @@ class VisualActionExecutor:
             fn = getattr(visual_planner, "plan_visual_step", None)
             params = inspect.signature(fn).parameters if callable(fn) else {}
             self._supports_content_bounds = "content_bounds" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+    def _active_app_name(self) -> str:
+        with contextlib.suppress(Exception):
+            return (self.adapter.get_active_window().app_name or "").strip() if self.adapter is not None else ""
+        return ""
 
     def _try_rpc_capture(self) -> _vt.CapturedWindow | None:
         return capture_via_win_rpc(self.win_native_rpc, self.config)
@@ -284,20 +291,15 @@ class VisualActionExecutor:
         resolved_task_id, history = task_id or f"vis-{uuid4().hex[:10]}", []
         verified_major_clicks: dict[str, int] = {}
         last_verified_label, prev_step_was_major_click, prev_nav_action = "", False, False
-        initial_app = (probe.active_app or "").strip()
-        if not initial_app and self.adapter is not None:
-            with contextlib.suppress(Exception):
-                initial_app = (self.adapter.get_active_window().app_name or "").strip()
+        expected_app = (probe.active_app or "").strip() or self._active_app_name()
         restore_non_hud_focus()
         try:
             for step_idx in range(1, max_steps + 1):
                 if (veto := self._check_control_gates(step=None, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
                     return veto
-                if step_idx >= 2 and initial_app and not prev_nav_action and self.adapter is not None:
-                    with contextlib.suppress(Exception):
-                        cur_app = (self.adapter.get_active_window().app_name or "").strip()
-                        if cur_app and cur_app.lower() != initial_app.lower() and "opendive" not in cur_app.lower():
-                            return AgentRunResult(status="ok", message=f"Paused — you switched to {cur_app}", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
+                if step_idx >= 2 and expected_app and not prev_nav_action and (cur_app := self._active_app_name()) and cur_app.lower() != expected_app.lower() and "opendive" not in cur_app.lower():
+                    return AgentRunResult(status="ok", message=f"Paused — you switched to {cur_app}", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
+                prev_nav_action, step_pre_app, step_may_shift = False, "", False
                 t_step = time.perf_counter()
                 self._emit(_ev.StatusUpdateEvent(phase="seeing", detail=f"Seeing {probe.active_app or 'screen'}…", step_index=step_idx, total_steps=max_steps))
                 prefetched = self.speculative_capture.consume_fresh() if (step_idx == 1 and self.speculative_capture is not None) else None
@@ -377,6 +379,8 @@ class VisualActionExecutor:
                             return early
 
                     self._emit(_ev.StatusUpdateEvent(phase="acting", detail=f"{step.action.replace('_', ' ').title()} {step.label or step.text or ''}".strip(), step_index=step_idx, total_steps=max_steps))
+                    if step.action in _FOCUS_SHIFT_ACTIONS and not step_may_shift:
+                        step_pre_app, step_may_shift = self._active_app_name(), True
                     t_disp0 = time.perf_counter()
                     ok, desc = await asyncio.to_thread(self._action_runner, step, logical_xy=logical_xy, adapter=self.adapter, abort_check=abort_check)
                     disp_ms = (time.perf_counter() - t_disp0) * 1000.0
@@ -412,9 +416,11 @@ class VisualActionExecutor:
                             break
                     elif b_idx + 1 < len(batch) and self.batch_delay_s > 0:
                         await asyncio.sleep(self.batch_delay_s)
-                    prev_nav_action = step.action in {"open_url", "focus_tab"}
+                    prev_nav_action = prev_nav_action or (step.action in _NAV_ACTIONS)
                 if self.step_delay_s > 0:
                     await asyncio.sleep(max(self.step_delay_s, 0.42) if post_click_settle else self.step_delay_s)
+                if step_may_shift and (post_app := self._active_app_name()) and "opendive" not in post_app.lower() and (prev_nav_action or (step_pre_app and post_app.lower() != step_pre_app.lower())):
+                    expected_app = post_app
 
             self.outcome_ledger.record(_ver.OutcomeCode.UNKNOWN, task_id=resolved_task_id, epoch=epoch, step_index=max_steps, component="visual_executor", detail="max_steps_exhausted")
             exhausted_receipt = self.whyline_log.record(task_id=resolved_task_id, epoch=epoch, step_index=max_steps, component="visual_executor", outcome=_ver.OutcomeCode.UNKNOWN, reason_code=_ver.WhylineReasonCode.MAX_STEPS_EXHAUSTED, evidence_fields={"max_steps": max_steps, "steps_taken": max_steps})

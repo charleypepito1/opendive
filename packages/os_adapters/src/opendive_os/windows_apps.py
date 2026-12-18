@@ -1,0 +1,81 @@
+"""Windows Start Menu, Desktop, and Squirrel/LOCALAPPDATA app discovery helpers."""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from opendive_os.base import AppEntry
+
+
+def _record_entry(seen: dict[str, AppEntry], item: Path) -> None:
+    name = item.stem.strip()
+    key = name.lower()
+    if name and key not in seen:
+        seen[key] = AppEntry(name=name, path=str(item), aliases=(key,))
+
+
+def _scan_dir_entries(directory: Path, *, recursive: bool, seen: dict[str, AppEntry]) -> None:
+    if not directory.is_dir():
+        return
+    try:
+        candidates = sorted(directory.rglob("*") if recursive else directory.iterdir())
+    except OSError:
+        return
+    for item in candidates:
+        if item.is_file() and item.suffix.lower() in {".lnk", ".exe"}:
+            _record_entry(seen, item)
+
+
+def _scan_localappdata_squirrel(local_root: Path, seen: dict[str, AppEntry]) -> None:
+    """Discover Squirrel/Electron apps (Discord, Slack, Postman, etc.) under ``%LOCALAPPDATA%``."""
+    if not local_root.is_dir():
+        return
+    with contextlib.suppress(OSError):
+        for child in sorted(local_root.iterdir()):
+            if not child.is_dir():
+                continue
+            key = child.name.strip().lower()
+            if not key or key in seen:
+                continue
+            if (child / "Update.exe").is_file():
+                exes = sorted(child.glob("app-*/*.exe"), reverse=True)
+                preferred = next((p for p in exes if p.stem.lower() == key), None) or (exes[0] if exes else None)
+                if preferred is not None:
+                    _record_entry(seen, preferred)
+
+
+def discover_windows_apps(
+    *,
+    env: Mapping[str, str],
+    app_dirs: Sequence[Path] | None,
+) -> list[AppEntry]:
+    """Scan Windows Start Menu (and Desktop / LOCALAPPDATA Squirrel apps when using default dirs)."""
+    seen: dict[str, AppEntry] = {}
+    if app_dirs is not None:
+        for directory in app_dirs:
+            _scan_dir_entries(directory, recursive=True, seen=seen)
+        return sorted(seen.values(), key=lambda entry: entry.name.lower())
+
+    start_dirs = tuple(
+        dict.fromkeys(
+            Path(root) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+            for key in ("ProgramData", "PROGRAMDATA", "APPDATA")
+            if (root := env.get(key))
+        )
+    )
+    for directory in start_dirs:
+        _scan_dir_entries(directory, recursive=True, seen=seen)
+
+    for key in ("USERPROFILE", "PUBLIC"):
+        if root := env.get(key):
+            _scan_dir_entries(Path(root) / "Desktop", recursive=False, seen=seen)
+
+    if local := env.get("LOCALAPPDATA"):
+        _scan_localappdata_squirrel(Path(local), seen)
+
+    return sorted(seen.values(), key=lambda entry: entry.name.lower())
+
+
+__all__ = ["discover_windows_apps"]

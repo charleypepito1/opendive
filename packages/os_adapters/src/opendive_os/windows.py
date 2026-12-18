@@ -21,6 +21,7 @@ from opendive_os.base import (
     VolumeCommand,
     WindowCommand,
 )
+from opendive_os.windows_apps import discover_windows_apps
 from opendive_os.windows_input import UipiPermissionError, send_unicode_text_win32
 
 ERROR_ACCESS_DENIED = 5
@@ -279,20 +280,7 @@ class WindowsAdapter:
         return ActiveWindowInfo(os_name=self.os_name, session_type=session)
 
     def list_installed_apps(self) -> list[AppEntry]:
-        seen: dict[str, AppEntry] = {}
-        for directory in self._resolve_app_dirs():
-            if not directory.is_dir():
-                continue
-            try:
-                candidates = sorted(directory.rglob("*"))
-            except OSError:
-                continue
-            for item in candidates:
-                if item.is_file() and item.suffix.lower() in {".lnk", ".exe"}:
-                    name, key = item.stem.strip(), item.stem.strip().lower()
-                    if name and key not in seen:
-                        seen[key] = AppEntry(name=name, path=str(item), aliases=(key,))
-        return sorted(seen.values(), key=lambda entry: entry.name.lower())
+        return discover_windows_apps(env=self._env, app_dirs=self._app_dirs)
 
     def open_url(self, url: str) -> AdapterResult:
         cleaned, error = _validate_http_url(url)
@@ -318,6 +306,9 @@ class WindowsAdapter:
         try:
             self._startfile(target)
         except FileNotFoundError:
+            with_hwnd = self._win32.find_window(query) if target == query else None
+            if with_hwnd is not None and self._win32.set_foreground_window(with_hwnd):
+                return AdapterResult(ok=True, message=f"Focused {query}", data={"hwnd": with_hwnd})
             return AdapterResult(ok=False, code="app_not_found", message=f"App not found: {query}")
         except Exception as exc:
             return _uipi_or_error("open_app", exc, "launch_failed")
