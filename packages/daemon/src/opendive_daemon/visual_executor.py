@@ -370,7 +370,8 @@ class VisualActionExecutor:
 
                     target_bounds = ScreenRect(x=max(0.0, logical_xy[0] - 18.0), y=max(0.0, logical_xy[1] - 18.0), width=36.0, height=36.0) if logical_xy is not None else None
                     if target_bounds is not None:
-                        self._emit(_ev.OverlayHighlightEvent(target_id=f"vis-{step_idx}-{b_idx}", bounds=target_bounds, label=f"[dry-run] {step.label or step.action}" if mode == ExecutionMode.DRY_RUN else (step.label or step.action), step_index=step_idx, total_steps=max_steps, style="box" if step.action == "type" else "ring", ttl_ms=self.config.overlay.highlight_ttl_ms))
+                        is_click = step.action in _RECROP_CLICK_ACTIONS
+                        self._emit(_ev.OverlayHighlightEvent(target_id=f"vis-{step_idx}-{b_idx}", bounds=target_bounds, label=f"[dry-run] {step.label or step.action}" if mode == ExecutionMode.DRY_RUN else (step.label or step.action), step_index=step_idx, total_steps=max_steps, style="preview" if is_click else ("box" if step.action == "type" else "ring"), ttl_ms=(0 if mode == ExecutionMode.DRY_RUN else 180) if is_click else self.config.overlay.highlight_ttl_ms))
                     for early in (self._check_safety(step, step_idx=step_idx, mode=mode, human_approved=human_approved, history=history, target_bounds=target_bounds), self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)):
                         if early is not None:
                             return early

@@ -6,6 +6,7 @@
   <title>OpenDive HUD</title>
   <link rel="stylesheet" href="./styles/theme.css">
   <link rel="stylesheet" href="./styles/hud-pill.css">
+  <link rel="stylesheet" href="./styles/v34-surfaces.css">
   <style>
     #hold-card, #plan-card { display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--line-2); }
     #hold-card { border-left: 2px solid var(--tx); }
@@ -106,6 +107,7 @@
   <main id="hud-stage" class="hud-stage" aria-label="OpenDive"></main>
   <script src="./js/plan_card.js"></script>
   <script src="./js/a2ui_cards.js"></script>
+  <script src="./js/v34_surfaces.js"></script>
   <script src="./js/hud_pill.js"></script>
   <script type="module">
     import { OpenDiveWsClient } from "./js/ws_client.js";
@@ -178,6 +180,14 @@
     tauriEvent?.listen("sidecar-restarted", () => {
       client.reconnectNow();
     });
+    tauriEvent?.listen("hotkey-conflict", ({ payload }) => {
+      if (payload) hud.dispatchEvent({ type: "hotkey_conflict", ...payload });
+    });
+    if (typeof tauriInvoke === "function") {
+      Promise.resolve(tauriInvoke("get_hotkey_conflict"))
+        .then(payload => { if (payload) hud.dispatchEvent({ type: "hotkey_conflict", ...payload }); })
+        .catch(() => {});
+    }
     void client.start();
   </script>
 </body>

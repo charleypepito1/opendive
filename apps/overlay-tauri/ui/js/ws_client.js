@@ -10,12 +10,13 @@ export const SERVER_EVENT_TYPES = Object.freeze([
   "overlay_highlight", "overlay_clear", "confirm_request", "qa_answer",
   "blindfold_status", "action_result", "mode_changed", "status_update",
   "hold_state", "plan_card", "surface_card", "runtime_settings",
+  "macro_suggestion", "undo_result",
 ]);
 
 export const CLIENT_EVENT_TYPES = Object.freeze([
   "typed_command", "confirm_decision", "abort_request", "hud_focus_changed",
   "set_mode", "voice_trigger", "resume_hold", "revise_plan",
-  "update_runtime_settings",
+  "update_runtime_settings", "macro_decision",
 ]);
 
 const DEFAULT_RECONNECT_BASE_MS = 250;
@@ -71,6 +72,11 @@ export function createUpdateRuntimeSettingsEvent(options = {}) {
   if (options && options.mic_privacy_mode !== undefined) event.mic_privacy_mode = options.mic_privacy_mode;
   if (options && options.live_mode_enabled !== undefined) event.live_mode_enabled = options.live_mode_enabled;
   return event;
+}
+
+/** @param {string} suggestionId @param {"save" | "dismiss"} decision */
+export function createMacroDecisionEvent(suggestionId, decision) {
+  return { type: "macro_decision", suggestion_id: String(suggestionId), decision };
 }
 
 export function formatAuthenticatedWsUrl(info) {
@@ -178,6 +184,7 @@ export class OpenDiveWsClient {
   sendResumeHold(taskId, epoch, action = "resume") { return this.sendEvent(createResumeHoldEvent(taskId, epoch, action)); }
   sendRevisePlan(taskId, epoch, slot, value) { return this.sendEvent(createRevisePlanEvent(taskId, epoch, slot, value)); }
   sendUpdateRuntimeSettings(options = {}) { return this.sendEvent(createUpdateRuntimeSettingsEvent(options)); }
+  sendMacroDecision(suggestionId, decision) { return this.sendEvent(createMacroDecisionEvent(suggestionId, decision)); }
 
   injectEnvelope(envelope) {
     if (!envelope || envelope.protocol_version !== PROTOCOL_VERSION || !envelope.event?.type) return false;

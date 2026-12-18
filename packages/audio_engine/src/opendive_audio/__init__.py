@@ -9,6 +9,10 @@ from opendive_audio.apple_speech_stt import (
     build_contextual_strings,
     find_apple_speech_binary,
 )
+from opendive_audio.call_detector import (
+    ExternalCallDetector,
+    select_non_hfp_input_device,
+)
 from opendive_audio.clap_detector import (
     AudioRingBuffer,
     ClapDetector,
@@ -25,6 +29,12 @@ from opendive_audio.duplex_stream import (
     is_builtin_device,
     is_wired_usb_device,
     select_pinned_devices,
+)
+from opendive_audio.exec_interrupt import (
+    ErleEnergyGuard,
+    ExecInterruptGate,
+    ExecInterruptSignal,
+    LocalKwsHook,
 )
 from opendive_audio.feedback import (
     EarconKind,
@@ -78,9 +88,14 @@ __all__ = [
     "ClapState",
     "DuplexAudioStream",
     "EarconKind",
+    "ErleEnergyGuard",
+    "ExecInterruptGate",
+    "ExecInterruptSignal",
+    "ExternalCallDetector",
     "FrameRechunker",
     "HybridStreamingTranscriber",
     "LazyKokoroTts",
+    "LocalKwsHook",
     "MoonshineArchName",
     "MoonshineTranscriberWrapper",
     "NoiseEscapeTracker",
@@ -114,6 +129,7 @@ __all__ = [
     "is_wired_usb_device",
     "rms_dbfs",
     "sanitize_keyterms",
+    "select_non_hfp_input_device",
     "select_pinned_devices",
     "synthesize_earcon",
     "truncate_and_right_align",

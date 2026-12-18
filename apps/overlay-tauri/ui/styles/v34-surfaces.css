@@ -1,0 +1,112 @@
+/* OpenDive v3.4 Sprint 3 Bone Plate Surfaces.
+ * Strict Braun / Teenage Engineering 01 - Bone Plate palette & 0px geometry. */
+
+#macro-toast {
+  display: flex;
+  flex-direction: column;
+  width: min(512px, 100% - 8px);
+  min-height: 100px;
+  background: var(--bg-1);
+  border: 1px solid var(--line-3);
+}
+
+.macro-plate {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-height: 56px;
+  padding: 8px 16px;
+  background: var(--tx);
+  color: var(--bg);
+}
+
+.macro-plate h2 { font-size: 13.5px; font-weight: 600; line-height: 1.25; letter-spacing: -.012em; color: var(--bg); }
+#macro-toast-trigger { font: 500 12px/1.35 var(--mono); color: #3a3835; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.macro-tray {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 42px;
+  padding: 0 16px;
+  background: var(--bg-1);
+  border-top: 1px solid var(--line-3);
+}
+
+#macro-toast-meta { font: 11.5px/1 var(--mono); color: var(--tx-3); white-space: nowrap; }
+.macro-actions { display: flex; align-items: center; gap: 8px; }
+.macro-actions button { height: 26px; padding: 0 11px; border: 1px solid var(--line-3); color: var(--tx); }
+.macro-actions button:hover { border-color: var(--tx); }
+#btn-macro-save { background: var(--tx); border-color: var(--tx); color: var(--bg); font-weight: 560; }
+#btn-macro-save kbd { color: #4b4945; }
+#btn-macro-save:hover { background: #ffffff; color: var(--bg); }
+
+#hotkey-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: min(512px, 100% - 8px);
+  min-height: 74px;
+  padding: 10px 14px;
+  background: var(--amber-bg);
+  border: 1px solid var(--amber-line);
+  border-left: 3px solid var(--amber);
+}
+
+.hotkey-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.hotkey-badge { align-self: flex-start; font: 600 10px/1 var(--mono); letter-spacing: .1em; color: var(--amber); }
+#hotkey-banner-msg { font-size: 12.5px; line-height: 1.35; color: var(--tx); }
+#hotkey-banner-msg code { padding: 1px 4px; background: var(--bg-2); border: 1px solid var(--amber-line); color: var(--amber); font-size: 11.5px; }
+.hotkey-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.hotkey-actions button { height: 26px; padding: 0 10px; border: 1px solid var(--amber-line); color: var(--tx); }
+.hotkey-actions button:hover { border-color: var(--amber); }
+#btn-hotkey-fallback { background: var(--amber); border-color: var(--amber); color: var(--bg); font-weight: 580; }
+#btn-hotkey-fallback kbd { color: var(--bg); }
+#btn-hotkey-dismiss { padding: 0 7px; color: var(--tx-2); }
+
+#undo-pill {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) auto;
+  align-items: stretch;
+  width: min(512px, 100% - 8px);
+  height: 40px;
+  background: var(--bg-1);
+  border: 1px solid var(--line-3);
+}
+
+.undo-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tx);
+  color: var(--bg);
+  font: 650 10.5px/1 var(--mono);
+  letter-spacing: .08em;
+}
+
+#undo-pill[data-ok="false"] .undo-badge { background: var(--amber); color: var(--bg); }
+
+.undo-desc {
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  min-width: 0;
+  color: var(--tx);
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.undo-left {
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  border-left: 1px solid var(--line-3);
+  color: var(--tx-2);
+  font: 11.5px/1 var(--mono);
+  white-space: nowrap;
+}

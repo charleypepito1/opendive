@@ -46,6 +46,34 @@ function createOverlay(root, timers = window) {
     if (scale > 1) stroke(group, `M${x} ${y}L${cx + dx / scale} ${cy + dy / scale}`);
   }
 
+  const PREVIEW_LOCK_D = "M-16 -9 V-16 H-9 M9 -16 H16 V-9 M16 9 V16 H9 M-9 16 H-16 V9";
+  const PREVIEW_CROSS_D = "M-7 0 H-3 M3 0 H7 M0 -7 V-3 M0 3 V7";
+
+  function makePreviewTag(event, id, isDryRun) {
+    const tag = document.createElement("div");
+    tag.className = "od-preview-tag";
+    tag.dataset.targetId = id;
+    tag.dataset.mode = isDryRun ? "dry-run" : "click";
+    tag.textContent = isDryRun ? "DRY RUN" : "CLICK";
+    root.append(tag);
+    return tag;
+  }
+
+  function placePreviewTag(target, width, height) {
+    const { tag, cx, cy, tagW } = target;
+    const tagH = 16;
+    const gap = 6;
+    const rawLeft = cx + 16 - tagW;
+    const left = width > 0 ? clamp(Math.round(rawLeft), 4, Math.max(4, width - tagW - 4)) : Math.round(rawLeft);
+    const aboveTop = cy - 16 - gap - tagH;
+    const flipped = aboveTop < 4;
+    const rawTop = flipped ? cy + 16 + gap : aboveTop;
+    const top = height > 0 ? clamp(Math.round(rawTop), 4, Math.max(4, height - tagH - 4)) : Math.round(rawTop);
+    tag.style.left = left + "px";
+    tag.style.top = top + "px";
+    tag.dataset.placement = flipped ? "below" : "above";
+  }
+
   function makeTag(event) {
     const tag = document.createElement("div");
     tag.className = "od-callout";
@@ -103,7 +131,10 @@ function createOverlay(root, timers = window) {
   function layout() {
     const w = root.clientWidth, h = root.clientHeight;
     const occupied = Array.from(targets.values(), target => target.rect);
-    for (const target of targets.values()) placeTag(target, w, h, occupied);
+    for (const target of targets.values()) {
+      if (target.isPreview) placePreviewTag(target, w, h);
+      else placeTag(target, w, h, occupied);
+    }
   }
 
   const observer = new ResizeObserver(layout);
@@ -123,10 +154,45 @@ function createOverlay(root, timers = window) {
     targets.delete(id);
   }
 
+  function highlightPreview(event, id, bounds, ttl_ms) {
+    const cx = Math.round(Number.isFinite(event.x) ? event.x : bounds.x + bounds.width / 2);
+    const cy = Math.round(Number.isFinite(event.y) ? event.y : bounds.y + bounds.height / 2);
+    const isDryRun = ttl_ms === 0 || (typeof event.label === "string" && event.label.startsWith("[dry-run]"));
+    const group = element("g", {
+      "data-target-id": id,
+      class: "style-preview",
+      transform: `translate(${cx} ${cy})`,
+      "aria-hidden": "true",
+    });
+    const lock = element("g", { class: "od-lock" });
+    lock.append(
+      element("path", { d: PREVIEW_LOCK_D, class: "od-casing", "stroke-width": 3.5 }),
+      element("path", { d: PREVIEW_LOCK_D, class: "od-ink", "stroke-width": 1.5 }),
+    );
+    const cross = element("g", { class: "od-crosshair" });
+    cross.append(
+      element("path", { d: PREVIEW_CROSS_D, class: "od-casing", "stroke-width": 3 }),
+      element("path", { d: PREVIEW_CROSS_D, class: "od-amber", "stroke-width": 1 }),
+    );
+    const centerMark = element("rect", { x: -1.5, y: -1.5, width: 3, height: 3, class: "od-center-mark" });
+    group.append(lock, cross, centerMark);
+    svg.append(group);
+    const tag = makePreviewTag(event, id, isDryRun);
+    const rect = { l: cx - 16, t: cy - 16, r: cx + 16, b: cy + 16 };
+    const timer = ttl_ms > 0 ? timers.setTimeout(() => clear(id), ttl_ms) : null;
+    targets.set(id, { group, tag, tick: null, rect, timer, isPreview: true, cx, cy, tagW: isDryRun ? 60 : 46 });
+    observer.observe(tag);
+    layout();
+  }
+
   function highlight(event) {
     const { target_id: id, bounds, style = "box", ttl_ms = 3000 } = event;
     if (blindfold || !id || !bounds) return;
     clear(id);
+    if (style === "preview") {
+      highlightPreview(event, id, bounds, ttl_ms);
+      return;
+    }
     const { x, y, width, height } = bounds;
     const rect = {
       l: Math.round(x) - 3.5, t: Math.round(y) - 3.5,

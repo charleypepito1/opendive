@@ -146,7 +146,7 @@ class OverlayHighlightEvent(StrictProtocolModel):
     arrow_from: ScreenPoint | None = None
     step_index: int = Field(default=1, ge=1)
     total_steps: int = Field(default=1, ge=1)
-    style: Literal["ring", "box", "pulse"] = "ring"
+    style: Literal["ring", "box", "pulse", "preview"] = "ring"
     ttl_ms: int = Field(default=3000, ge=0)
 
 
@@ -276,23 +276,32 @@ class RuntimeSettingsEvent(StrictProtocolModel):
     global_hotkey: str = ""
 
 
+class MacroSuggestionEvent(StrictProtocolModel):
+    """Proposes saving a repeated workflow as an instant offline voice macro."""
+
+    type: Literal["macro_suggestion"] = "macro_suggestion"
+    suggestion_id: str
+    trigger_phrase: str
+    step_count: int = Field(default=1, ge=1)
+    app_or_domain: str = ""
+    estimated_ms: int = Field(default=5, ge=0)
+
+
+class UndoResultEvent(StrictProtocolModel):
+    """Confirmation pill event emitted after executing a transactional undo."""
+
+    type: Literal["undo_result"] = "undo_result"
+    ok: bool
+    description: str
+    remaining: int = Field(default=0, ge=0)
+
+
 ServerEvent = Annotated[
-    StateChangedEvent
-    | AudioLevelEvent
-    | TranscriptUpdateEvent
-    | Tier0FlashEvent
-    | OverlayHighlightEvent
-    | OverlayClearEvent
-    | ConfirmRequestEvent
-    | QaAnswerEvent
-    | BlindfoldStatusEvent
-    | ActionResultEvent
-    | ModeChangedEvent
-    | StatusUpdateEvent
-    | HoldStateEvent
-    | PlanCardEvent
-    | SurfaceCardEvent
-    | RuntimeSettingsEvent,
+    StateChangedEvent | AudioLevelEvent | TranscriptUpdateEvent | Tier0FlashEvent
+    | OverlayHighlightEvent | OverlayClearEvent | ConfirmRequestEvent | QaAnswerEvent
+    | BlindfoldStatusEvent | ActionResultEvent | ModeChangedEvent | StatusUpdateEvent
+    | HoldStateEvent | PlanCardEvent | SurfaceCardEvent | RuntimeSettingsEvent
+    | MacroSuggestionEvent | UndoResultEvent,
     Field(discriminator="type"),
 ]
 
@@ -374,45 +383,30 @@ class UpdateRuntimeSettingsEvent(StrictProtocolModel):
     live_mode_enabled: bool | None = None
 
 
+class MacroDecisionEvent(StrictProtocolModel):
+    """User decision to save or dismiss an auto-suggested personal macro."""
+
+    type: Literal["macro_decision"] = "macro_decision"
+    suggestion_id: str
+    decision: Literal["save", "dismiss"]
+
+
 ClientEvent = Annotated[
-    TypedCommandEvent
-    | ConfirmDecisionEvent
-    | AbortRequestEvent
-    | HudFocusChangedEvent
-    | SetModeEvent
-    | VoiceTriggerEvent
-    | ResumeHoldEvent
-    | RevisePlanEvent
-    | UpdateRuntimeSettingsEvent,
+    TypedCommandEvent | ConfirmDecisionEvent | AbortRequestEvent | HudFocusChangedEvent
+    | SetModeEvent | VoiceTriggerEvent | ResumeHoldEvent | RevisePlanEvent
+    | UpdateRuntimeSettingsEvent | MacroDecisionEvent,
     Field(discriminator="type"),
 ]
 
 WsEvent = Annotated[
-    StateChangedEvent
-    | AudioLevelEvent
-    | TranscriptUpdateEvent
-    | Tier0FlashEvent
-    | OverlayHighlightEvent
-    | OverlayClearEvent
-    | ConfirmRequestEvent
-    | QaAnswerEvent
-    | BlindfoldStatusEvent
-    | ActionResultEvent
-    | ModeChangedEvent
-    | StatusUpdateEvent
-    | HoldStateEvent
-    | PlanCardEvent
-    | SurfaceCardEvent
-    | RuntimeSettingsEvent
-    | TypedCommandEvent
-    | ConfirmDecisionEvent
-    | AbortRequestEvent
-    | HudFocusChangedEvent
-    | SetModeEvent
-    | VoiceTriggerEvent
-    | ResumeHoldEvent
-    | RevisePlanEvent
-    | UpdateRuntimeSettingsEvent,
+    StateChangedEvent | AudioLevelEvent | TranscriptUpdateEvent | Tier0FlashEvent
+    | OverlayHighlightEvent | OverlayClearEvent | ConfirmRequestEvent | QaAnswerEvent
+    | BlindfoldStatusEvent | ActionResultEvent | ModeChangedEvent | StatusUpdateEvent
+    | HoldStateEvent | PlanCardEvent | SurfaceCardEvent | RuntimeSettingsEvent
+    | MacroSuggestionEvent | UndoResultEvent
+    | TypedCommandEvent | ConfirmDecisionEvent | AbortRequestEvent | HudFocusChangedEvent
+    | SetModeEvent | VoiceTriggerEvent | ResumeHoldEvent | RevisePlanEvent
+    | UpdateRuntimeSettingsEvent | MacroDecisionEvent,
     Field(discriminator="type"),
 ]
 

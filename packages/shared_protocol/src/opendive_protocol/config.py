@@ -85,6 +85,7 @@ class AudioConfig(StrictProtocolModel):
     armed_silence_timeout_s: float = Field(default=8.0, gt=0.0)
     stt_language: str | None = None
     mic_privacy_mode: MicPrivacyMode = "mic_only_on_trigger"
+    exec_interrupt_enabled: bool = True
 
 
 class ClapConfig(StrictProtocolModel):

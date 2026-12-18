@@ -7,8 +7,7 @@ function createHud(stage, client, timers = window) {
   const sources = { ax: "Accessibility", dom: "DOM", vision: "Vision", general: "General" };
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const $ = id => stage.querySelector("#" + id);
-  const planMod = globalThis.OpenDivePlanCard || null;
-  const a2uiMod = globalThis.OpenDiveA2uiCards || null;
+  const planMod = globalThis.OpenDivePlanCard || null, a2uiMod = globalThis.OpenDiveA2uiCards || null, v34Mod = globalThis.OpenDiveV34Surfaces || null;
 
   const isMac = /mac/i.test(navigator.platform || navigator.userAgent || "");
   const modKey = isMac ? "⌘D" : "Ctrl+D";
@@ -62,7 +61,7 @@ function createHud(stage, client, timers = window) {
     <section id="blindfold" class="hud-sheet" role="status" hidden>
       <div class="hud-row"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3"/></svg><b id="blindfold-app"></b></div>
       <p id="blindfold-message"></p>
-    </section>${planMod ? planMod.PLAN_AND_HOLD_HTML : ""}`;
+    </section>${planMod ? planMod.PLAN_AND_HOLD_HTML : ""}${v34Mod ? v34Mod.V34_SURFACES_HTML : ""}`;
 
   const input = $("command-input");
   const transcript = $("transcript-text");
@@ -77,6 +76,7 @@ function createHud(stage, client, timers = window) {
   let canvas, frame, lastDraw, lastWinW = 0, lastWinH = 0, lastEscHook = false;
   const planCtrl = planMod ? planMod.createPlanAndHoldController(stage, client, timers, () => render()) : null;
   const surfaceCtrl = a2uiMod ? a2uiMod.createSurfaceCardController(stage, () => render()) : null;
+  const v34Ctrl = v34Mod ? v34Mod.createV34SurfacesController(stage, client, timers, () => render()) : null;
 
   function callTauri(cmd, args) {
     const inv = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
@@ -146,17 +146,18 @@ function createHud(stage, client, timers = window) {
   function render() {
     stage.dataset.state = state;
     const hasHold = Boolean(planCtrl?.isHeld()), hasPlan = Boolean(planCtrl?.hasPlan()), hasSurface = Boolean(surfaceCtrl?.hasCard());
+    const v34Blocked = paused || hasHold || hasPlan || Boolean(pending) || command, v34H = v34Ctrl?.preferredHeight(v34Blocked) || 0;
     const busy = state !== "IDLE" && !finished;
     const active = busy && !paused && !pending && !hasHold && !hasPlan && !hasSurface && !feedback && !answer;
     const listening = state === "ARMED" || state === "DICTATING";
-    $("btn-command").hidden = busy || paused || pending != null || hasHold || hasPlan || hasSurface || command || answer || feedback;
+    $("btn-command").hidden = busy || paused || pending != null || hasHold || hasPlan || hasSurface || command || answer || feedback || v34H > 0;
     $("blindfold").hidden = !paused;
     $("confirm-card").hidden = !pending || hasHold || hasPlan;
     $("command-bar").hidden = !command || hasHold || hasPlan;
     $("qa-card").hidden = !answer || command || !!pending || hasHold || hasPlan || hasSurface;
     $("result").hidden = !feedback || paused || !!pending || hasHold || hasPlan || hasSurface || answer || command;
     planCtrl?.render(paused);
-    surfaceCtrl?.render(paused || hasHold || hasPlan || Boolean(pending) || command);
+    surfaceCtrl?.render(v34Blocked); v34Ctrl?.render(v34Blocked);
     const context = pending ? text : answer && !command ? $("qa-card").getAttribute("aria-label") : "";
     $("context-strip").hidden = !context || hasHold || hasPlan || hasSurface;
     $("context-text").textContent = context;
@@ -180,10 +181,10 @@ function createHud(stage, client, timers = window) {
     transcript.textContent = (showStep && step.label) || text || (listening ? "Speak · say 'thank you' or release" : "");
     transcript.title = transcript.textContent;
     transcript.scrollLeft = partial && listening ? transcript.scrollWidth : 0;
-    const hasSheet = Boolean(pending || answer || paused || hasHold || hasPlan || hasSurface || (feedback && feedbackError));
-    const sheetHeight = hasSurface ? 360 : (hasPlan ? 350 : (hasHold ? 220 : (answer ? 320 : (feedback && feedbackError ? 132 : 300))));
+    const hasSheet = Boolean(pending || answer || paused || hasHold || hasPlan || hasSurface || v34H > 0 || (feedback && feedbackError));
+    const sheetHeight = hasSurface ? 360 : (hasPlan ? 350 : (hasHold ? 220 : (answer ? 320 : (feedback && feedbackError ? 132 : (pending || paused ? 300 : v34H)))));
     syncWindowSize(hasSheet, Boolean(active || command || feedback), Boolean((active && command) || command), sheetHeight);
-    const needEsc = Boolean(answer || pending || hasPlan || hasSurface || command || state === "ARMED" || (state !== "IDLE" && !finished));
+    const needEsc = Boolean(answer || pending || hasPlan || hasSurface || command || v34H > 0 || state === "ARMED" || (state !== "IDLE" && !finished));
     if (needEsc !== lastEscHook) { lastEscHook = needEsc; callTauri("set_escape_dismiss", { active: needEsc }); }
   }
 
@@ -264,7 +265,7 @@ function createHud(stage, client, timers = window) {
   }
 
   function reset() {
-    clearConfirm(); planCtrl?.reset(); surfaceCtrl?.reset(); timers.clearTimeout(stepTimer); timers.clearTimeout(resultTimer);
+    clearConfirm(); planCtrl?.reset(); surfaceCtrl?.reset(); v34Ctrl?.reset(); timers.clearTimeout(stepTimer); timers.clearTimeout(resultTimer);
     state = "IDLE"; step = null; phaseLabel = "";
     command = answer = feedback = feedbackError = paused = partial = finished = false;
     lastEsc = -Infinity; text = input.value = "";
@@ -342,6 +343,9 @@ function createHud(stage, client, timers = window) {
       case "mode_changed": execMode = event.mode || "background"; scopedApp = event.scoped_app || null; allowDrive = Boolean(event.allow_drive_mode); break;
       case "surface_card": command = feedback = false; surfaceCtrl?.onSurfaceCard(event); break;
       case "runtime_settings": rt = { ...rt, ...event }; break;
+      case "macro_suggestion": v34Ctrl?.onMacroSuggestion(event); break;
+      case "undo_result": v34Ctrl?.onUndoResult(event); break;
+      case "hotkey_conflict": v34Ctrl?.onHotkeyConflict(event); break;
       case "tier0_flash":
       case "action_result": {
         if (event.type === "action_result" && event.status === "cancelled" && (state === "ARMED" || state === "ROUTING" || state === "EXECUTING")) return;
@@ -389,6 +393,7 @@ function createHud(stage, client, timers = window) {
     else if (surfaceCtrl?.hasCard()) surfaceCtrl.dismiss();
     else if (pending) decide(pending.risk === "red" ? "cancel" : "veto");
     else if (answer) dismiss();
+    else if (v34Ctrl?.handleEscape()) return;
     else if (state === "ARMED") client.sendAbortRequest("hotkey");
     else if (state !== "IDLE" && !finished) {
       const now = performance.now();
@@ -439,6 +444,6 @@ function createHud(stage, client, timers = window) {
     daemonState: state, activeConfirm: pending, commandOpen: command, isHudFocused: focused,
     executionMode: execMode, scopedApp,
     holdState: planCtrl?.getHold() ?? null, activePlan: planCtrl?.getPlan() ?? null,
-    activeSurface: surfaceCtrl?.getCard() ?? null, runtimeSettings: { ...rt },
+    activeSurface: surfaceCtrl?.getCard() ?? null, v34Surfaces: v34Ctrl?.getState() ?? null, runtimeSettings: { ...rt },
   }) };
 }

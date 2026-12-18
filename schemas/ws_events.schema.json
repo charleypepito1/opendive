@@ -381,6 +381,81 @@
       "title": "HudFocusChangedEvent",
       "type": "object"
     },
+    "MacroDecisionEvent": {
+      "additionalProperties": false,
+      "description": "User decision to save or dismiss an auto-suggested personal macro.",
+      "properties": {
+        "decision": {
+          "enum": [
+            "save",
+            "dismiss"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "suggestion_id": {
+          "title": "Suggestion Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "macro_decision",
+          "default": "macro_decision",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "suggestion_id",
+        "decision"
+      ],
+      "title": "MacroDecisionEvent",
+      "type": "object"
+    },
+    "MacroSuggestionEvent": {
+      "additionalProperties": false,
+      "description": "Proposes saving a repeated workflow as an instant offline voice macro.",
+      "properties": {
+        "app_or_domain": {
+          "default": "",
+          "title": "App Or Domain",
+          "type": "string"
+        },
+        "estimated_ms": {
+          "default": 5,
+          "minimum": 0,
+          "title": "Estimated Ms",
+          "type": "integer"
+        },
+        "step_count": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Step Count",
+          "type": "integer"
+        },
+        "suggestion_id": {
+          "title": "Suggestion Id",
+          "type": "string"
+        },
+        "trigger_phrase": {
+          "title": "Trigger Phrase",
+          "type": "string"
+        },
+        "type": {
+          "const": "macro_suggestion",
+          "default": "macro_suggestion",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "suggestion_id",
+        "trigger_phrase"
+      ],
+      "title": "MacroSuggestionEvent",
+      "type": "object"
+    },
     "ModeChangedEvent": {
       "additionalProperties": false,
       "description": "Broadcasts active trust-ladder execution mode and optional Single-App Private scope.",
@@ -486,7 +561,8 @@
           "enum": [
             "ring",
             "box",
-            "pulse"
+            "pulse",
+            "preview"
           ],
           "title": "Style",
           "type": "string"
@@ -1167,6 +1243,39 @@
       "title": "TypedCommandEvent",
       "type": "object"
     },
+    "UndoResultEvent": {
+      "additionalProperties": false,
+      "description": "Confirmation pill event emitted after executing a transactional undo.",
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "remaining": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Remaining",
+          "type": "integer"
+        },
+        "type": {
+          "const": "undo_result",
+          "default": "undo_result",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "ok",
+        "description"
+      ],
+      "title": "UndoResultEvent",
+      "type": "object"
+    },
     "UpdateRuntimeSettingsEvent": {
       "additionalProperties": false,
       "description": "HUD toggle updating mic privacy mode or realtime Gemini Live mode at runtime.",
@@ -1257,6 +1366,8 @@
           "confirm_request": "#/$defs/ConfirmRequestEvent",
           "hold_state": "#/$defs/HoldStateEvent",
           "hud_focus_changed": "#/$defs/HudFocusChangedEvent",
+          "macro_decision": "#/$defs/MacroDecisionEvent",
+          "macro_suggestion": "#/$defs/MacroSuggestionEvent",
           "mode_changed": "#/$defs/ModeChangedEvent",
           "overlay_clear": "#/$defs/OverlayClearEvent",
           "overlay_highlight": "#/$defs/OverlayHighlightEvent",
@@ -1272,6 +1383,7 @@
           "tier0_flash": "#/$defs/Tier0FlashEvent",
           "transcript_update": "#/$defs/TranscriptUpdateEvent",
           "typed_command": "#/$defs/TypedCommandEvent",
+          "undo_result": "#/$defs/UndoResultEvent",
           "update_runtime_settings": "#/$defs/UpdateRuntimeSettingsEvent",
           "voice_trigger": "#/$defs/VoiceTriggerEvent"
         },
@@ -1327,6 +1439,12 @@
           "$ref": "#/$defs/RuntimeSettingsEvent"
         },
         {
+          "$ref": "#/$defs/MacroSuggestionEvent"
+        },
+        {
+          "$ref": "#/$defs/UndoResultEvent"
+        },
+        {
           "$ref": "#/$defs/TypedCommandEvent"
         },
         {
@@ -1352,6 +1470,9 @@
         },
         {
           "$ref": "#/$defs/UpdateRuntimeSettingsEvent"
+        },
+        {
+          "$ref": "#/$defs/MacroDecisionEvent"
         }
       ],
       "title": "Event"

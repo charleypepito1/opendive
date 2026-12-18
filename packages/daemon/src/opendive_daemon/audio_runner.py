@@ -12,21 +12,8 @@ from typing import Any
 
 import numpy as np
 
-from opendive_audio import (
-    ClapDetector,
-    DuplexAudioStream,
-    EarconKind,
-    LazyKokoroTts,
-    SpeechBranch,
-    SplitAecBridge,
-    synthesize_earcon,
-)
-from opendive_audio.finalizer_worker import (
-    FinalizationJob,
-    FinalizationOutcome,
-    SttFinalizerWorker,
-    UtteranceResult,
-)
+import opendive_audio as _oa
+from opendive_audio import finalizer_worker as _fw
 from opendive_daemon.diag_log import log_diag
 from opendive_daemon.headless import HeadlessDaemon
 from opendive_protocol.config import MicPrivacyMode
@@ -45,26 +32,19 @@ class AudioPipelineRunner:
     """Binds ``DuplexAudioStream -> SplitAecBridge -> ClapDetector + SpeechBranch -> HeadlessDaemon``."""
 
     def __init__(
-        self,
-        daemon: HeadlessDaemon,
-        *,
-        stream: DuplexAudioStream | None = None,
-        aec_bridge: SplitAecBridge | None = None,
-        clap_detector: ClapDetector | None = None,
-        speech_branch: SpeechBranch | None = None,
-        tts: LazyKokoroTts | None = None,
-        enable_earcons: bool = True,
-        finalizer_worker: SttFinalizerWorker | None = None,
-        async_finalize: bool | None = None,
+        self, daemon: HeadlessDaemon, *, stream: _oa.DuplexAudioStream | None = None,
+        aec_bridge: _oa.SplitAecBridge | None = None, clap_detector: _oa.ClapDetector | None = None,
+        speech_branch: _oa.SpeechBranch | None = None, tts: _oa.LazyKokoroTts | None = None,
+        enable_earcons: bool = True, finalizer_worker: _fw.SttFinalizerWorker | None = None,
+        async_finalize: bool | None = None, exec_interrupt_gate: _oa.ExecInterruptGate | None = None,
     ) -> None:
         self.daemon, self.stream = daemon, stream
-        self.aec_bridge = aec_bridge or SplitAecBridge(
-            daemon.config.audio, bypass_ns_for_stt=daemon.config.audio.bypass_ns_for_stt
-        )
+        self.aec_bridge = aec_bridge or _oa.SplitAecBridge(daemon.config.audio, bypass_ns_for_stt=daemon.config.audio.bypass_ns_for_stt)
         self.clap_detector, self.speech_branch = clap_detector, speech_branch
+        self.exec_interrupt_gate = exec_interrupt_gate
         if self.speech_branch is not None and getattr(self.speech_branch, "on_partial", None) is None:
             self.speech_branch.on_partial = self._on_partial_transcript
-        self.tts = tts or LazyKokoroTts(daemon.config.audio)
+        self.tts = tts or _oa.LazyKokoroTts(daemon.config.audio)
         self.enable_earcons = enable_earcons
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="opendive-audio")
         self._dispatch_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="opendive-dispatch")
@@ -77,9 +57,9 @@ class AudioPipelineRunner:
         self._frames_processed, self._last_speech_monotonic = 0, 0.0
         self._armed_since_monotonic: float | None = None
         use_async = async_finalize if async_finalize is not None else (stream is not None or finalizer_worker is not None)
-        self.finalizer_worker: SttFinalizerWorker | None = finalizer_worker
-        if use_async and isinstance(self.speech_branch, SpeechBranch):
-            self.finalizer_worker = self.finalizer_worker or SttFinalizerWorker()
+        self.finalizer_worker: _fw.SttFinalizerWorker | None = finalizer_worker
+        if use_async and isinstance(self.speech_branch, _oa.SpeechBranch):
+            self.finalizer_worker = self.finalizer_worker or _fw.SttFinalizerWorker()
             self.finalizer_worker.on_utterance = self.finalizer_worker.on_utterance or self._on_async_utterance
             self.finalizer_worker.on_empty = self.finalizer_worker.on_empty or self._on_async_empty
             self.finalizer_worker.on_error = self.finalizer_worker.on_error or self._on_async_error
@@ -151,9 +131,27 @@ class AudioPipelineRunner:
         if self.mic_privacy_mode == "mic_only_on_trigger":
             self._close_mic_hardware(reason=reason)
 
-    def play_earcon(self, kind: EarconKind) -> None:
+    def sync_executing_mic(self, state: DaemonState) -> bool:
+        """Open hardware mic strictly during ``EXECUTING`` (enabled & no call); drop on ``IDLE``/``HELD``."""
+        if self.mic_privacy_mode != "mic_only_on_trigger":
+            return self._mic_hardware_open
+        if state in {DaemonState.ARMED, DaemonState.DICTATING}:
+            return self._mic_hardware_open
+        enabled = self.daemon.config.audio.exec_interrupt_enabled
+        gate = self.exec_interrupt_gate
+        want_open, reason = gate.should_mic_be_open(state, enabled=enabled) if gate is not None else (state == DaemonState.EXECUTING and enabled, "executing_interrupt_gate" if state == DaemonState.EXECUTING and enabled else f"state_{state.value.lower()}")
+        if want_open:
+            if not self._mic_hardware_open and self.stream is not None:
+                self._open_mic_hardware(reason=reason)
+            return self._mic_hardware_open
+        if gate is not None:
+            gate.reset()
+        self.close_mic_if_trigger_only(reason)
+        return False
+
+    def play_earcon(self, kind: _oa.EarconKind) -> None:
         if self.enable_earcons and self.stream is not None:
-            self.stream.enqueue_playback(synthesize_earcon(kind, sample_rate=self.daemon.config.audio.sample_rate))
+            self.stream.enqueue_playback(_oa.synthesize_earcon(kind, sample_rate=self.daemon.config.audio.sample_rate))
 
     def reset_arm_timer(self) -> None:
         self._armed_since_monotonic = self._last_speech_monotonic = time.monotonic()
@@ -223,15 +221,13 @@ class AudioPipelineRunner:
             is_dict = self.daemon.fsm.state == DaemonState.DICTATING
             if self.daemon.on_event is not None:
                 self.daemon.on_event(StatusUpdateEvent(phase="transcribing", detail="Finishing transcript…"))
-            if self.finalizer_worker is not None and isinstance(self.speech_branch, SpeechBranch):
+            if self.finalizer_worker is not None and isinstance(self.speech_branch, _oa.SpeechBranch):
                 if self.finalizer_worker.in_flight and not self.speech_branch._speech_active:
                     log_diag("audio: ptt_release_skip_double_finalize reason=finalizer_in_flight")
                     if not is_dict:
                         self.close_mic_if_trigger_only("ptt_release")
                     return
-                had_audio = bool(
-                    self.speech_branch._speech_active or self.speech_branch._speech_chunks or self.speech_branch._preroll
-                )
+                had_audio = bool(self.speech_branch._speech_active or self.speech_branch._speech_chunks or self.speech_branch._preroll)
                 if had_audio:
                     if self.daemon._armed_trigger is None:
                         self.daemon._armed_trigger = TriggerSource.HOTKEY
@@ -264,17 +260,17 @@ class AudioPipelineRunner:
         if self.daemon.on_event is not None:
             self.daemon.on_event(TranscriptUpdateEvent(text=utt.text, is_final=True, source=utt.trigger_source, latency_ms=max(0.0, float(utt.stt_ms))))
 
-    def _on_async_utterance(self, utt: UtteranceResult) -> None:
+    def _on_async_utterance(self, utt: _fw.UtteranceResult) -> None:
         self._prepare_final_utterance(utt, prefix="async_utterance")
         self._dispatch_executor.submit(self._dispatch_utterance, utt)
 
-    def _on_async_empty(self, _outcome: FinalizationOutcome) -> None:
+    def _on_async_empty(self, _outcome: _fw.FinalizationOutcome) -> None:
         if self.daemon.fsm.state != DaemonState.ARMED:
             self.close_mic_if_trigger_only("async_empty")
             return
         self._emit_empty_transcript("async_empty_transcript")
 
-    def _on_async_error(self, exc: Exception, _job: FinalizationJob) -> None:
+    def _on_async_error(self, exc: Exception, _job: _fw.FinalizationJob) -> None:
         log_diag(f"audio: finalizer_error={exc!r}")
         if self.daemon.fsm.state == DaemonState.ARMED:
             self._armed_since_monotonic = None
@@ -300,15 +296,24 @@ class AudioPipelineRunner:
                     self.reset_arm_timer()
                 self.play_earcon("arm" if prev == DaemonState.IDLE else "abort")
 
+        if self.daemon.fsm.state == DaemonState.EXECUTING and self.exec_interrupt_gate is not None:
+            want_open, reason = self.exec_interrupt_gate.should_mic_be_open(DaemonState.EXECUTING, enabled=self.daemon.config.audio.exec_interrupt_enabled)
+            if not want_open:
+                self.exec_interrupt_gate.reset()
+                self.close_mic_if_trigger_only(reason)
+            elif (sig := self.exec_interrupt_gate.process_executing_frame(near_160, far_160, state=DaemonState.EXECUTING, split_frame=split, vad=getattr(self.speech_branch, "vad", None))) is not None:
+                self.daemon.on_utterance(sig.dispatch_utterance(), TriggerSource.VOICE)
+                if self.daemon.fsm.state == DaemonState.ARMED:
+                    self.reset_arm_timer()
+                self.sync_executing_mic(self.daemon.fsm.state)
+
         if self.speech_branch is not None:
             cur_state = self.daemon.fsm.state
             if cur_state == DaemonState.ARMED:
                 now = time.monotonic()
                 if self._armed_since_monotonic is None:
                     self._armed_since_monotonic = self._last_speech_monotonic = now
-                if getattr(self.speech_branch, "_speech_active", False) or (
-                    self.finalizer_worker is not None and self.finalizer_worker.in_flight
-                ):
+                if getattr(self.speech_branch, "_speech_active", False) or (self.finalizer_worker is not None and self.finalizer_worker.in_flight):
                     self._last_speech_monotonic = now
                 elif (now - self._last_speech_monotonic) >= float(self.daemon.config.audio.armed_silence_timeout_s):
                     log_diag("audio: armed_silence_timeout -> aborting ARMED")
@@ -322,16 +327,9 @@ class AudioPipelineRunner:
             if cur_state in {DaemonState.ARMED, DaemonState.DICTATING} and self._frames_processed % 3 == 0:
                 self._emit_audio_level(split.branch_b)
             was_speech_active = bool(getattr(self.speech_branch, "_speech_active", False))
-            utterances = (
-                self.speech_branch.process_frame(split.branch_b, cur_state, raw_frame_160=near_160)
-                if isinstance(self.speech_branch, SpeechBranch)
-                else self.speech_branch.process_frame(split.branch_b, cur_state)
-            )
+            utterances = self.speech_branch.process_frame(split.branch_b, cur_state, raw_frame_160=near_160) if isinstance(self.speech_branch, _oa.SpeechBranch) else self.speech_branch.process_frame(split.branch_b, cur_state)
             now_speech_active = bool(getattr(self.speech_branch, "_speech_active", False))
-            if (
-                cur_state == DaemonState.ARMED and self.daemon.fsm.state == DaemonState.ARMED
-                and was_speech_active and not now_speech_active and not utterances
-            ):
+            if cur_state == DaemonState.ARMED and self.daemon.fsm.state == DaemonState.ARMED and was_speech_active and not now_speech_active and not utterances:
                 if self.finalizer_worker is not None and self.finalizer_worker.in_flight:
                     if self.daemon.on_event is not None:
                         self.daemon.on_event(StatusUpdateEvent(phase="transcribing", detail="Finishing transcript…"))
@@ -383,12 +381,7 @@ class AudioPipelineRunner:
         bins = np.array_split(spec[1:], 8) if spec.size > 8 else [spec]
         bands = [float(min(1.0, np.mean(b) * 0.15)) if b.size else 0.0 for b in bins]
         is_speech = rms > 0.015
-        self.daemon.on_event(
-            AudioLevelEvent(
-                rms_db=round(rms_db, 2), peak=round(peak, 4),
-                bands=[round(v, 4) for v in bands], vad_prob=0.8 if is_speech else 0.1, is_speech=is_speech,
-            )
-        )
+        self.daemon.on_event(AudioLevelEvent(rms_db=round(rms_db, 2), peak=round(peak, 4), bands=[round(v, 4) for v in bands], vad_prob=0.8 if is_speech else 0.1, is_speech=is_speech))
 
     def _pump_loop(self) -> None:
         assert self.stream is not None
