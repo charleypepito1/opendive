@@ -205,10 +205,10 @@ def scroll_viewport(direction: str = "down", amount: int = 960) -> AdapterResult
 
     if sys.platform == "win32":
         try:
-            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            user32, tag = ctypes.windll.user32, ctypes.c_size_t(0x4F444956)  # type: ignore[attr-defined]
             mouseeventf_wheel = 0x0800
             for idx in range(ticks):
-                user32.mouse_event(mouseeventf_wheel, 0, 0, tick_delta, 0)
+                user32.mouse_event(mouseeventf_wheel, 0, 0, tick_delta, tag)
                 if idx + 1 < ticks:
                     time.sleep(0.012)
             return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'} ({ticks} ticks)")

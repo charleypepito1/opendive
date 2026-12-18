@@ -29,12 +29,14 @@ from opendive_protocol.events import AbortRequestEvent
 OPENDIVE_SYNTHETIC_EVENT_TAG: int = 0x4F444956  # ASCII "ODIV"
 LLMHF_INJECTED: int = 0x00000001  # Windows WH_MOUSE_LL bit 0
 LLMHF_LOWER_IL_INJECTED: int = 0x00000002  # Windows WH_MOUSE_LL bit 1
+LLKHF_LOWER_IL_INJECTED: int = 0x00000002  # Windows WH_KEYBOARD_LL bit 1
 LLKHF_INJECTED: int = 0x00000010  # Windows WH_KEYBOARD_LL injected flag
 CG_EVENT_SOURCE_STATE_PRIVATE: int = -1  # macOS kCGEventSourceStatePrivate
 CG_EVENT_TAP_OPTION_LISTEN_ONLY: int = 1  # macOS kCGEventTapOptionListenOnly
 
 DEFAULT_MOUSE_OVERRIDE_PX: int = 40
 DEFAULT_DOUBLE_ESC_WINDOW_MS: int = 400
+DEFAULT_ANCHOR_STALE_MS: float = 350.0
 DEFAULT_ESC_KEYCODES: frozenset[int] = frozenset({53, 27})  # macOS kVK_Escape=53, Win VK_ESCAPE=27
 
 AbortReason = Literal["mouse_override", "double_esc"]
@@ -68,6 +70,11 @@ class KeyEventSample:
 def is_windows_injected_mouse_flags(flags: int) -> bool:
     """Return True when Windows ``MSLLHOOKSTRUCT.flags`` marks an injected mouse event."""
     return bool(flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED))
+
+
+def is_windows_injected_key_flags(flags: int) -> bool:
+    """Return True when Windows ``KBDLLHOOKSTRUCT.flags`` marks an injected key event."""
+    return bool(flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED))
 
 
 def is_synthetic_mouse_event(
@@ -119,6 +126,7 @@ class PhysicalOverrideGuard:
         self._triggered = False
         self._abort_reason: AbortReason | None = None
         self._anchor_xy: tuple[float, float] | None = None
+        self._last_physical_ms: float | None = None
         self._last_esc_ms: float | None = None
         self._ignored_synthetic_count = 0
         self._last_trigger_latency_ms: float | None = None
@@ -186,6 +194,7 @@ class PhysicalOverrideGuard:
         with self._lock:
             self._active = bool(active)
             self._anchor_xy = (float(anchor[0]), float(anchor[1])) if (active and anchor) else None
+            self._last_physical_ms = None
             self._last_esc_ms = None
             if active:
                 self._triggered = False
@@ -204,6 +213,7 @@ class PhysicalOverrideGuard:
         """Clear anchor, escape state, and trigger flags without changing ``active``."""
         with self._lock:
             self._anchor_xy = None
+            self._last_physical_ms = None
             self._last_esc_ms = None
             self._triggered = False
             self._abort_reason = None
@@ -218,16 +228,24 @@ class PhysicalOverrideGuard:
                 return False
             if is_synthetic_mouse_event(sample, synthetic_tag=self._synthetic_tag):
                 self._ignored_synthetic_count += 1
-                return False
-            if self._anchor_xy is None:
                 self._anchor_xy = (sample.x, sample.y)
+                self._last_physical_ms = None
                 return False
+            if self._anchor_xy is None or (
+                self._last_physical_ms is not None
+                and (sample.timestamp_ms - self._last_physical_ms) > DEFAULT_ANCHOR_STALE_MS
+            ):
+                self._anchor_xy = (sample.x, sample.y)
+                self._last_physical_ms = sample.timestamp_ms
+                return False
+            self._last_physical_ms = sample.timestamp_ms
             distance = math.hypot(sample.x - self._anchor_xy[0], sample.y - self._anchor_xy[1])
             if distance > self._mouse_override_px:
                 self._triggered = True
                 self._active = False
                 self._abort_reason = "mouse_override"
                 self._anchor_xy = None
+                self._last_physical_ms = None
                 self._last_esc_ms = None
                 should_abort = True
 

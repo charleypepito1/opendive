@@ -327,11 +327,14 @@ def _scroll_macos_tagged(
         release(src)
 
 
-def _win_move_cursor(x: float | None, y: float | None) -> None:
-    if sys.platform == "win32" and x is not None and y is not None:
-        with contextlib.suppress(Exception):
-            ctypes.windll.user32.SetCursorPos(round(float(x)), round(float(y)))  # type: ignore[attr-defined]
-            time.sleep(0.02)
+def _win_set_cursor_tagged(x: float | None, y: float | None, *, settle_s: float = 0.0) -> None:
+    if sys.platform != "win32" or x is None or y is None:
+        return
+    u32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    u32.SetCursorPos(round(float(x)), round(float(y)))
+    u32.mouse_event(0x0001, 0, 0, 0, ctypes.c_size_t(_mi.OPENDIVE_EVENT_TAG))
+    if settle_s > 0.0:
+        time.sleep(settle_s)
 
 
 def move_pointer(x: float, y: float) -> AdapterResult:
@@ -340,7 +343,7 @@ def move_pointer(x: float, y: float) -> AdapterResult:
     ix, iy, _LAST_AGENT_CLICK_XY = round(float(x)), round(float(y)), None
     if sys.platform == "win32":
         try:
-            ctypes.windll.user32.SetCursorPos(ix, iy)  # type: ignore[attr-defined]
+            _win_set_cursor_tagged(ix, iy)
             return AdapterResult(ok=True, code="ok", message=f"Moved pointer to ({ix}, {iy})")
         except Exception as exc:
             return AdapterResult(ok=False, code="move_error", message=f"Move pointer failed: {exc}")
@@ -356,13 +359,12 @@ def click_point(x: float, y: float, *, button: str = "left", clicks: int = 1) ->
     btn, count = button.strip().lower(), max(1, min(3, int(clicks)))
     if sys.platform == "win32":
         try:
-            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-            user32.SetCursorPos(ix, iy)
-            time.sleep(0.02)
+            user32, tag = ctypes.windll.user32, ctypes.c_size_t(_mi.OPENDIVE_EVENT_TAG)  # type: ignore[attr-defined]
+            _win_set_cursor_tagged(ix, iy, settle_s=0.02)
             down_flag, up_flag = (0x0008, 0x0010) if btn == "right" else (0x0002, 0x0004)
             for idx in range(count):
-                user32.mouse_event(down_flag, 0, 0, 0, 0)
-                user32.mouse_event(up_flag, 0, 0, 0, 0)
+                user32.mouse_event(down_flag, 0, 0, 0, tag)
+                user32.mouse_event(up_flag, 0, 0, 0, tag)
                 if idx + 1 < count:
                     time.sleep(0.06)
             _LAST_AGENT_CLICK_XY = (float(ix), float(iy))
@@ -388,18 +390,16 @@ def press_hotkey(combo: str) -> AdapterResult:
         return AdapterResult(ok=False, code="invalid_key", message="Empty key combo")
     restore_non_hud_focus()
     if sys.platform == "win32":
-        vks: list[int] = []
-        for p in parts:
-            if (vk := _resolve_win_vk(p)) is None:
-                return AdapterResult(ok=False, code="unknown_key", message=f"Unsupported key: {p}")
-            vks.append(vk)
+        if bad := next((p for p in parts if _resolve_win_vk(p) is None), None):
+            return AdapterResult(ok=False, code="unknown_key", message=f"Unsupported key: {bad}")
+        vks = [vk for p in parts if (vk := _resolve_win_vk(p)) is not None]
         try:
-            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            user32, tag = ctypes.windll.user32, ctypes.c_size_t(_mi.OPENDIVE_EVENT_TAG)  # type: ignore[attr-defined]
             for vk in vks:
-                user32.keybd_event(vk, 0, 0, 0)
+                user32.keybd_event(vk, 0, 0, tag)
             time.sleep(0.02)
             for vk in reversed(vks):
-                user32.keybd_event(vk, 0, 0x0002, 0)
+                user32.keybd_event(vk, 0, 0x0002, tag)
             return AdapterResult(ok=True, code="ok", message=f"Pressed {combo}")
         except Exception as exc:
             return AdapterResult(ok=False, code="hotkey_error", message=f"Hotkey failed: {exc}")
@@ -414,7 +414,8 @@ def scroll_with_focus_restore(direction: str = "down", amount: int = 360, *, x: 
     sx, sy = _resolve_safe_scroll_point(x, y) or (None, None)
     if sys.platform == "darwin":
         return _run_macos_action("scroll_error", "Scroll", lambda: _scroll_macos_tagged(direction, amount, x=sx, y=sy))
-    _win_move_cursor(sx, sy)
+    with contextlib.suppress(Exception):
+        _win_set_cursor_tagged(sx, sy, settle_s=0.02)
     return scroll_viewport(direction, amount)
 
 
@@ -425,7 +426,8 @@ def slow_scroll(
     """Smoothly scroll down/up over several beats with instant abort."""
     restore_non_hud_focus()
     sx, sy = _resolve_safe_scroll_point(None, None) or (None, None)
-    _win_move_cursor(sx, sy)
+    with contextlib.suppress(Exception):
+        _win_set_cursor_tagged(sx, sy, settle_s=0.02)
     n_steps, delay, completed = max(1, min(40, int(steps))), max(0.05, min(2.0, float(interval_s))), 0
     for idx in range(n_steps):
         if abort_check is not None and abort_check():

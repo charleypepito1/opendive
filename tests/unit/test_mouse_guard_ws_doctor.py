@@ -399,3 +399,64 @@ def test_doctor_fails_on_forbidden_dependency_or_moonshine_onnx(tmp_path: Path) 
     models_chk = report.get_check("models_cache")
     assert lic_chk is not None and lic_chk.status == "fail"
     assert models_chk is not None and models_chk.status == "fail"
+
+
+def test_windows_ll_hook_samples_and_synthetic_reanchor_prevent_self_abort() -> None:
+    from opendive_mcp.mouse_guard import LLKHF_INJECTED, LLMHF_LOWER_IL_INJECTED
+    from opendive_mcp.mouse_hook import (
+        VK_ESCAPE,
+        WM_KEYDOWN,
+        WM_MOUSEMOVE,
+        key_sample_from_win32_ll,
+        mouse_sample_from_win32_ll,
+    )
+
+    aborts: list[str] = []
+    guard = PhysicalOverrideGuard(on_abort=aborts.append, mouse_override_px=40)
+    guard.activate()
+
+    # Initial physical mouse sample at (100, 100) establishes anchor.
+    s0 = mouse_sample_from_win32_ll(wparam=WM_MOUSEMOVE, x=100, y=100, flags=0, extra_info=0, timestamp_ms=10.0)
+    assert s0 is not None and s0.is_injected is False
+    assert guard.handle_mouse_event(s0) is False
+
+    # OpenDive moves/clicks far away at (1200, 700) via injected event (LLMHF_INJECTED + tag).
+    # Must NOT self-abort AND must re-anchor so a tiny 3 px sensor jitter at (1203, 700) does NOT abort!
+    syn_move = mouse_sample_from_win32_ll(
+        wparam=WM_MOUSEMOVE, x=1200, y=700, flags=LLMHF_INJECTED,
+        extra_info=OPENDIVE_SYNTHETIC_EVENT_TAG, timestamp_ms=20.0,
+    )
+    syn_click = mouse_sample_from_win32_ll(
+        wparam=0x0201, x=1200, y=700, flags=LLMHF_LOWER_IL_INJECTED,
+        extra_info=OPENDIVE_SYNTHETIC_EVENT_TAG, timestamp_ms=25.0,
+    )
+    assert syn_move is not None and syn_move.is_injected is True
+    assert syn_click is not None and syn_click.is_injected is True
+    assert guard.handle_mouse_event(syn_move) is False
+    assert guard.handle_mouse_event(syn_click) is False
+    assert guard.ignored_synthetic_count == 2
+
+    # Tiny physical mouse jitter (3 px) after synthetic jump must NOT trigger mouse_override.
+    jitter = mouse_sample_from_win32_ll(wparam=WM_MOUSEMOVE, x=1203, y=700, flags=0, extra_info=0, timestamp_ms=35.0)
+    assert jitter is not None and guard.handle_mouse_event(jitter) is False
+    assert aborts == []
+
+    # After a >350 ms idle gap (e.g. silent SetCursorPos by external tool), a 1 px jitter re-anchors instead of aborting.
+    post_gap = mouse_sample_from_win32_ll(wparam=WM_MOUSEMOVE, x=300, y=300, flags=0, extra_info=0, timestamp_ms=500.0)
+    assert post_gap is not None and guard.handle_mouse_event(post_gap) is False
+    assert aborts == []
+
+    # Real physical drag > 40 px from the re-anchored point triggers mouse_override immediately.
+    drag = mouse_sample_from_win32_ll(wparam=WM_MOUSEMOVE, x=360, y=300, flags=0, extra_info=0, timestamp_ms=512.0)
+    assert drag is not None and guard.handle_mouse_event(drag) is True
+    assert aborts == ["mouse_override"]
+
+    # Assistive tolerance drops physical WM_MOUSEMOVE; key_sample filters non-Esc & flags injected Esc.
+    assert mouse_sample_from_win32_ll(
+        wparam=WM_MOUSEMOVE, x=10, y=10, flags=0, extra_info=0, timestamp_ms=600.0, assistive_pointer_tolerance=True
+    ) is None
+    assert key_sample_from_win32_ll(wparam=WM_KEYDOWN, vk_code=0x41, flags=0, timestamp_ms=600.0) is None
+    k_inj = key_sample_from_win32_ll(wparam=WM_KEYDOWN, vk_code=VK_ESCAPE, flags=LLKHF_INJECTED, timestamp_ms=610.0)
+    k_real = key_sample_from_win32_ll(wparam=WM_KEYDOWN, vk_code=VK_ESCAPE, flags=0, timestamp_ms=620.0)
+    assert k_inj is not None and k_inj.is_injected is True
+    assert k_real is not None and k_real.is_injected is False

@@ -2,23 +2,83 @@
 
 Implements pre-flight kill-switch verification (refusing Live/Drive start if the OS
 hook cannot attach) and stuck-modifier/button cleanup on abort.
+
+On Windows, installs passive listen-only ``WH_MOUSE_LL`` + ``WH_KEYBOARD_LL`` hooks on a
+dedicated Win32 message-loop thread so synthetic/injected pointer events (``LLMHF_INJECTED``,
+``LLMHF_LOWER_IL_INJECTED``, or ``OPENDIVE_SYNTHETIC_EVENT_TAG``) re-anchor the guard instead
+of falsely triggering ``mouse_override``.
 """
 
 from __future__ import annotations
 
 import contextlib
 import ctypes
+import queue
 import sys
 import threading
 import time
 from dataclasses import dataclass
+from typing import Any
 
 from opendive_mcp.mouse_guard import (
+    OPENDIVE_SYNTHETIC_EVENT_TAG,
     KeyEventSample,
     MouseEventSample,
     PhysicalOverrideGuard,
     check_macos_input_monitoring,
+    is_windows_injected_key_flags,
+    is_windows_injected_mouse_flags,
 )
+
+WH_KEYBOARD_LL: int = 13
+WH_MOUSE_LL: int = 14
+HC_ACTION: int = 0
+WM_QUIT: int = 0x0012
+WM_KEYDOWN: int = 0x0100
+WM_SYSKEYDOWN: int = 0x0104
+WM_MOUSEMOVE: int = 0x0200
+PM_NOREMOVE: int = 0x0000
+VK_ESCAPE: int = 0x1B
+
+_LRESULT = ctypes.c_ssize_t
+_WPARAM = ctypes.c_size_t
+_LPARAM = ctypes.c_ssize_t
+_ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+class _MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [
+        ("pt", _POINT),
+        ("mouseData", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("time", ctypes.c_uint32),
+        ("dwExtraInfo", _ULONG_PTR),
+    ]
+
+
+class _KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [
+        ("vkCode", ctypes.c_uint32),
+        ("scanCode", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("time", ctypes.c_uint32),
+        ("dwExtraInfo", _ULONG_PTR),
+    ]
+
+
+class _MSG(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", ctypes.c_void_p),
+        ("message", ctypes.c_uint),
+        ("wParam", _WPARAM),
+        ("lParam", _LPARAM),
+        ("time", ctypes.c_uint32),
+        ("pt", _POINT),
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +90,55 @@ class HookStatus:
     reason: str = ""
 
 
+def mouse_sample_from_win32_ll(
+    *,
+    wparam: int,
+    x: int,
+    y: int,
+    flags: int,
+    extra_info: int,
+    timestamp_ms: float,
+    assistive_pointer_tolerance: bool = False,
+    synthetic_tag: int = OPENDIVE_SYNTHETIC_EVENT_TAG,
+) -> MouseEventSample | None:
+    """Convert one ``WH_MOUSE_LL`` event into a ``MouseEventSample`` or ``None`` if ignored."""
+    injected = is_windows_injected_mouse_flags(flags) or (extra_info == synthetic_tag)
+    if injected:
+        return MouseEventSample(
+            x=float(x),
+            y=float(y),
+            timestamp_ms=timestamp_ms,
+            is_injected=True,
+            event_source_user_data=int(extra_info),
+        )
+    if wparam == WM_MOUSEMOVE and not assistive_pointer_tolerance:
+        return MouseEventSample(
+            x=float(x),
+            y=float(y),
+            timestamp_ms=timestamp_ms,
+            is_injected=False,
+            event_source_user_data=int(extra_info),
+        )
+    return None
+
+
+def key_sample_from_win32_ll(
+    *,
+    wparam: int,
+    vk_code: int,
+    flags: int,
+    timestamp_ms: float,
+) -> KeyEventSample | None:
+    """Convert one ``WH_KEYBOARD_LL`` Escape key-down into a ``KeyEventSample`` or ``None``."""
+    if wparam not in (WM_KEYDOWN, WM_SYSKEYDOWN) or vk_code != VK_ESCAPE:
+        return None
+    return KeyEventSample(
+        keycode=VK_ESCAPE,
+        timestamp_ms=timestamp_ms,
+        is_injected=is_windows_injected_key_flags(flags),
+    )
+
+
 def release_all_modifiers() -> bool:
     """Best-effort release of any potentially held modifier keys/buttons on abort."""
     if sys.platform == "win32":
@@ -37,7 +146,7 @@ def release_all_modifiers() -> bool:
             user32 = ctypes.windll.user32  # type: ignore[attr-defined]
             keyeventf_keyup = 0x0002
             for vk in (0x10, 0x11, 0x12, 0x5B, 0x5C):  # Shift, Ctrl, Alt, LWin, RWin
-                user32.keybd_event(vk, 0, keyeventf_keyup, 0)
+                user32.keybd_event(vk, 0, keyeventf_keyup, ctypes.c_size_t(OPENDIVE_SYNTHETIC_EVENT_TAG))
             return True
     elif sys.platform == "darwin":
         with contextlib.suppress(Exception):
@@ -72,6 +181,10 @@ class LiveInputGuard:
         self.assistive_pointer_tolerance = assistive_pointer_tolerance
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
+        self._dispatch_thread: threading.Thread | None = None
+        self._event_q: queue.SimpleQueue[tuple[str, Any] | None] = queue.SimpleQueue()
+        self._win_tid: int = 0
+        self._win_hooks_attached: bool = False
         self._status = HookStatus(attached=False, backend="none", reason="not_started")
 
     @property
@@ -95,6 +208,9 @@ class LiveInputGuard:
 
     def start(self, *, require_attached: bool = False) -> HookStatus:
         """Start the passive background listener; raise RuntimeError if required and unavailable."""
+        if self._thread is not None and self._thread.is_alive() and self._status.attached:
+            return self._status
+
         pf = self.preflight()
         if not pf.attached:
             self._status = pf
@@ -104,52 +220,170 @@ class LiveInputGuard:
 
         self._stop_evt.clear()
         if sys.platform == "win32":
+            self._win_tid = 0
+            self._win_hooks_attached = False
+            ready_evt = threading.Event()
+            self._dispatch_thread = threading.Thread(
+                target=self._run_dispatch_loop, name="opendive-input-dispatch", daemon=True
+            )
+            self._dispatch_thread.start()
             self._thread = threading.Thread(
-                target=self._run_windows_poll_loop, name="opendive-input-guard", daemon=True
+                target=self._run_windows_ll_hooks,
+                args=(ready_evt,),
+                name="opendive-input-guard",
+                daemon=True,
             )
             self._thread.start()
-            self._status = HookStatus(attached=True, backend="windows_ll_poll", reason="running")
+            ready_evt.wait(timeout=1.5)
+            if self._win_hooks_attached:
+                self._status = HookStatus(attached=True, backend="windows_ll_hook", reason="running")
+            else:
+                self._status = HookStatus(
+                    attached=False,
+                    backend="windows_ll_hook",
+                    reason="SetWindowsHookExW(WH_MOUSE_LL/WH_KEYBOARD_LL) failed to attach",
+                )
+                if require_attached:
+                    self.stop()
+                    raise RuntimeError(f"KillSwitch hook refused start: {self._status.reason}")
         else:
             self._status = HookStatus(attached=True, backend=pf.backend, reason="armed")
         return self._status
 
-    def _run_windows_poll_loop(self) -> None:
-        """Lightweight non-swallowing Windows Escape + cursor movement monitor."""
+    def _run_dispatch_loop(self) -> None:
+        """Process queued hook samples off the Win32 LL hook thread to avoid hook timeouts."""
+        while True:
+            item = self._event_q.get()
+            if item is None:
+                break
+            kind, sample = item
+            with contextlib.suppress(Exception):
+                if kind == "mouse":
+                    self.guard.handle_mouse_event(sample)
+                elif kind == "key":
+                    self.guard.handle_key_event(sample)
+
+    def _run_windows_ll_hooks(self, ready_evt: threading.Event) -> None:
+        """Install passive Win32 ``WH_MOUSE_LL`` + ``WH_KEYBOARD_LL`` hooks on a message loop."""
+        h_mouse: Any = None
+        h_kbd: Any = None
+        user32: Any = None
         try:
+            winfunctype = getattr(ctypes, "WINFUNCTYPE", None)
+            if winfunctype is None:
+                ready_evt.set()
+                return
             user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
 
-            class _POINT(ctypes.Structure):
-                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+            hook_proc_t = winfunctype(_LRESULT, ctypes.c_int, _WPARAM, _LPARAM)
+            user32.SetWindowsHookExW.argtypes = [ctypes.c_int, hook_proc_t, ctypes.c_void_p, ctypes.c_uint32]
+            user32.SetWindowsHookExW.restype = ctypes.c_void_p
+            user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, _WPARAM, _LPARAM]
+            user32.CallNextHookEx.restype = _LRESULT
+            user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+            user32.UnhookWindowsHookEx.restype = ctypes.c_int
+            user32.GetMessageW.argtypes = [ctypes.POINTER(_MSG), ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
+            user32.GetMessageW.restype = ctypes.c_int
+            user32.PeekMessageW.argtypes = [ctypes.POINTER(_MSG), ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint]
+            user32.PeekMessageW.restype = ctypes.c_int
+            kernel32.GetCurrentThreadId.argtypes = []
+            kernel32.GetCurrentThreadId.restype = ctypes.c_uint32
+            kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+            kernel32.GetModuleHandleW.restype = ctypes.c_void_p
 
-            pt = _POINT()
-            esc_was_down = False
-            while not self._stop_evt.is_set():
-                now_ms = time.monotonic() * 1000.0
-                if self.guard.active:
-                    esc_down = bool(user32.GetAsyncKeyState(0x1B) & 0x8000)
-                    if esc_down and not esc_was_down:
-                        self.guard.handle_key_event(KeyEventSample(keycode=27, timestamp_ms=now_ms))
-                    esc_was_down = esc_down
-                    if not self.assistive_pointer_tolerance and user32.GetCursorPos(ctypes.byref(pt)):
-                        self.guard.handle_mouse_event(
-                            MouseEventSample(x=float(pt.x), y=float(pt.y), timestamp_ms=now_ms)
+            msg = _MSG()
+            user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_NOREMOVE)
+            self._win_tid = int(kernel32.GetCurrentThreadId())
+
+            def _mouse_cb(n_code: int, w_param: int, l_param: int) -> int:
+                if n_code == HC_ACTION and l_param and self.guard.active:
+                    with contextlib.suppress(Exception):
+                        info = ctypes.cast(l_param, ctypes.POINTER(_MSLLHOOKSTRUCT)).contents
+                        sample = mouse_sample_from_win32_ll(
+                            wparam=int(w_param),
+                            x=int(info.pt.x),
+                            y=int(info.pt.y),
+                            flags=int(info.flags),
+                            extra_info=int(info.dwExtraInfo),
+                            timestamp_ms=time.monotonic() * 1000.0,
+                            assistive_pointer_tolerance=self.assistive_pointer_tolerance,
                         )
-                else:
-                    esc_was_down = False
-                self._stop_evt.wait(0.02)
+                        if sample is not None:
+                            self._event_q.put(("mouse", sample))
+                return int(user32.CallNextHookEx(None, n_code, w_param, l_param))
+
+            def _kbd_cb(n_code: int, w_param: int, l_param: int) -> int:
+                if n_code == HC_ACTION and l_param and self.guard.active:
+                    with contextlib.suppress(Exception):
+                        info = ctypes.cast(l_param, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
+                        sample = key_sample_from_win32_ll(
+                            wparam=int(w_param),
+                            vk_code=int(info.vkCode),
+                            flags=int(info.flags),
+                            timestamp_ms=time.monotonic() * 1000.0,
+                        )
+                        if sample is not None:
+                            self._event_q.put(("key", sample))
+                return int(user32.CallNextHookEx(None, n_code, w_param, l_param))
+
+            mouse_proc = hook_proc_t(_mouse_cb)
+            kbd_proc = hook_proc_t(_kbd_cb)
+
+            h_mouse = user32.SetWindowsHookExW(WH_MOUSE_LL, mouse_proc, None, 0)
+            if not h_mouse:
+                h_mod = kernel32.GetModuleHandleW(None)
+                h_mouse = user32.SetWindowsHookExW(WH_MOUSE_LL, mouse_proc, h_mod, 0)
+            h_kbd = user32.SetWindowsHookExW(WH_KEYBOARD_LL, kbd_proc, None, 0)
+            if not h_kbd:
+                h_mod = kernel32.GetModuleHandleW(None)
+                h_kbd = user32.SetWindowsHookExW(WH_KEYBOARD_LL, kbd_proc, h_mod, 0)
+
+            self._win_hooks_attached = bool(h_mouse and h_kbd)
+            ready_evt.set()
+            if not (h_mouse or h_kbd):
+                return
+
+            while not self._stop_evt.is_set():
+                res = int(user32.GetMessageW(ctypes.byref(msg), None, 0, 0))
+                if res <= 0:
+                    break
         except Exception:
-            return
+            ready_evt.set()
+        finally:
+            if user32 is not None:
+                if h_mouse:
+                    with contextlib.suppress(Exception):
+                        user32.UnhookWindowsHookEx(h_mouse)
+                if h_kbd:
+                    with contextlib.suppress(Exception):
+                        user32.UnhookWindowsHookEx(h_kbd)
 
     def stop(self) -> None:
         self._stop_evt.set()
-        if self._thread is not None and self._thread is not threading.current_thread():
+        if sys.platform == "win32" and self._win_tid:
+            with contextlib.suppress(Exception):
+                user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+                user32.PostThreadMessageW.argtypes = [ctypes.c_uint32, ctypes.c_uint, _WPARAM, _LPARAM]
+                user32.PostThreadMessageW.restype = ctypes.c_int
+                user32.PostThreadMessageW(self._win_tid, WM_QUIT, 0, 0)
+        if self._thread is not None and self._thread.is_alive() and self._thread is not threading.current_thread():
             self._thread.join(timeout=1.0)
         self._thread = None
+        if self._dispatch_thread is not None:
+            self._event_q.put(None)
+            if self._dispatch_thread.is_alive() and self._dispatch_thread is not threading.current_thread():
+                self._dispatch_thread.join(timeout=1.0)
+        self._dispatch_thread = None
+        self._win_tid = 0
+        self._win_hooks_attached = False
         self.guard.deactivate()
 
 
 __all__ = [
     "HookStatus",
     "LiveInputGuard",
+    "key_sample_from_win32_ll",
+    "mouse_sample_from_win32_ll",
     "release_all_modifiers",
 ]
