@@ -110,3 +110,68 @@
   font: 11.5px/1 var(--mono);
   white-space: nowrap;
 }
+
+/* OpenDive v3.5 Bone Plate #skill-toast (GPT-6.3 Astra Spec: 0px corners, zero shadow/blur/glow). */
+#skill-toast {
+  display: flex; flex-direction: column; width: min(512px, 100% - 8px); height: 100px; min-height: 100px;
+  background: #111111; border: 1px solid #0c0c0c; border-radius: 0;
+  box-shadow: none; backdrop-filter: none; filter: none; animation: none; transition: none;
+}
+.skill-plate {
+  display: flex; flex-direction: column; justify-content: center; gap: 3px;
+  height: 56px; padding: 0 16px; background: #e8e6e3; color: #0c0c0c;
+}
+.skill-eyebrow {
+  font: 600 10.5px/12px var(--mono); letter-spacing: 0.10em; text-transform: uppercase;
+  color: #0c0c0c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.skill-rule {
+  font: 600 14px/18px var(--font); color: #0c0c0c;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.skill-shortcut { font: 600 13px/18px var(--mono); color: #0c0c0c; }
+.skill-tray {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  height: 42px; padding: 0 16px; background: #111111;
+  border-top: 1px solid #0c0c0c; border-left: 3px solid #e0a33b;
+}
+#skill-toast[data-provenance="USER_OVERRIDE"] .skill-tray { border-left-color: #e0a33b; }
+#skill-toast[data-provenance="SHADOW_VERIFIED"] .skill-tray,
+#skill-toast[data-provenance="VOICE_REPAIR"] .skill-tray,
+#skill-toast[data-provenance="IDLE_REFLECTOR"] .skill-tray { border-left-color: #e8e6e3; }
+.skill-provenance {
+  font: 600 10.5px/12px var(--mono); letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--tx-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.skill-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
+#btn-skill-save, #btn-skill-dismiss, #btn-skill-undo {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 26px; border-radius: 0; box-shadow: none; flex: none;
+}
+#btn-skill-save { width: 64px; background: #e8e6e3; border: 1px solid #e8e6e3; color: #0c0c0c; font-weight: 600; }
+#btn-skill-save:hover:not(:disabled) { background: #e0a33b; border-color: #e0a33b; color: #0c0c0c; }
+#btn-skill-save:active:not(:disabled) { background: #0c0c0c; border-color: #e0a33b; color: #e0a33b; }
+#btn-skill-dismiss { width: 80px; background: #111111; border: 1px solid #e8e6e3; color: #e8e6e3; font-weight: 500; }
+#btn-skill-dismiss:hover:not(:disabled) { background: #e8e6e3; border-color: #e8e6e3; color: #0c0c0c; }
+#btn-skill-dismiss:active:not(:disabled) { background: #111111; border-color: #e0a33b; color: #e0a33b; }
+#skill-toast[data-pending="true"] button,
+#skill-toast button:disabled { opacity: 0.45; pointer-events: none; cursor: default; }
+#skill-toast[data-error="true"] .skill-tray { border-left-color: #f0705a; }
+#skill-toast[data-error="true"] .skill-provenance { color: #f0705a; }
+#skill-toast[data-variant="receipt"] {
+  height: 40px; min-height: 40px; flex-direction: row; align-items: center;
+  background: #111111; border: 1px solid #0c0c0c;
+}
+#skill-toast[data-variant="receipt"] .skill-plate,
+#skill-toast[data-variant="receipt"] .skill-tray { display: none; }
+.skill-receipt {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; height: 38px; padding: 0 12px; background: #111111; border-left: 3px solid #e8e6e3;
+}
+.skill-receipt-text {
+  min-width: 0; flex: 1; font: 500 13px/18px var(--font); color: #e8e6e3;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#btn-skill-undo { width: 64px; background: #111111; border: 1px solid #e8e6e3; color: #e8e6e3; font-weight: 500; }
+#btn-skill-undo:hover:not(:disabled) { background: #e8e6e3; border-color: #e8e6e3; color: #0c0c0c; }
+#btn-skill-undo:active:not(:disabled) { background: #111111; border-color: #e0a33b; color: #e0a33b; }

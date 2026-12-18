@@ -49,6 +49,7 @@ class OutcomeCode(StrEnum):
     ALREADY_TRUE = "already_true"
     TOOL_ERROR = "tool_error"
     VERIFIED_TRANSITION = "verified_transition"
+    VERIFIED_WEBMCP_RETURN = "verified_webmcp_return"
     READBACK_MISSING = "readback_missing"
     TARGET_STALE = "target_stale"
     NO_PERMISSION = "no_permission"
@@ -160,7 +161,11 @@ class WhylineLog:
                 reason_code=WhylineReasonCode.UNKNOWN, evidence_fields={"matched_receipts": 0},
             )
         for receipt in reversed(matches):
-            if receipt.outcome not in {OutcomeCode.VERIFIED_TRANSITION, OutcomeCode.ALREADY_TRUE}:
+            if receipt.outcome not in {
+                OutcomeCode.VERIFIED_TRANSITION,
+                OutcomeCode.VERIFIED_WEBMCP_RETURN,
+                OutcomeCode.ALREADY_TRUE,
+            }:
                 return receipt
         return matches[-1]
 
@@ -222,7 +227,11 @@ class OutcomeLedger:
 
     def summary(self) -> dict[str, Any]:
         total = self.total()
-        verified = self._counts[OutcomeCode.VERIFIED_TRANSITION] + self._counts[OutcomeCode.ALREADY_TRUE]
+        verified = (
+            self._counts[OutcomeCode.VERIFIED_TRANSITION]
+            + self._counts[OutcomeCode.VERIFIED_WEBMCP_RETURN]
+            + self._counts[OutcomeCode.ALREADY_TRUE]
+        )
         return {
             "counts": {code.value: self._counts[code] for code in OutcomeCode},
             "total": total,
@@ -326,8 +335,93 @@ class RoiChangeGate:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class WebMcpVerificationResult:
+    """Verification outcome for headless WebMCP executeTool() returns (zero pixel diff ok)."""
+
+    outcome: OutcomeCode
+    verified: bool
+    requires_confirmation: bool
+    reason: str
+    roi_mad: float = 0.0
+    untrusted_content_hint: bool = False
+    evidence_fields: dict[str, str | int | float | bool | None] = field(default_factory=dict)
+
+
+def verify_webmcp_result(
+    result_payload: Any,
+    *,
+    consequential_hint: bool = False,
+    untrusted_content_hint: bool = False,
+    roi_mad: float = 0.0,
+) -> WebMcpVerificationResult:
+    """Verify a headless WebMCP tool return without requiring visible pixel change (`roi_mad == 0`).
+
+    Preserves ``requires_confirmation=True`` whenever ``consequential_hint`` or
+    ``untrusted_content_hint`` is declared (either as an argument or on payload annotations).
+    """
+    payload_consequential = False
+    payload_untrusted = False
+    if isinstance(result_payload, Mapping):
+        ann = result_payload.get("annotations")
+        ann_map = ann if isinstance(ann, Mapping) else {}
+        payload_consequential = bool(
+            ann_map.get("consequentialHint")
+            or result_payload.get("consequentialHint")
+            or result_payload.get("consequential_hint")
+        )
+        payload_untrusted = bool(
+            ann_map.get("untrustedContentHint")
+            or result_payload.get("untrustedContentHint")
+            or result_payload.get("untrusted_content_hint")
+        )
+    eff_consequential = bool(consequential_hint or payload_consequential)
+    eff_untrusted = bool(untrusted_content_hint or payload_untrusted)
+    requires_confirmation = eff_consequential or eff_untrusted
+
+    outcome = OutcomeCode.VERIFIED_WEBMCP_RETURN
+    verified = True
+    reason = "verified_webmcp_return"
+    if result_payload is None:
+        outcome, verified, reason = OutcomeCode.READBACK_MISSING, False, "empty_webmcp_payload"
+    elif isinstance(result_payload, bool):
+        if not result_payload:
+            outcome, verified, reason = OutcomeCode.TOOL_ERROR, False, "webmcp_tool_returned_false"
+    elif isinstance(result_payload, Mapping):
+        if result_payload.get("ok") is False or result_payload.get("isError") is True or result_payload.get("error"):
+            outcome, verified, reason = OutcomeCode.TOOL_ERROR, False, "webmcp_tool_error"
+        elif not result_payload:
+            outcome, verified, reason = OutcomeCode.READBACK_MISSING, False, "empty_webmcp_payload"
+    elif isinstance(result_payload, str):
+        if not result_payload.strip():
+            outcome, verified, reason = OutcomeCode.READBACK_MISSING, False, "empty_webmcp_payload"
+    elif isinstance(result_payload, (list, tuple)) and not result_payload:
+        outcome, verified, reason = OutcomeCode.READBACK_MISSING, False, "empty_webmcp_payload"
+
+    raw_evidence: dict[str, Any] = {
+        "roi_mad": float(roi_mad),
+        "consequential_hint": eff_consequential,
+        "untrusted_content_hint": eff_untrusted,
+        "requires_confirmation": requires_confirmation,
+    }
+    if isinstance(result_payload, Mapping):
+        for k, v in result_payload.items():
+            if isinstance(v, (bool, int, float, str)):
+                raw_evidence[f"wm_{k}"] = v
+    return WebMcpVerificationResult(
+        outcome=outcome,
+        verified=verified,
+        requires_confirmation=requires_confirmation,
+        reason=reason,
+        roi_mad=float(roi_mad),
+        untrusted_content_hint=eff_untrusted,
+        evidence_fields=sanitize_evidence_fields(raw_evidence),
+    )
+
+
 __all__ = [
     "OutcomeCode", "OutcomeEntry", "OutcomeLedger", "RoiChangeGate",
-    "VisualVerificationResult", "WhylineLog", "WhylineReasonCode",
-    "WhylineReceipt", "sanitize_evidence_fields", "verify_visual_transition",
+    "VisualVerificationResult", "WebMcpVerificationResult", "WhylineLog",
+    "WhylineReasonCode", "WhylineReceipt", "sanitize_evidence_fields",
+    "verify_visual_transition", "verify_webmcp_result",
 ]

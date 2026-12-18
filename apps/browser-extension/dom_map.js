@@ -81,11 +81,12 @@ function captureDomMapInPage(options = {}) {
   const prevSigs = !opts.resetDelta && win.__odLastDomSigs instanceof Set ? win.__odLastDomSigs : null;
   let visited = 0;
 
-  const addTool = (name, desc, source, schema) => {
+  const addTool = (name, desc, source, schema, ann) => {
     const clean = norm(name, 64);
     if (!clean || webmcpSeen.has(clean.toLowerCase())) return;
     webmcpSeen.add(clean.toLowerCase());
-    webmcpTools.push({ name: clean, description: norm(desc, 160), source, inputSchema: schema || null });
+    const cHint = Boolean(ann?.consequentialHint ?? ann?.consequential_hint), uHint = Boolean(ann?.untrustedContentHint ?? ann?.untrusted_content_hint);
+    webmcpTools.push({ name: clean, description: norm(desc, 160), source, inputSchema: schema || null, consequential_hint: cHint, untrusted_content_hint: uHint, requires_confirmation: cHint || uHint });
   };
   const formSchema = (el) => {
     const properties = {}, required = [];
@@ -184,12 +185,12 @@ function captureDomMapInPage(options = {}) {
   };
 
   const nav = win.navigator || (typeof navigator !== "undefined" ? navigator : null);
-  if (nav?.modelContext) {
+  for (const [mc, src] of [[doc.modelContext, "document.modelContext"], [nav?.modelContext, "navigator.modelContext"]]) {
+    if (!mc) continue;
     try {
-      const mc = nav.modelContext;
       const raw = typeof mc.getTools === "function" ? mc.getTools() : typeof mc.listTools === "function" ? mc.listTools() : mc.tools;
       const list = Array.isArray(raw) ? raw : (raw && typeof raw[Symbol.iterator] === "function" && typeof raw.then !== "function") ? Array.from(raw) : [];
-      for (const t of list) if (t && typeof t === "object" && t.name) addTool(t.name, t.description || "", "navigator.modelContext", t.inputSchema || t.parameters || null);
+      for (const t of list) if (t && typeof t === "object" && t.name) addTool(t.name, t.description || "", src, t.inputSchema || t.parameters || null, t.annotations || t);
     } catch { /* ignore modelContext errors */ }
   }
 
@@ -197,6 +198,12 @@ function captureDomMapInPage(options = {}) {
   if (root) walk(root, doc, win, 0, 0, [], [], false, false, 0);
   if (visited <= 1 && typeof doc.querySelectorAll === "function") {
     for (const el of doc.querySelectorAll(FALLBACK_SEL) || []) if (!isOwn(el)) recordEl(el, doc, 0, 0, [], tagOf(el), isDialogEl(el));
+  }
+  const wmCache = opts.webmcpCache || win.__odWebMcpCache || (globalThis.OpenDiveWebMcpCache ? (win.__odWebMcpCache = new globalThis.OpenDiveWebMcpCache.WebMcpSchemaCache()) : null);
+  const pageHref = String((win.location || globalThis.location || {}).href || "");
+  if (wmCache && pageHref) {
+    if (webmcpTools.length) wmCache.set(pageHref, webmcpTools);
+    else for (const ct of wmCache.get(pageHref) || []) addTool(ct.name, ct.description, ct.source, ct.inputSchema, ct.annotations || ct);
   }
   win.__odLastDomSigs = curSigs;
 

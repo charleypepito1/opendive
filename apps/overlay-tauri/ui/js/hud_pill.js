@@ -146,7 +146,7 @@ function createHud(stage, client, timers = window) {
   function render() {
     stage.dataset.state = state;
     const hasHold = Boolean(planCtrl?.isHeld()), hasPlan = Boolean(planCtrl?.hasPlan()), hasSurface = Boolean(surfaceCtrl?.hasCard());
-    const v34Blocked = paused || hasHold || hasPlan || Boolean(pending) || command, v34H = v34Ctrl?.preferredHeight(v34Blocked) || 0;
+    const surfaceBlocked = paused || hasHold || hasPlan || Boolean(pending) || command, v34Blocked = surfaceBlocked || Boolean(answer) || hasSurface, v34H = v34Ctrl?.preferredHeight(v34Blocked) || 0;
     const busy = state !== "IDLE" && !finished;
     const active = busy && !paused && !pending && !hasHold && !hasPlan && !hasSurface && !feedback && !answer;
     const listening = state === "ARMED" || state === "DICTATING";
@@ -157,7 +157,7 @@ function createHud(stage, client, timers = window) {
     $("qa-card").hidden = !answer || command || !!pending || hasHold || hasPlan || hasSurface;
     $("result").hidden = !feedback || paused || !!pending || hasHold || hasPlan || hasSurface || answer || command;
     planCtrl?.render(paused);
-    surfaceCtrl?.render(v34Blocked); v34Ctrl?.render(v34Blocked);
+    surfaceCtrl?.render(surfaceBlocked); v34Ctrl?.render(v34Blocked);
     const context = pending ? text : answer && !command ? $("qa-card").getAttribute("aria-label") : "";
     $("context-strip").hidden = !context || hasHold || hasPlan || hasSurface;
     $("context-text").textContent = context;
@@ -344,8 +344,8 @@ function createHud(stage, client, timers = window) {
       case "surface_card": command = feedback = false; surfaceCtrl?.onSurfaceCard(event); break;
       case "runtime_settings": rt = { ...rt, ...event }; break;
       case "macro_suggestion": v34Ctrl?.onMacroSuggestion(event); break;
-      case "undo_result": v34Ctrl?.onUndoResult(event); break;
-      case "hotkey_conflict": v34Ctrl?.onHotkeyConflict(event); break;
+      case "skill_proposal": v34Ctrl?.onSkillProposal(event); break;
+      case "undo_result": v34Ctrl?.onUndoResult(event); break; case "hotkey_conflict": v34Ctrl?.onHotkeyConflict(event); break;
       case "tier0_flash":
       case "action_result": {
         if (event.type === "action_result" && event.status === "cancelled" && (state === "ARMED" || state === "ROUTING" || state === "EXECUTING")) return;

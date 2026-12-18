@@ -183,6 +183,9 @@
     tauriEvent?.listen("hotkey-conflict", ({ payload }) => {
       if (payload) hud.dispatchEvent({ type: "hotkey_conflict", ...payload });
     });
+    tauriEvent?.listen("skill-proposal", ({ payload }) => {
+      if (payload) hud.dispatchEvent({ type: "skill_proposal", ...payload });
+    });
     if (typeof tauriInvoke === "function") {
       Promise.resolve(tauriInvoke("get_hotkey_conflict"))
         .then(payload => { if (payload) hud.dispatchEvent({ type: "hotkey_conflict", ...payload }); })

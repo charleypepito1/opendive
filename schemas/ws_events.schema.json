@@ -958,6 +958,101 @@
       "title": "SetModeEvent",
       "type": "object"
     },
+    "SkillDecisionEvent": {
+      "additionalProperties": false,
+      "description": "User decision to save, dismiss, or undo a learned skill proposal/receipt.",
+      "properties": {
+        "decision": {
+          "enum": [
+            "save",
+            "dismiss",
+            "undo"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "skill_id": {
+          "title": "Skill Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "skill_decision",
+          "default": "skill_decision",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "skill_id",
+        "decision"
+      ],
+      "title": "SkillDecisionEvent",
+      "type": "object"
+    },
+    "SkillProposalEvent": {
+      "additionalProperties": false,
+      "description": "Non-activating Bone Plate skill proposal or quiet 2000 ms receipt on hud-pill.",
+      "properties": {
+        "app_label": {
+          "title": "App Label",
+          "type": "string"
+        },
+        "provenance": {
+          "default": "USER_OVERRIDE",
+          "enum": [
+            "USER_OVERRIDE",
+            "SHADOW_VERIFIED",
+            "VOICE_REPAIR",
+            "IDLE_REFLECTOR"
+          ],
+          "title": "Provenance",
+          "type": "string"
+        },
+        "shortcut": {
+          "default": "",
+          "title": "Shortcut",
+          "type": "string"
+        },
+        "skill_id": {
+          "title": "Skill Id",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "ttl_ms": {
+          "default": 2000,
+          "minimum": 0,
+          "title": "Ttl Ms",
+          "type": "integer"
+        },
+        "type": {
+          "const": "skill_proposal",
+          "default": "skill_proposal",
+          "title": "Type",
+          "type": "string"
+        },
+        "variant": {
+          "default": "proposal",
+          "enum": [
+            "proposal",
+            "receipt"
+          ],
+          "title": "Variant",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "skill_id",
+        "app_label",
+        "summary"
+      ],
+      "title": "SkillProposalEvent",
+      "type": "object"
+    },
     "StateChangedEvent": {
       "additionalProperties": false,
       "description": "Emitted whenever the daemon transitions between FSM states.",
@@ -1377,6 +1472,8 @@
           "revise_plan": "#/$defs/RevisePlanEvent",
           "runtime_settings": "#/$defs/RuntimeSettingsEvent",
           "set_mode": "#/$defs/SetModeEvent",
+          "skill_decision": "#/$defs/SkillDecisionEvent",
+          "skill_proposal": "#/$defs/SkillProposalEvent",
           "state_changed": "#/$defs/StateChangedEvent",
           "status_update": "#/$defs/StatusUpdateEvent",
           "surface_card": "#/$defs/SurfaceCardEvent",
@@ -1445,6 +1542,9 @@
           "$ref": "#/$defs/UndoResultEvent"
         },
         {
+          "$ref": "#/$defs/SkillProposalEvent"
+        },
+        {
           "$ref": "#/$defs/TypedCommandEvent"
         },
         {
@@ -1473,6 +1573,9 @@
         },
         {
           "$ref": "#/$defs/MacroDecisionEvent"
+        },
+        {
+          "$ref": "#/$defs/SkillDecisionEvent"
         }
       ],
       "title": "Event"

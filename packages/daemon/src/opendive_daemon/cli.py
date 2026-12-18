@@ -142,6 +142,10 @@ def build_parser() -> argparse.ArgumentParser:
     setup_p.add_argument("--secrets-stdin", action="store_true", help="Read optional JSON secrets from stdin.")
     setup_p.add_argument("--config", type=Path, default=None, help="Override config.toml output path.")
     setup_p.add_argument("--cache-dir", type=Path, default=None, help="Override model cache directory.")
+
+    from opendive_daemon.skills_cli import register_skills_subparser
+
+    register_skills_subparser(subparsers)
     return parser
 
 
@@ -403,6 +407,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(_json.dumps(report, indent=2))
         return EXIT_OK
+
+    if args.command == "skills":
+        from opendive_daemon.skills_cli import run_skills_cli
+
+        return run_skills_cli(args)
 
     parser.print_help()
     return EXIT_ERROR

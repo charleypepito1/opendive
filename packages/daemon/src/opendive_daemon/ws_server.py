@@ -43,6 +43,7 @@ from opendive_protocol.events import (
     RevisePlanEvent,
     ServerEvent,
     SetModeEvent,
+    SkillDecisionEvent,
     TypedCommandEvent,
     UpdateRuntimeSettingsEvent,
     VoiceTriggerEvent,
@@ -58,7 +59,8 @@ DEFAULT_STDIN_POLL_S = 0.02
 
 CLIENT_EVENT_TYPES: tuple[type[Any], ...] = (
     TypedCommandEvent, ConfirmDecisionEvent, AbortRequestEvent, HudFocusChangedEvent,
-    SetModeEvent, VoiceTriggerEvent, ResumeHoldEvent, RevisePlanEvent, UpdateRuntimeSettingsEvent, MacroDecisionEvent,
+    SetModeEvent, VoiceTriggerEvent, ResumeHoldEvent, RevisePlanEvent, UpdateRuntimeSettingsEvent,
+    MacroDecisionEvent, SkillDecisionEvent,
 )
 
 ClientEventCallback = Callable[[ClientEvent], Awaitable[None] | None]

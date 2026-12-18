@@ -61,6 +61,7 @@ EXPECTED_SERVER_EVENTS: frozenset[str] = frozenset(
         "runtime_settings",
         "macro_suggestion",
         "undo_result",
+        "skill_proposal",
     }
 )
 
@@ -76,6 +77,7 @@ EXPECTED_CLIENT_EVENTS: frozenset[str] = frozenset(
         "revise_plan",
         "update_runtime_settings",
         "macro_decision",
+        "skill_decision",
     }
 )
 
@@ -171,6 +173,7 @@ def test_js_client_envelopes_validate_against_frozen_schema() -> None:
         "  ws.buildWsEnvelope(13, ws.createRevisePlanEvent('task-1', 2, 'target', 'Button B'), 1734000000013),"
         "  ws.buildWsEnvelope(14, ws.createUpdateRuntimeSettingsEvent({ mic_privacy_mode: 'standby_gated', live_mode_enabled: true }), 1734000000014),"
         "  ws.buildWsEnvelope(15, ws.createMacroDecisionEvent('mac-1', 'save'), 1734000000015),"
+        "  ws.buildWsEnvelope(16, ws.createSkillDecisionEvent('sk_discord_01', 'save'), 1734000000016),"
         "];"
         "console.log(JSON.stringify(frames));"
     )
@@ -182,7 +185,7 @@ def test_js_client_envelopes_validate_against_frozen_schema() -> None:
     )
     assert result.returncode == 0, f"Node envelope emission failed: {result.stderr}"
     frames = json.loads(result.stdout)
-    assert isinstance(frames, list) and len(frames) == 15
+    assert isinstance(frames, list) and len(frames) == 16
 
     emitted_types: set[str] = set()
     for frame in frames:

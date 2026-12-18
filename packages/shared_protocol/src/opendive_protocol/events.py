@@ -296,12 +296,25 @@ class UndoResultEvent(StrictProtocolModel):
     remaining: int = Field(default=0, ge=0)
 
 
+class SkillProposalEvent(StrictProtocolModel):
+    """Non-activating Bone Plate skill proposal or quiet 2000 ms receipt on hud-pill."""
+
+    type: Literal["skill_proposal"] = "skill_proposal"
+    skill_id: str
+    app_label: str
+    summary: str
+    shortcut: str = ""
+    provenance: Literal["USER_OVERRIDE", "SHADOW_VERIFIED", "VOICE_REPAIR", "IDLE_REFLECTOR"] = "USER_OVERRIDE"
+    variant: Literal["proposal", "receipt"] = "proposal"
+    ttl_ms: int = Field(default=2000, ge=0)
+
+
 ServerEvent = Annotated[
     StateChangedEvent | AudioLevelEvent | TranscriptUpdateEvent | Tier0FlashEvent
     | OverlayHighlightEvent | OverlayClearEvent | ConfirmRequestEvent | QaAnswerEvent
     | BlindfoldStatusEvent | ActionResultEvent | ModeChangedEvent | StatusUpdateEvent
     | HoldStateEvent | PlanCardEvent | SurfaceCardEvent | RuntimeSettingsEvent
-    | MacroSuggestionEvent | UndoResultEvent,
+    | MacroSuggestionEvent | UndoResultEvent | SkillProposalEvent,
     Field(discriminator="type"),
 ]
 
@@ -391,10 +404,18 @@ class MacroDecisionEvent(StrictProtocolModel):
     decision: Literal["save", "dismiss"]
 
 
+class SkillDecisionEvent(StrictProtocolModel):
+    """User decision to save, dismiss, or undo a learned skill proposal/receipt."""
+
+    type: Literal["skill_decision"] = "skill_decision"
+    skill_id: str
+    decision: Literal["save", "dismiss", "undo"]
+
+
 ClientEvent = Annotated[
     TypedCommandEvent | ConfirmDecisionEvent | AbortRequestEvent | HudFocusChangedEvent
     | SetModeEvent | VoiceTriggerEvent | ResumeHoldEvent | RevisePlanEvent
-    | UpdateRuntimeSettingsEvent | MacroDecisionEvent,
+    | UpdateRuntimeSettingsEvent | MacroDecisionEvent | SkillDecisionEvent,
     Field(discriminator="type"),
 ]
 
@@ -403,10 +424,10 @@ WsEvent = Annotated[
     | OverlayHighlightEvent | OverlayClearEvent | ConfirmRequestEvent | QaAnswerEvent
     | BlindfoldStatusEvent | ActionResultEvent | ModeChangedEvent | StatusUpdateEvent
     | HoldStateEvent | PlanCardEvent | SurfaceCardEvent | RuntimeSettingsEvent
-    | MacroSuggestionEvent | UndoResultEvent
+    | MacroSuggestionEvent | UndoResultEvent | SkillProposalEvent
     | TypedCommandEvent | ConfirmDecisionEvent | AbortRequestEvent | HudFocusChangedEvent
     | SetModeEvent | VoiceTriggerEvent | ResumeHoldEvent | RevisePlanEvent
-    | UpdateRuntimeSettingsEvent | MacroDecisionEvent,
+    | UpdateRuntimeSettingsEvent | MacroDecisionEvent | SkillDecisionEvent,
     Field(discriminator="type"),
 ]
 

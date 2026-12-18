@@ -63,7 +63,7 @@ class _StubVisualPlanner:
 
 
 def test_outcome_code_whyline_log_and_sanitization() -> None:
-    assert len(OutcomeCode) == 7
+    assert len(OutcomeCode) == 8
     assert len(WhylineReasonCode) == 12
     with pytest.raises(ValueError):
         OutcomeCode("not_a_valid_outcome")
