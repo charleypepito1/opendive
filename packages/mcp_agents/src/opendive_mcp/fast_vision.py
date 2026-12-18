@@ -241,6 +241,51 @@ def parse_hybrid_som_point(
     raise ValueError(f"Could not parse SoM or [0,1000] coordinates from VLM output: {raw_text[:120]}")
 
 
+def _mark_id_and_center(mark: Any) -> tuple[int, tuple[float, float]] | None:
+    if isinstance(mark, Mapping):
+        raw_id = mark.get("mark_id", mark.get("id"))
+        if raw_id is None or isinstance(raw_id, bool):
+            return None
+        if isinstance((c := mark.get("center_xy")), (list, tuple)) and len(c) >= 2:
+            return (int(raw_id), (float(c[0]), float(c[1])))
+        if all(k in mark for k in ("x1", "y1", "x2", "y2")):
+            return (int(raw_id), ((float(mark["x1"]) + float(mark["x2"])) * 0.5, (float(mark["y1"]) + float(mark["y2"])) * 0.5))
+        if "norm_x" in mark and "norm_y" in mark:
+            return (int(raw_id), (float(mark["norm_x"]), float(mark["norm_y"])))
+        return None
+    raw_id = getattr(mark, "mark_id", getattr(mark, "id", None))
+    if raw_id is None or isinstance(raw_id, bool):
+        return None
+    if (c := getattr(mark, "center_xy", None)) is not None and len(c) >= 2:
+        return (int(raw_id), (float(c[0]), float(c[1])))
+    if all(hasattr(mark, k) for k in ("x1", "y1", "x2", "y2")):
+        return (int(raw_id), ((float(mark.x1) + float(mark.x2)) * 0.5, (float(mark.y1) + float(mark.y2)) * 0.5))
+    if hasattr(mark, "norm_x") and hasattr(mark, "norm_y"):
+        return (int(raw_id), (float(mark.norm_x), float(mark.norm_y)))
+    return None
+
+
+def resolve_hybrid_som_action(
+    payload: Mapping[str, Any], marks: Sequence[Any],
+) -> tuple[float, float] | None:
+    """Resolve ``{"m": id}`` against MoG/SoM marks, falling back to ``{"xy": [x, y]}`` or ``x/y``."""
+    raw_mid = payload.get("m") if "m" in payload else payload.get("marker")
+    if raw_mid is not None and not isinstance(raw_mid, bool):
+        try:
+            mid = int(str(raw_mid).lstrip("#").strip())
+        except (TypeError, ValueError):
+            mid = None
+        if mid is not None:
+            for mark in marks:
+                if (parsed := _mark_id_and_center(mark)) is not None and parsed[0] == mid:
+                    return parsed[1]
+    if isinstance((xy := payload.get("xy")), (list, tuple)) and len(xy) >= 2:
+        return (float(xy[0]), float(xy[1]))
+    if "x" in payload and "y" in payload:
+        return (float(payload["x"]), float(payload["y"]))
+    return None
+
+
 def coerce_som_visual_step(
     item: Mapping[str, Any], markers: Mapping[int, SomMarker] | None = None,
 ) -> dict[str, Any]:
@@ -305,5 +350,6 @@ __all__ = [
     "SOM_PILL_OBSIDIAN_RGB", "SOM_TEXT_BONE_RGB", "SomMarker", "build_gemini_vision_payload",
     "call_fast_gemini_vision", "coerce_som_visual_step", "create_pooled_async_client",
     "encode_fast_vision_jpeg", "gemini_native_url", "parse_gemini_native_text",
-    "parse_hybrid_som_point", "render_som_overlay", "validate_gemini_thinking_config",
+    "parse_hybrid_som_point", "render_som_overlay", "resolve_hybrid_som_action",
+    "validate_gemini_thinking_config",
 ]
