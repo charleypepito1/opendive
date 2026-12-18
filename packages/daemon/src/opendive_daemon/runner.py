@@ -33,6 +33,7 @@ from opendive_mcp.mouse_guard import PhysicalOverrideGuard
 from opendive_mcp.mouse_hook import LiveInputGuard
 from opendive_os import OSAdapter, get_os_adapter
 from opendive_os.win_native_rpc import WinNativeRpcClient
+from opendive_os.windows_apps import ensure_windows_dpi_aware
 from opendive_protocol.actions import MacrosFile
 from opendive_protocol.config import OpenDiveConfig, load_config, load_macros
 from opendive_protocol.events import (
@@ -166,6 +167,7 @@ def run_headless_loop(
     stop_event: threading.Event | None = None,
 ) -> int:
     """Entrypoint callable from ``opendive run --headless`` with clean SIGINT/SIGTERM handling."""
+    ensure_windows_dpi_aware()
     resolved_cfg_path = resolve_default_config_path(config_path)
     config = load_config(resolved_cfg_path) if resolved_cfg_path is not None else OpenDiveConfig()
     if scoped_app:
@@ -262,6 +264,7 @@ async def run_ws_server_loop(
 ) -> int:
     """Run the authenticated loopback WebSocket daemon for the Tauri v2 overlay sidecar."""
     init_daemon_log()
+    ensure_windows_dpi_aware()
     resolved_cfg_path = resolve_default_config_path(config_path)
     config = load_config(resolved_cfg_path) if resolved_cfg_path is not None else OpenDiveConfig()
     if scoped_app:

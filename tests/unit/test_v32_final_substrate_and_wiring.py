@@ -372,7 +372,7 @@ def test_visual_executor_uses_win_native_rpc_capture_and_falls_back() -> None:
     exec_ok = VisualActionExecutor(visual_planner=None, config=OpenDiveConfig(), capture_fn=_fallback, win_native_rpc=rpc_ok)  # type: ignore[arg-type]
     cap, img = exec_ok._capture_screen()
     assert rpc_ok.capture_calls == 1 and fallback_calls == 0 and cap.backend == "rust_wgc" and img.size == (80, 60)
-    assert cap.window_bounds.x == 10.0 and cap.window_bounds.display_scale == 1.5
+    assert cap.window_bounds.x == 10.0 and cap.window_bounds.display_scale == 1.0
 
     rpc_err = _FakeWinRpc(capture_res=NativeCaptureResult(ok=False, reason_code="rpc_unavailable", error="down"))
     exec_fb = VisualActionExecutor(visual_planner=None, config=OpenDiveConfig(), capture_fn=_fallback, win_native_rpc=rpc_err)  # type: ignore[arg-type]

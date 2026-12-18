@@ -13,6 +13,7 @@ from typing import Any
 from opendive_os import macos_input as _mi
 from opendive_os.base import AdapterResult
 from opendive_os.tab_switcher import scroll_viewport
+from opendive_os.windows_apps import ensure_windows_dpi_aware
 
 _LOCK = threading.Lock()
 _LAST_NON_HUD_HWND, _LAST_NON_HUD_APP = 0, ""
@@ -330,6 +331,7 @@ def _scroll_macos_tagged(
 def _win_set_cursor_tagged(x: float | None, y: float | None, *, settle_s: float = 0.0) -> None:
     if sys.platform != "win32" or x is None or y is None:
         return
+    ensure_windows_dpi_aware()
     u32 = ctypes.windll.user32  # type: ignore[attr-defined]
     u32.SetCursorPos(round(float(x)), round(float(y)))
     u32.mouse_event(0x0001, 0, 0, 0, ctypes.c_size_t(_mi.OPENDIVE_EVENT_TAG))
@@ -444,7 +446,4 @@ def slow_scroll(
     return AdapterResult(ok=True, code="ok", message=f"Slow-scrolled {direction} ({completed} steps)")
 
 
-__all__ = [
-    "click_point", "last_remembered_window_title", "move_pointer", "parse_hotkey_combo", "press_hotkey",
-    "remember_foreground_window", "resolve_macos_hotkey", "restore_non_hud_focus", "scroll_with_focus_restore", "slow_scroll",
-]
+__all__ = ["click_point", "last_remembered_window_title", "move_pointer", "parse_hotkey_combo", "press_hotkey", "remember_foreground_window", "resolve_macos_hotkey", "restore_non_hud_focus", "scroll_with_focus_restore", "slow_scroll"]

@@ -3,10 +3,38 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from opendive_os.base import AppEntry
+
+_WIN_DPI_AWARE_DONE = False
+
+
+def ensure_windows_dpi_aware() -> bool:
+    """Opt Python into PerMonitorV2 DPI awareness on Windows so SetCursorPos matches WGC physical coords."""
+    global _WIN_DPI_AWARE_DONE
+    if sys.platform != "win32":
+        return False
+    if _WIN_DPI_AWARE_DONE:
+        return True
+    _WIN_DPI_AWARE_DONE = True
+    with contextlib.suppress(Exception):
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        fn = getattr(user32, "SetProcessDpiAwarenessContext", None)
+        if fn is not None:
+            fn.argtypes = [ctypes.c_void_p]
+            fn.restype = ctypes.c_bool
+            if fn(ctypes.c_void_p(-4)):  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+                return True
+    with contextlib.suppress(Exception):
+        if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:  # type: ignore[attr-defined]
+            return True
+    with contextlib.suppress(Exception):
+        return bool(ctypes.windll.user32.SetProcessDPIAware())  # type: ignore[attr-defined]
+    return False
 
 
 def _record_entry(seen: dict[str, AppEntry], item: Path) -> None:
@@ -78,4 +106,4 @@ def discover_windows_apps(
     return sorted(seen.values(), key=lambda entry: entry.name.lower())
 
 
-__all__ = ["discover_windows_apps"]
+__all__ = ["discover_windows_apps", "ensure_windows_dpi_aware"]

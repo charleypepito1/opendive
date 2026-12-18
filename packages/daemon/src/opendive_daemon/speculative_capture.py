@@ -57,8 +57,8 @@ def capture_via_win_rpc(
         with Image.open(io.BytesIO(res.jpeg_bytes)) as loaded:
             rgb_img = loaded.convert("RGB")
         scale, b = max(0.1, float(res.dpi_scale or 1.0)), res.bounds
-        if b is not None and b.width > 0 and rgb_img.width > b.width and abs(scale - 1.0) < 0.05:
-            scale = round(rgb_img.width / float(b.width), 3)
+        if b is not None and b.width > 0 and rgb_img.width > 0:
+            scale = rgb_img.width / float(b.width)
         bounds = (
             ScreenRect(
                 x=float(b.x),

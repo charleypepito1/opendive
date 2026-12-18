@@ -127,3 +127,55 @@ def test_windows_discovers_discord_in_localappdata_and_desktop(tmp_path: Path) -
     res = adapter.open_app("discord")
     assert res.ok
     assert launched == [str(discord_exe)]
+
+
+def test_capture_via_win_rpc_downscaled_wgc_and_retina_unmap_accurately() -> None:
+    import io
+
+    from opendive_daemon.speculative_capture import capture_via_win_rpc
+    from opendive_mcp.vision_tier3 import letterbox_pad_image, unmap_normalized_point
+    from opendive_os.win_native_rpc import NativeCaptureBounds, NativeCaptureResult
+
+    def _jpeg_bytes(w: int, h: int) -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", (w, h), color=(40, 40, 40)).save(buf, format="JPEG")
+        return buf.getvalue()
+
+    class _FakeRpc:
+        def __init__(self, result: NativeCaptureResult) -> None:
+            self._result = result
+
+        def capture_window(self, **_kwargs: Any) -> NativeCaptureResult:
+            return self._result
+
+    # Case 1: Windows 1920x1080 window at 125% DPI downscaled by WIC to 1024x576
+    win_rpc = _FakeRpc(
+        NativeCaptureResult(
+            ok=True, jpeg_bytes=_jpeg_bytes(1024, 576), width=1024, height=576,
+            bounds=NativeCaptureBounds(x=100, y=50, width=1920, height=1080),
+            dpi_scale=1.25, backend="wgc",
+        )
+    )
+    cap_win = capture_via_win_rpc(win_rpc, OpenDiveConfig())  # type: ignore[arg-type]
+    assert cap_win is not None
+    assert abs(cap_win.window_bounds.display_scale - (1024.0 / 1920.0)) < 1e-6
+    _, tx_win = letterbox_pad_image(cap_win.image, canvas_size=1024, window_bounds=cap_win.window_bounds)
+    center_win = unmap_normalized_point(500.0, 500.0, tx_win)
+    assert abs(center_win.x - (100.0 + 960.0)) <= 1.5
+    assert abs(center_win.y - (50.0 + 540.0)) <= 1.5
+
+    # Case 2: macOS Retina 2880x1800 image over 1440x900 logical display
+    mac_rpc = _FakeRpc(
+        NativeCaptureResult(
+            ok=True, jpeg_bytes=_jpeg_bytes(2880, 1800), width=1440, height=900,
+            bounds=NativeCaptureBounds(x=0, y=0, width=1440, height=900),
+            dpi_scale=1.0, backend="macos_app_screencapture",
+        )
+    )
+    cap_mac = capture_via_win_rpc(mac_rpc, OpenDiveConfig())  # type: ignore[arg-type]
+    assert cap_mac is not None
+    assert abs(cap_mac.window_bounds.display_scale - 2.0) < 1e-6
+    _, tx_mac = letterbox_pad_image(cap_mac.image, canvas_size=1024, window_bounds=cap_mac.window_bounds)
+    center_mac = unmap_normalized_point(500.0, 500.0, tx_mac)
+    assert abs(center_mac.x - 720.0) <= 1.5
+    assert abs(center_mac.y - 450.0) <= 1.5
