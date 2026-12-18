@@ -9,13 +9,13 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
-
-class StrictProtocolModel(BaseModel):
-    """Base model forbidding undeclared fields across the wire protocol."""
-
-    model_config = ConfigDict(extra="forbid")
+from opendive_protocol.events_v36 import (
+    BrowserStateTriggerEvent,
+    StrictProtocolModel,
+    VisualMemoryStatusEvent,
+)
 
 
 class DaemonState(StrEnum):
@@ -314,7 +314,7 @@ ServerEvent = Annotated[
     | OverlayHighlightEvent | OverlayClearEvent | ConfirmRequestEvent | QaAnswerEvent
     | BlindfoldStatusEvent | ActionResultEvent | ModeChangedEvent | StatusUpdateEvent
     | HoldStateEvent | PlanCardEvent | SurfaceCardEvent | RuntimeSettingsEvent
-    | MacroSuggestionEvent | UndoResultEvent | SkillProposalEvent,
+    | MacroSuggestionEvent | UndoResultEvent | SkillProposalEvent | VisualMemoryStatusEvent,
     Field(discriminator="type"),
 ]
 
@@ -415,7 +415,8 @@ class SkillDecisionEvent(StrictProtocolModel):
 ClientEvent = Annotated[
     TypedCommandEvent | ConfirmDecisionEvent | AbortRequestEvent | HudFocusChangedEvent
     | SetModeEvent | VoiceTriggerEvent | ResumeHoldEvent | RevisePlanEvent
-    | UpdateRuntimeSettingsEvent | MacroDecisionEvent | SkillDecisionEvent,
+    | UpdateRuntimeSettingsEvent | MacroDecisionEvent | SkillDecisionEvent
+    | BrowserStateTriggerEvent,
     Field(discriminator="type"),
 ]
 
@@ -424,10 +425,11 @@ WsEvent = Annotated[
     | OverlayHighlightEvent | OverlayClearEvent | ConfirmRequestEvent | QaAnswerEvent
     | BlindfoldStatusEvent | ActionResultEvent | ModeChangedEvent | StatusUpdateEvent
     | HoldStateEvent | PlanCardEvent | SurfaceCardEvent | RuntimeSettingsEvent
-    | MacroSuggestionEvent | UndoResultEvent | SkillProposalEvent
+    | MacroSuggestionEvent | UndoResultEvent | SkillProposalEvent | VisualMemoryStatusEvent
     | TypedCommandEvent | ConfirmDecisionEvent | AbortRequestEvent | HudFocusChangedEvent
     | SetModeEvent | VoiceTriggerEvent | ResumeHoldEvent | RevisePlanEvent
-    | UpdateRuntimeSettingsEvent | MacroDecisionEvent | SkillDecisionEvent,
+    | UpdateRuntimeSettingsEvent | MacroDecisionEvent | SkillDecisionEvent
+    | BrowserStateTriggerEvent,
     Field(discriminator="type"),
 ]
 

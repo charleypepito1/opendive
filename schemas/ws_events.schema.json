@@ -168,6 +168,78 @@
       "title": "BlindfoldStatusEvent",
       "type": "object"
     },
+    "BrowserStateTriggerEvent": {
+      "additionalProperties": false,
+      "description": "Client -> Server event emitted by the MV3 extension on settled browser UI transitions.",
+      "properties": {
+        "active_element_editable": {
+          "default": false,
+          "title": "Active Element Editable",
+          "type": "boolean"
+        },
+        "etld_plus_1": {
+          "default": "",
+          "title": "Etld Plus 1",
+          "type": "string"
+        },
+        "has_password_field": {
+          "default": false,
+          "title": "Has Password Field",
+          "type": "boolean"
+        },
+        "is_incognito": {
+          "default": false,
+          "title": "Is Incognito",
+          "type": "boolean"
+        },
+        "reason": {
+          "default": "nav_completed",
+          "enum": [
+            "tab_activated",
+            "nav_completed",
+            "history_updated",
+            "fullscreen_change",
+            "dialog_change",
+            "focus_change"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "tab_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tab Id"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "type": {
+          "const": "browser_state_trigger",
+          "default": "browser_state_trigger",
+          "title": "Type",
+          "type": "string"
+        },
+        "url": {
+          "default": "",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "BrowserStateTriggerEvent",
+      "type": "object"
+    },
     "ConfirmDecisionEvent": {
       "additionalProperties": false,
       "description": "User approval, veto, or cancellation of a pending confirmation.",
@@ -1416,6 +1488,52 @@
       "title": "UpdateRuntimeSettingsEvent",
       "type": "object"
     },
+    "VisualMemoryStatusEvent": {
+      "additionalProperties": false,
+      "description": "Server -> Client event reporting live RAM keyframe ring readiness or pause/purge state.",
+      "properties": {
+        "frame_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Frame Count",
+          "type": "integer"
+        },
+        "ram_bytes": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Ram Bytes",
+          "type": "integer"
+        },
+        "reason": {
+          "default": "",
+          "title": "Reason",
+          "type": "string"
+        },
+        "status": {
+          "default": "ready",
+          "enum": [
+            "ready",
+            "paused_game",
+            "paused_battery",
+            "blindfold_purged",
+            "disabled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "type": {
+          "const": "visual_memory_status",
+          "default": "visual_memory_status",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "VisualMemoryStatusEvent",
+      "type": "object"
+    },
     "VoiceTriggerEvent": {
       "additionalProperties": false,
       "description": "Explicit voice trigger lifecycle from hotkey (supports tap-toggle and push-to-talk).",
@@ -1457,6 +1575,7 @@
           "action_result": "#/$defs/ActionResultEvent",
           "audio_level": "#/$defs/AudioLevelEvent",
           "blindfold_status": "#/$defs/BlindfoldStatusEvent",
+          "browser_state_trigger": "#/$defs/BrowserStateTriggerEvent",
           "confirm_decision": "#/$defs/ConfirmDecisionEvent",
           "confirm_request": "#/$defs/ConfirmRequestEvent",
           "hold_state": "#/$defs/HoldStateEvent",
@@ -1482,6 +1601,7 @@
           "typed_command": "#/$defs/TypedCommandEvent",
           "undo_result": "#/$defs/UndoResultEvent",
           "update_runtime_settings": "#/$defs/UpdateRuntimeSettingsEvent",
+          "visual_memory_status": "#/$defs/VisualMemoryStatusEvent",
           "voice_trigger": "#/$defs/VoiceTriggerEvent"
         },
         "propertyName": "type"
@@ -1545,6 +1665,9 @@
           "$ref": "#/$defs/SkillProposalEvent"
         },
         {
+          "$ref": "#/$defs/VisualMemoryStatusEvent"
+        },
+        {
           "$ref": "#/$defs/TypedCommandEvent"
         },
         {
@@ -1576,6 +1699,9 @@
         },
         {
           "$ref": "#/$defs/SkillDecisionEvent"
+        },
+        {
+          "$ref": "#/$defs/BrowserStateTriggerEvent"
         }
       ],
       "title": "Event"

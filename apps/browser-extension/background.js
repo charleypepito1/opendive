@@ -2,17 +2,18 @@
 // Authenticates via 256-bit pairing token, enforces extension-side Blindfold, and pins
 // mutating RPCs to Chromium's (windowId, tabId, frameId, documentId, origin, href, domRevision).
 
-if (typeof importScripts === "function") importScripts("dom_pin.js", "dom_map.js");
+if (typeof importScripts === "function") importScripts("dom_pin.js", "dom_map.js", "state_trigger.js");
 else if (typeof require === "function") {
   if (!globalThis.OpenDiveDomPin) globalThis.OpenDiveDomPin = require("./dom_pin.js");
   if (!globalThis.OpenDiveDomMap) globalThis.OpenDiveDomMap = require("./dom_map.js");
+  if (!globalThis.OpenDiveStateTrigger) globalThis.OpenDiveStateTrigger = require("./state_trigger.js");
 }
 
 const DEFAULT_BRIDGE_PORT = 18766;
 const KEEPALIVE_MS = 20_000, RECONNECT_MS = 3_000, UNAUTHORIZED_BACKOFF_MS = 15_000, WS_CLOSE_UNAUTHORIZED = 4401;
 const STORAGE_TOKEN_KEY = "opendive_pairing_token", STORAGE_PORT_KEY = "opendive_bridge_port", SESSION_BLINDFOLD_KEY = "opendive_blindfold_policy";
 
-const domPin = globalThis.OpenDiveDomPin, domMap = globalThis.OpenDiveDomMap;
+const domPin = globalThis.OpenDiveDomPin, domMap = globalThis.OpenDiveDomMap, stateTrigger = globalThis.OpenDiveStateTrigger;
 let ws = null, authenticated = false, keepaliveTimer = null, reconnectTimer = null;
 let activeBlindfoldPolicy = domPin.normalizeBlindfoldPolicy(null);
 
@@ -312,7 +313,13 @@ async function handleRuntimeMessage(msg) {
   return null;
 }
 
+function emitBrowserStateTrigger(payload) {
+  if (!payload || !ws || typeof WebSocket === "undefined" || ws.readyState !== WebSocket.OPEN || !authenticated) return false;
+  try { ws.send(JSON.stringify(payload)); return true; } catch { return false; }
+}
+
 if (typeof chrome !== "undefined") {
+  stateTrigger?.attachStateTriggerListeners?.(chrome, emitBrowserStateTrigger);
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
     if (areaName === "local" && (changes[STORAGE_TOKEN_KEY] || changes[STORAGE_PORT_KEY])) {
       try { ws?.close(); } catch { /* ignore */ }
@@ -332,5 +339,5 @@ if (typeof chrome !== "undefined") {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { handleRpc, normalizePin, resolvePinnedTab, runInTab, buildPin, cacheBlindfoldPolicy, getBridgeStatus, handleRuntimeMessage, BlindfoldBlockedError };
+  module.exports = { handleRpc, normalizePin, resolvePinnedTab, runInTab, buildPin, cacheBlindfoldPolicy, getBridgeStatus, handleRuntimeMessage, emitBrowserStateTrigger, BlindfoldBlockedError };
 }

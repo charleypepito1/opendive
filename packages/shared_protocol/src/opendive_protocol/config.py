@@ -187,12 +187,40 @@ class VisionConfig(StrictProtocolModel):
     prefer_jpeg: bool = True
     zoom_crop_enabled: bool = True
     local_vlm_model: str = "qwen3-vl-2b"
+    cloud_vlm_model: str = "gemini-3.5-flash-lite"
     frontier_burst_monthly_cap_usd: float = Field(default=0.0, ge=0.0)
     frontier_burst_strikes: int = Field(default=2, ge=1, le=5)
     visual_redactor_enabled: bool = False
     visual_redactor_model_dir: str | None = None
     visual_redactor_confidence: float = Field(default=0.35, ge=0.05, le=0.99)
     visual_redactor_padding_px: int = Field(default=4, ge=0, le=32)
+
+
+def default_ring_size(platform: str | None = None) -> int:
+    """Return OS-aware default keyframe ring capacity (6 on macOS/other, 8 on Windows)."""
+    plat = sys.platform if platform is None else platform
+    if plat == "darwin":
+        return 6
+    if plat.startswith("win"):
+        return 8
+    return 6
+
+
+class KeyframeMemoryConfig(StrictProtocolModel):
+    """Event-driven RAM-only keyframe ring buffer and settle-capture parameters."""
+
+    enabled: bool = True
+    ring_size: int = Field(default_factory=default_ring_size, ge=2, le=16)
+    max_dim: int = Field(default=1280, ge=512, le=2048)
+    jpeg_quality: int = Field(default=74, ge=40, le=95)
+    settle_ms: int = Field(default=220, ge=50, le=1000)
+    second_beat_ms: int = Field(default=850, ge=200, le=3000)
+    min_capture_interval_ms: int = Field(default=500, ge=100, le=5000)
+    typing_cadence_veto_ms: int = Field(default=350, ge=50, le=2000)
+    low_battery_pct: int = Field(default=20, ge=0, le=100)
+    pause_in_games: bool = True
+    fresh_handoff_max_age_s: float = Field(default=1.5, gt=0.0)
+    idle_handoff_max_age_s: float = Field(default=15.0, gt=0.0)
 
 
 def default_global_hotkey(platform: str | None = None) -> str:
@@ -227,6 +255,7 @@ class OpenDiveConfig(StrictProtocolModel):
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
     mcp: McpConfig = Field(default_factory=McpConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
+    keyframe_memory: KeyframeMemoryConfig = Field(default_factory=KeyframeMemoryConfig)
     overlay: OverlayConfig = Field(default_factory=OverlayConfig)
 
 

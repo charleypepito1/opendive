@@ -10,13 +10,14 @@ export const SERVER_EVENT_TYPES = Object.freeze([
   "overlay_highlight", "overlay_clear", "confirm_request", "qa_answer",
   "blindfold_status", "action_result", "mode_changed", "status_update",
   "hold_state", "plan_card", "surface_card", "runtime_settings",
-  "macro_suggestion", "undo_result", "skill_proposal",
+  "macro_suggestion", "undo_result", "skill_proposal", "visual_memory_status",
 ]);
 
 export const CLIENT_EVENT_TYPES = Object.freeze([
   "typed_command", "confirm_decision", "abort_request", "hud_focus_changed",
   "set_mode", "voice_trigger", "resume_hold", "revise_plan",
   "update_runtime_settings", "macro_decision", "skill_decision",
+  "browser_state_trigger",
 ]);
 
 const DEFAULT_RECONNECT_BASE_MS = 250;
@@ -82,6 +83,21 @@ export function createMacroDecisionEvent(suggestionId, decision) {
 /** @param {string} skillId @param {"save" | "dismiss" | "undo"} decision */
 export function createSkillDecisionEvent(skillId, decision) {
   return { type: "skill_decision", skill_id: String(skillId), decision };
+}
+
+/** @param {Record<string, unknown>} [payload] */
+export function createBrowserStateTriggerEvent(payload = {}) {
+  return {
+    type: "browser_state_trigger",
+    reason: String(payload.reason ?? "nav_completed"),
+    tab_id: Number.isInteger(payload.tab_id) ? payload.tab_id : null,
+    etld_plus_1: String(payload.etld_plus_1 ?? ""),
+    is_incognito: Boolean(payload.is_incognito),
+    active_element_editable: Boolean(payload.active_element_editable),
+    has_password_field: Boolean(payload.has_password_field),
+    url: String(payload.url ?? ""),
+    title: String(payload.title ?? ""),
+  };
 }
 
 export function formatAuthenticatedWsUrl(info) {
@@ -191,6 +207,7 @@ export class OpenDiveWsClient {
   sendUpdateRuntimeSettings(options = {}) { return this.sendEvent(createUpdateRuntimeSettingsEvent(options)); }
   sendMacroDecision(suggestionId, decision) { return this.sendEvent(createMacroDecisionEvent(suggestionId, decision)); }
   sendSkillDecision(skillId, decision) { return this.sendEvent(createSkillDecisionEvent(skillId, decision)); }
+  sendBrowserStateTrigger(payload = {}) { return this.sendEvent(createBrowserStateTriggerEvent(payload)); }
 
   injectEnvelope(envelope) {
     if (!envelope || envelope.protocol_version !== PROTOCOL_VERSION || !envelope.event?.type) return false;
