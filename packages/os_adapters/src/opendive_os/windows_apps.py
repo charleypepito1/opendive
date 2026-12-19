@@ -107,9 +107,24 @@ def discover_windows_apps(
     return sorted(seen.values(), key=lambda entry: entry.name.lower())
 
 
+def _window_matches_query(needle: str, title: str, proc: str) -> bool:
+    """Return True when a visible window title or process matches ``needle`` (e.g. 'OBS Studio' -> obs64.exe)."""
+    compact = needle.replace(" ", "")
+    if needle in title or needle in proc:
+        return True
+    if len(compact) >= 3 and (compact in title.replace(" ", "") or compact in proc.replace(" ", "")):
+        return True
+    parts = [p for p in needle.split() if len(p) >= 3 and p not in {"the", "app", "window", "browser", "studio"}]
+    if parts:
+        proc_stem = proc.removesuffix(".exe")
+        if any(proc_stem.startswith(p) for p in parts):
+            return True
+    return False
+
+
 def find_matching_window(user32: Any, query: str, get_text: Callable[[int], str], get_proc: Callable[[int], str]) -> int | None:
-    """Find a visible top-level Win32 window matching ``query`` by substring or space-stripped match."""
-    needle, compact = query.strip().lower(), query.strip().lower().replace(" ", "")
+    """Find a visible top-level Win32 window matching ``query`` by substring, space-stripped, or process stem."""
+    needle = query.strip().lower()
     winfunctype = getattr(ctypes, "WINFUNCTYPE", None)
     if not needle or winfunctype is None:
         return None
@@ -119,8 +134,7 @@ def find_matching_window(user32: Any, query: str, get_text: Callable[[int], str]
     def _enum_cb(hwnd: int, _lparam: int) -> bool:
         if not user32.IsWindowVisible(hwnd):
             return True
-        title, proc = get_text(hwnd).lower(), get_proc(hwnd).lower()
-        if needle in title or needle in proc or (len(compact) >= 3 and (compact in title.replace(" ", "") or compact in proc.replace(" ", ""))):
+        if _window_matches_query(needle, get_text(hwnd).lower(), get_proc(hwnd).lower()):
             matched.append(int(hwnd))
             return False
         return True

@@ -306,3 +306,30 @@ async def test_native_app_click_cancel_never_queries_background_browser_dom_or_f
         "Can you open the... Can you click cancel on...", probe=brave_probe,
         browser_bridge_connected=True, dom_elements=[{"ref": 1, "label": "Needs you 46"}],
     ) is None
+
+
+def test_windows_open_app_focuses_already_running_obs_instead_of_spawning_duplicate(tmp_path: Path) -> None:
+    from opendive_os.windows_apps import _window_matches_query
+
+    assert _window_matches_query("obs studio", "obs 30.2.3 - profile: untitled", "obs64.exe") is True
+    assert _window_matches_query("obs", "obs 30.2.3", "obs64.exe") is True
+
+    programs = tmp_path / "Programs"
+    programs.mkdir()
+    (programs / "OBS Studio.lnk").write_bytes(b"lnk")
+    launched: list[str] = []
+    focused_hwnds: list[int] = []
+
+    class _RunningObsWin32:
+        def find_window(self, query: str) -> int | None:
+            return 4242 if "obs" in query.lower() else None
+
+        def set_foreground_window(self, hwnd: int) -> bool:
+            focused_hwnds.append(hwnd)
+            return True
+
+    adapter = WindowsAdapter(app_dirs=[programs], startfile_fn=launched.append, win32_backend=_RunningObsWin32())  # type: ignore[arg-type]
+    res = adapter.open_app("OBS Studio")
+    assert res.ok is True and res.data.get("reused") is True
+    assert focused_hwnds == [4242]
+    assert launched == []  # Never spawns a second OBS instance!

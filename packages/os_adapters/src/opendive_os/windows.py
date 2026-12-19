@@ -307,6 +307,7 @@ class WindowsAdapter:
         if not query:
             return AdapterResult(ok=False, code="invalid_target", message="Application name is empty")
         target = query
+        matched_name = ""
         if not Path(query).exists():
             needle, compact = query.lower(), query.lower().replace(" ", "")
             installed = self.list_installed_apps()
@@ -314,13 +315,13 @@ class WindowsAdapter:
             if match is None and len(compact) >= 3:
                 match = next((e for e in installed if needle in e.name.lower() or compact in e.name.lower().replace(" ", "")), None)
             if match is not None:
-                target = match.path
+                target, matched_name = match.path, match.name
+            for win_q in (query, matched_name):
+                if win_q and (existing_hwnd := self._win32.find_window(win_q)) is not None and self._win32.set_foreground_window(existing_hwnd):
+                    return AdapterResult(ok=True, message=f"Focused {matched_name or query}", data={"hwnd": existing_hwnd, "reused": True})
         try:
             self._startfile(target)
         except FileNotFoundError:
-            with_hwnd = self._win32.find_window(query) if target == query else None
-            if with_hwnd is not None and self._win32.set_foreground_window(with_hwnd):
-                return AdapterResult(ok=True, message=f"Focused {query}", data={"hwnd": with_hwnd})
             return AdapterResult(ok=False, code="app_not_found", message=f"App not found: {query}")
         except Exception as exc:
             return _uipi_or_error("open_app", exc, "launch_failed")
