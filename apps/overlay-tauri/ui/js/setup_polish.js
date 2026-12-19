@@ -1,52 +1,75 @@
 // OpenDive Setup & Doctor v3.8 UI Polish Companion (Zero-Blue Bone Plate).
 (function initSetupPolish() {
   const $ = (id) => document.getElementById(id);
+  let observer = null;
+  let syncing = false;
+
+  function setIfDiff(el, prop, value) {
+    if (el && el[prop] !== value) el[prop] = value;
+  }
+
+  function attachObserver() {
+    if (!observer) return;
+    for (const id of ["ocu-row", "btn-install"]) {
+      const el = $(id);
+      if (el) observer.observe(el, { attributes: true, childList: true, characterData: true, subtree: true });
+    }
+  }
 
   function syncInstalledStates() {
-    const ocuRow = $("ocu-row");
-    const ocuChk = $("chk-ocu");
-    const ocuBadge = $("ocu-badge");
-    const ocuInstalled = Boolean(
-      (ocuRow && ocuRow.className && ocuRow.className.includes("is-done")) ||
-      (ocuChk && ocuChk.checked && ocuChk.disabled)
-    );
-    if (ocuRow) {
-      if (ocuInstalled) {
-        ocuRow.dataset.installed = "true";
-        ocuRow.setAttribute?.("aria-disabled", "true");
-        ocuRow.title = "Already installed on your PC - no action needed";
-        if (!String(ocuRow.className || "").includes("is-done")) {
-          ocuRow.className = "check-row is-done";
-        }
-      } else {
-        delete ocuRow.dataset.installed;
-        ocuRow.removeAttribute?.("aria-disabled");
-        ocuRow.title = "";
-      }
-    }
-    if (ocuBadge && ocuInstalled) {
-      ocuBadge.textContent = "Installed ✓";
-      ocuBadge.className = "badge ok is-installed";
-    }
-
-    const installBtn = $("btn-install");
-    if (installBtn) {
-      const ready = String(installBtn.textContent || "").startsWith("All Ready");
-      if (ready) installBtn.dataset.ready = "true";
-      else delete installBtn.dataset.ready;
-    }
-
-    const profileGrid = $("profile-grid");
-    if (profileGrid && typeof profileGrid.querySelectorAll === "function") {
-      profileGrid.querySelectorAll(".profile-card").forEach((card) => {
-        const hasInstalled = Boolean(card.querySelector?.(".badge.is-installed"));
-        if (hasInstalled) {
-          card.dataset.installed = "true";
-          card.title = "Core models already cached on your PC";
+    if (syncing) return;
+    syncing = true;
+    observer?.disconnect();
+    try {
+      const ocuRow = $("ocu-row");
+      const ocuChk = $("chk-ocu");
+      const ocuBadge = $("ocu-badge");
+      const ocuInstalled = Boolean(
+        (ocuRow && ocuRow.className && ocuRow.className.includes("is-done")) ||
+        (ocuChk && ocuChk.checked && ocuChk.disabled)
+      );
+      if (ocuRow) {
+        if (ocuInstalled) {
+          if (ocuRow.dataset.installed !== "true") ocuRow.dataset.installed = "true";
+          if (ocuRow.getAttribute?.("aria-disabled") !== "true") ocuRow.setAttribute?.("aria-disabled", "true");
+          setIfDiff(ocuRow, "title", "Already installed on your PC - no action needed");
+          if (!String(ocuRow.className || "").includes("is-done")) ocuRow.className = "check-row is-done";
         } else {
-          delete card.dataset.installed;
+          if ("installed" in ocuRow.dataset) delete ocuRow.dataset.installed;
+          if (ocuRow.getAttribute?.("aria-disabled") != null) ocuRow.removeAttribute?.("aria-disabled");
+          setIfDiff(ocuRow, "title", "");
         }
-      });
+      }
+      if (ocuBadge && ocuInstalled) {
+        setIfDiff(ocuBadge, "textContent", "Installed ✓");
+        setIfDiff(ocuBadge, "className", "badge ok is-installed");
+      }
+
+      const installBtn = $("btn-install");
+      if (installBtn) {
+        const ready = String(installBtn.textContent || "").startsWith("All Ready");
+        if (ready) {
+          if (installBtn.dataset.ready !== "true") installBtn.dataset.ready = "true";
+        } else if ("ready" in installBtn.dataset) {
+          delete installBtn.dataset.ready;
+        }
+      }
+
+      const profileGrid = $("profile-grid");
+      if (profileGrid && typeof profileGrid.querySelectorAll === "function") {
+        profileGrid.querySelectorAll(".profile-card").forEach((card) => {
+          const hasInstalled = Boolean(card.querySelector?.(".badge.is-installed"));
+          if (hasInstalled) {
+            if (card.dataset.installed !== "true") card.dataset.installed = "true";
+            setIfDiff(card, "title", "Core models already cached on your PC");
+          } else if ("installed" in card.dataset) {
+            delete card.dataset.installed;
+          }
+        });
+      }
+    } finally {
+      attachObserver();
+      syncing = false;
     }
   }
 
@@ -87,11 +110,8 @@
 
   function observeStateUpdates() {
     if (typeof MutationObserver !== "function") return;
-    const obs = new MutationObserver(() => syncInstalledStates());
-    for (const id of ["ocu-row", "btn-install"]) {
-      const el = $(id);
-      if (el) obs.observe(el, { attributes: true, childList: true, characterData: true, subtree: true });
-    }
+    observer = new MutationObserver(() => syncInstalledStates());
+    attachObserver();
   }
 
   window.__OPENDIVE_SETUP_POLISH__ = { sync: syncInstalledStates, markGuideStep };
