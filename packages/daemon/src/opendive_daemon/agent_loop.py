@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from opendive_daemon import v36_runtime_wiring as _v36
+from opendive_daemon import v37_runtime_wiring as _v37
 from opendive_daemon.agent_backends import (
     AgentRunResult,
     ObservationSnapshot,
@@ -19,6 +20,8 @@ from opendive_daemon.agent_backends import (
 )
 from opendive_daemon.app_notes import AppNotesStore
 from opendive_daemon.browser_bridge import BrowserBridgeServer
+from opendive_daemon.desktop_gbuffer import DesktopGBuffer
+from opendive_daemon.direct_hit_resolver import DirectHitResolver
 from opendive_daemon.form_executor import run_command_form_stage
 from opendive_daemon.speculative_capture import SpeculativeCaptureBuffer, capture_via_win_rpc
 from opendive_daemon.telemetry import LatencyLogger
@@ -82,6 +85,7 @@ class LiveAgentLoop:
         form_filler: CommandFormFiller | None = None, visual_redactor: VisualRedactor | None = None,
         keyframe_ring: Any | None = None, keyframe_watcher: Any | None = None,
         mog_grounder: Any | None = None, learning_runtime: Any | None = None,
+        desktop_gbuffer: DesktopGBuffer | None = None, direct_hit_resolver: DirectHitResolver | None = None,
         on_event: Callable[[Any], None] | None = None, max_steps: int = 12,
     ) -> None:
         self.config = config or OpenDiveConfig()
@@ -101,6 +105,7 @@ class LiveAgentLoop:
         self.last_observed_bounds: list[ev.ScreenRect] = []
         self._ocu_started, self._pw_started = False, False
         self.keyframe_ring, self.keyframe_watcher, self.mog_grounder, self.learning_runtime = keyframe_ring, keyframe_watcher, mog_grounder, learning_runtime
+        self.desktop_gbuffer, self.direct_hit_resolver = desktop_gbuffer or DesktopGBuffer(), direct_hit_resolver or DirectHitResolver()
         self.speculative_capture = SpeculativeCaptureBuffer(keyframe_ring=keyframe_ring, keyframe_watcher=keyframe_watcher, mog_grounder=mog_grounder)
         self.visual_redactor: VisualRedactor | None = visual_redactor if visual_redactor is not None else build_visual_redactor(self.config)
 
@@ -162,6 +167,7 @@ class LiveAgentLoop:
             return False
         if probe is not None and _sg.check_blindfold(probe, _sg.blindfold_config_from_config(self.config, redactor_ready=self.visual_redactor_ready)).blocked:
             self.speculative_capture.clear()
+            self.desktop_gbuffer.purge_blindfold()
             if self.keyframe_ring is not None:
                 self.keyframe_ring.purge_blindfold()
                 self._emit(_v36.make_memory_status_event(self.keyframe_ring, status="blindfold_purged", reason="speculative_blindfold"))
@@ -186,7 +192,6 @@ class LiveAgentLoop:
         with contextlib.suppress(Exception):
             if self._visual_planner is not None:
                 await self._visual_planner.close()
-        with contextlib.suppress(Exception):
             await close_all_codex_clients()
         if self._ocu is not None and self._ocu_started:
             with contextlib.suppress(Exception):
@@ -231,23 +236,13 @@ class LiveAgentLoop:
                         observation_ms=(time.perf_counter() - t0) * 1000.0,
                         owner_app=probe.active_app or None, owner_pid=None,
                     )
-        # Only use Playwright when connected to the user's real browser (extension/cdp)
-        # or explicitly requested — never open an empty --isolated window over their real browser!
-        use_playwright = prefer_browser or (
-            self._is_browser_probe(probe) and self.config.mcp.browser_mode in {"extension", "cdp"}
-        )
-        if use_playwright:
-            pw = await self._ensure_playwright()
-            if pw is not None:
-                with contextlib.suppress(Exception):
-                    snap = await pw.snapshot()
-                    bounds = [e.bounds for e in snap.elements.values() if e.bounds is not None]
-                    self.last_observed_bounds = bounds
-                    return ObservationSnapshot(
-                        source="dom", snapshot=snap, bounds=bounds,
-                        observation_ms=(time.perf_counter() - t0) * 1000.0,
-                        owner_app=probe.active_app or None, owner_pid=None,
-                    )
+        use_playwright = prefer_browser or (self._is_browser_probe(probe) and self.config.mcp.browser_mode in {"extension", "cdp"})
+        if use_playwright and (pw := await self._ensure_playwright()) is not None:
+            with contextlib.suppress(Exception):
+                snap = await pw.snapshot()
+                bounds = [e.bounds for e in snap.elements.values() if e.bounds is not None]
+                self.last_observed_bounds = bounds
+                return ObservationSnapshot(source="dom", snapshot=snap, bounds=bounds, observation_ms=(time.perf_counter() - t0) * 1000.0, owner_app=probe.active_app or None, owner_pid=None)
         ocu = await self._ensure_ocu()
         if ocu is not None:
             target_app = probe.active_app or ""
@@ -338,9 +333,16 @@ class LiveAgentLoop:
                     dom_ok, dom_msg = fast_dom
                     return AgentRunResult(status="ok" if dom_ok else "blocked", message=dom_msg, tier=ev.ExecutionTier.TIER2, steps_taken=1, history=[dom_msg])
 
-        # Prefer the universal multimodal Vision+Native-OS loop whenever a Vision model
-        # (Cloud BYOM key or local Ollama/LM Studio Vision) is available, unless a text
-        # planner was explicitly injected for deterministic AX-only testing.
+        # System-1 Direct-Hit Resolver (20-60 ms, 0 VLM calls) + 3-Level Foveated Escalation.
+        v37_esc = None
+        if not self._planner_explicit and (self.win_native_rpc is not None or self.desktop_gbuffer.snapshot().elements):
+            dh_res, v37_esc = await _v37.try_direct_hit_stage(
+                utterance, probe, gbuffer=self.desktop_gbuffer, resolver=self.direct_hit_resolver, config=self.config,
+                adapter=self._adapter, win_native_rpc=self.win_native_rpc, mode=mode, human_approved=human_approved, emit=self._emit,
+            )
+            if dh_res is not None:
+                return dh_res
+
         v_planner = self._visual_planner
         if v_planner is None and not self._planner_explicit:
             v_planner = build_visual_planner_client(self.config, probe_local=True)
@@ -348,13 +350,12 @@ class LiveAgentLoop:
                 self._visual_planner = v_planner
         if v_planner is not None:
             return await run_visual_task(
-                goal, probe, visual_planner=v_planner, config=self.config, mode=mode,
-                max_steps=self.max_steps, observe_fn=self.observe, adapter=self._adapter,
-                change_gate=self.change_gate, telemetry=self.telemetry, emit=self._emit,
-                abort_check=abort_check, human_approved=human_approved,
-                outcome_ledger=self.outcome_ledger, whyline_log=self.whyline_log,
-                win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture,
+                goal, probe, visual_planner=v_planner, config=self.config, mode=mode, max_steps=self.max_steps,
+                observe_fn=self.observe, adapter=self._adapter, change_gate=self.change_gate, telemetry=self.telemetry,
+                emit=self._emit, abort_check=abort_check, human_approved=human_approved, outcome_ledger=self.outcome_ledger,
+                whyline_log=self.whyline_log, win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture,
                 visual_redactor=self.visual_redactor, keyframe_ring=self.keyframe_ring, mog_grounder=self.mog_grounder,
+                desktop_gbuffer=self.desktop_gbuffer, escalation=v37_esc,
             )
 
         planner = self._ensure_planner()
@@ -383,11 +384,7 @@ class LiveAgentLoop:
 
                 if step.action == "done":
                     msg = step.text or step.reasoning or "Completed"
-                    self.telemetry.log(
-                        stage="agent_done", utterance=utterance, tier=last_tier.value,
-                        total_ms=(time.perf_counter() - t_step) * 1000.0,
-                        observation_ms=obs.observation_ms, inference_ms=inference_ms,
-                    )
+                    self.telemetry.log(stage="agent_done", utterance=utterance, tier=last_tier.value, total_ms=(time.perf_counter() - t_step) * 1000.0, observation_ms=obs.observation_ms, inference_ms=inference_ms)
                     return AgentRunResult(status="ok", message=msg, tier=last_tier, steps_taken=step_idx, history=history)
 
                 if step.action == "ask_user":

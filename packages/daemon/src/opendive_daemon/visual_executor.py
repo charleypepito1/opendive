@@ -14,6 +14,7 @@ from uuid import uuid4
 from PIL import Image
 
 from opendive_daemon import v36_runtime_wiring as _v36
+from opendive_daemon import v37_runtime_wiring as _v37
 from opendive_daemon import verification as _ver
 from opendive_daemon.agent_backends import AgentRunResult, ObservationSnapshot
 from opendive_daemon.diag_log import log_diag
@@ -68,10 +69,7 @@ def _execute_visual_action(
         res = click_point(logical_xy[0], logical_xy[1], button="right" if act == "right_click" else "left", clicks=2 if act == "double_click" else 1)
         return (res.ok, f"{act} {step.label or res.message}".strip())
     if act == "move":
-        if logical_xy is None:
-            return (False, "Vision planner omitted (x, y) for move")
-        res = move_pointer(logical_xy[0], logical_xy[1])
-        return (res.ok, f"move {step.label or res.message}".strip() if res.ok else res.message)
+        return (False, "Vision planner omitted (x, y) for move") if logical_xy is None else ((r := move_pointer(logical_xy[0], logical_xy[1])).ok, f"move {step.label or r.message}".strip() if r.ok else r.message)
     if act == "type":
         if logical_xy is not None:
             click_point(logical_xy[0], logical_xy[1])
@@ -116,13 +114,14 @@ class VisualActionExecutor:
         capture_fn: Callable[[ScreenRect | None], _vt.CapturedWindow] | None = None, action_runner: Callable[..., tuple[bool, str]] | None = None,
         win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None,
         visual_redactor: Any | None = None, keyframe_ring: Any | None = None, mog_grounder: Any | None = None,
+        desktop_gbuffer: Any | None = None, escalation: Any | None = None, stencil_capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None,
         max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE, batch_delay_s: float = 0.08, step_delay_s: float = 0.18,
     ) -> None:
         self.visual_planner, self.config, self.adapter = visual_planner, config, adapter
         self.change_gate, self.telemetry, self._emit = change_gate or _vh.ChangeGate(), telemetry or LatencyLogger(None), emit or (lambda _evt: None)
         self.outcome_ledger, self.whyline_log = outcome_ledger if outcome_ledger is not None else _ver.OutcomeLedger(), whyline_log if whyline_log is not None else _ver.WhylineLog()
         self.epoch_guard, self.gate_check, self.win_native_rpc, self.speculative_capture, self.visual_redactor = epoch_guard, gate_check, win_native_rpc, speculative_capture, visual_redactor
-        self.keyframe_ring, self.mog_grounder = keyframe_ring, mog_grounder
+        self.keyframe_ring, self.mog_grounder, self.desktop_gbuffer, self.escalation, self._stencil_capture_fn = keyframe_ring, mog_grounder, desktop_gbuffer, escalation, stencil_capture_fn
         self.last_mog_marks: tuple[Any, ...] = ()
         self.last_temporal_frames: list[Any] = []
         self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _execute_visual_action
@@ -140,11 +139,8 @@ class VisualActionExecutor:
             return (self.adapter.get_active_window().app_name or "").strip() if self.adapter is not None else ""
         return ""
 
-    def _try_rpc_capture(self) -> _vt.CapturedWindow | None:
-        return capture_via_win_rpc(self.win_native_rpc, self.config)
-
     def _capture_screen(self) -> tuple[_vt.CapturedWindow, Image.Image]:
-        captured = self._try_rpc_capture() or self._capture_fn(None)
+        captured = capture_via_win_rpc(self.win_native_rpc, self.config) or self._capture_fn(None)
         img = _vh.mask_outside_window(captured.image, captured.window_bounds) if self.config.safety.scoped_app else captured.image
         red = self.visual_redactor.redact_image(img) if (self.visual_redactor is not None and getattr(self.visual_redactor, "ready", False)) else None
         return (captured, red.image if (red is not None and red.applied) else img)
@@ -194,16 +190,13 @@ class VisualActionExecutor:
         is_stale = "epoch" in reason_str or "stale" in reason_str
         return self._record_gate_veto(status="aborted", message=f"Aborted by actuator gate: {reason_str}", outcome=_ver.OutcomeCode.TARGET_STALE if is_stale else _ver.OutcomeCode.NO_PERMISSION, reason=_ver.WhylineReasonCode.EPOCH_STALE if is_stale else _ver.WhylineReasonCode.UNKNOWN, detail=reason_str, evidence={"gate_reason": reason_str}, task_id=task_id, epoch=epoch, step_idx=step_idx, history=history)
 
-    async def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None) -> Any:
-        kw: dict[str, Any] = {"screenshot_png": frame_bytes, "ax_text": _v36.format_open_windows_context(self.adapter), "history": list(history), "active_app": active_app, "image_mime": image_mime}
+    def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None) -> Any:
+        kw: dict[str, Any] = {"screenshot_png": frame_bytes, "ax_text": _v37.format_v37_visual_context(self.adapter, self.desktop_gbuffer, self.escalation), "history": list(history), "active_app": active_app, "image_mime": image_mime}
         if self._supports_content_bounds:
             kw["content_bounds"] = _vt.content_bounds_normalized(transform)
         if temporal_frames and len(temporal_frames) >= 2:
-            if self._supports_temporal_frames:
-                kw["temporal_frames"] = temporal_frames
-            else:
-                kw["history"] = [f"[Temporal context: {len(temporal_frames)} keyframes]", *kw["history"]]
-        return await self.visual_planner.plan_visual_step(goal, **kw)
+            kw["temporal_frames" if self._supports_temporal_frames else "history"] = temporal_frames if self._supports_temporal_frames else [f"[Temporal context: {len(temporal_frames)} keyframes]", *kw["history"]]
+        return self.visual_planner.plan_visual_step(goal, **kw)
 
     async def _request_native_recrop(self, *, goal: str, probe: ContextProbe, base_img: Image.Image, norm_x: float, norm_y: float, transform: _vt.LetterboxTransform, history: list[str], reason_note: str) -> tuple[VisualPlanStep, _vt.LetterboxTransform]:
         zoom_canvas, zoom_tx = _vt.crop_zoom_quadrant(base_img, norm_x, norm_y, transform)
@@ -303,6 +296,8 @@ class VisualActionExecutor:
                         self.last_mog_marks = marks
                     padded, transform = _vt.letterbox_pad_image(vlm_src, canvas_size=self.config.vision.letterbox_size, window_bounds=captured.window_bounds)
                     frame_bytes, image_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(padded, transform))
+                if step_idx == 1 and (fov := _v37.prepare_foveated_step_frame(base_img, captured, self.config, escalation=self.escalation, encode_fn=self._encode_frame)) is not None:
+                    frame_bytes, image_mime, transform = fov
                 t_frames = _v36.select_temporal_frames_v36(self.keyframe_ring, goal) if step_idx == 1 else []
                 if len(t_frames) >= 2:
                     self.last_temporal_frames = t_frames
@@ -373,6 +368,9 @@ class VisualActionExecutor:
                         if early is not None:
                             return early
 
+                    if logical_xy is not None and (sv := _v37.verify_visual_click_stencil(cur_img, logical_xy, action=step.action, window_bounds=captured.window_bounds, config=self.config, win_native_rpc=self.win_native_rpc, capture_fn=self._stencil_capture_fn)) is not None and not sv.passed:
+                        history.append(f"[STENCIL DRIFT (l1={sv.l1_drift:.2f}): target shifted before click — re-planning]")
+                        break
                     self._emit(_ev.StatusUpdateEvent(phase="acting", detail=f"{step.action.replace('_', ' ').title()} {step.label or step.text or ''}".strip(), step_index=step_idx, total_steps=max_steps))
                     if step.action in _FOCUS_SHIFT_ACTIONS and not step_may_shift:
                         step_pre_app, step_may_shift = self._active_app_name(), True
@@ -433,7 +431,7 @@ async def run_visual_task(
     epoch_guard: Callable[[], bool] | None = None, gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None,
     win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None,
     visual_redactor: Any | None = None, keyframe_ring: Any | None = None, mog_grounder: Any | None = None,
-    task_id: str | None = None, epoch: int = 0,
+    desktop_gbuffer: Any | None = None, escalation: Any | None = None, task_id: str | None = None, epoch: int = 0,
 ) -> AgentRunResult:
     """Run a universal screenshot+AX multi-step loop across any desktop or browser app."""
     return await VisualActionExecutor(
@@ -441,7 +439,7 @@ async def run_visual_task(
         telemetry=telemetry, emit=emit, outcome_ledger=outcome_ledger, whyline_log=whyline_log,
         epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc,
         speculative_capture=speculative_capture, visual_redactor=visual_redactor,
-        keyframe_ring=keyframe_ring, mog_grounder=mog_grounder,
+        keyframe_ring=keyframe_ring, mog_grounder=mog_grounder, desktop_gbuffer=desktop_gbuffer, escalation=escalation,
     ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch)
 
 

@@ -82,6 +82,16 @@ def sync_agent_loop_v36(
             spec.keyframe_watcher = keyframe_watcher
     if learning_runtime is not None and getattr(agent_loop, "learning_runtime", None) is None:
         agent_loop.learning_runtime = learning_runtime
+    gbuffer = getattr(agent_loop, "desktop_gbuffer", None)
+    if keyframe_ring is not None and gbuffer is not None and not getattr(agent_loop, "_v37_gbuffer_attached", False):
+        from opendive_daemon.v37_runtime_wiring import attach_gbuffer_to_ring
+
+        attach_gbuffer_to_ring(
+            keyframe_ring, gbuffer, config=agent_loop.config,
+            adapter=getattr(agent_loop, "_adapter", None),
+            win_native_rpc=getattr(agent_loop, "win_native_rpc", None),
+        )
+        agent_loop._v37_gbuffer_attached = True
 
 
 def prepare_turn_v36(

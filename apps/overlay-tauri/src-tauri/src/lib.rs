@@ -13,6 +13,7 @@
 pub mod capture_win;
 mod hotkey_util;
 pub mod native_rpc_win;
+pub mod ocr_win;
 pub mod panel_macos;
 pub mod panel_win;
 pub mod setup;

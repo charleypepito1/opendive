@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::capture_win::{capture_window, WindowCaptureRequest};
+use crate::ocr_win::{ocr_screen, OcrRequest};
 use crate::uia_win::{act_window_uia, snapshot_window_uia, UiaActRequest, UiaSnapshotRequest};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -210,7 +211,8 @@ fn route_request(method: &str, path: &str, body: &[u8]) -> (u16, &'static str, S
     match (method, path) {
         ("GET", "/health") => (200, "OK", serde_json::json!({
             "ok": true, "os": std::env::consts::OS, "capture_supported": cfg!(target_os = "windows"),
-            "uia_supported": cfg!(target_os = "windows"), "protocol_version": "1.0",
+            "uia_supported": cfg!(target_os = "windows"), "ocr_supported": cfg!(target_os = "windows"),
+            "protocol_version": "1.0",
         }).to_string()),
         ("POST", "/capture") => {
             let req: WindowCaptureRequest = if body.is_empty() { WindowCaptureRequest::default() }
@@ -224,6 +226,15 @@ fn route_request(method: &str, path: &str, body: &[u8]) -> (u16, &'static str, S
                 ),
                 Err(err) => (500, "Internal Server Error", serde_json::json!({"ok": false, "error": err}).to_string()),
             }
+        }
+        ("POST", "/ocr") => {
+            let req: OcrRequest = if body.is_empty() { OcrRequest::default() }
+            else { match serde_json::from_slice(body) {
+                Ok(r) => r, Err(e) => return (400, "Bad Request", serde_json::json!({"ok": false, "error": e.to_string()}).to_string()),
+            }};
+            let res = ocr_screen(&req);
+            let (code, text) = status_for_reason(res.ok, res.reason_code.as_deref());
+            (code, text, serde_json::to_string(&res).unwrap_or_default())
         }
         ("POST", "/uia/snapshot") => {
             let req: UiaSnapshotRequest = if body.is_empty() { UiaSnapshotRequest::default() }
@@ -249,7 +260,7 @@ fn route_request(method: &str, path: &str, body: &[u8]) -> (u16, &'static str, S
 fn status_for_reason(ok: bool, reason: Option<&str>) -> (u16, &'static str) {
     if ok { return (200, "OK"); }
     match reason {
-        Some("no_permission" | "blindfold_blocked") => (403, "Forbidden"),
+        Some("no_permission" | "blindfold_blocked" | "PERM_DENIED") => (403, "Forbidden"),
         Some("unsupported_os") => (501, "Not Implemented"),
         Some("invalid_selector" | "unsupported_action") => (400, "Bad Request"),
         _ => (500, "Internal Server Error"),

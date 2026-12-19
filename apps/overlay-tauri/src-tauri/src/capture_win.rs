@@ -78,6 +78,11 @@ pub fn is_uipi_blocked(caller_il: u32, target_il: u32) -> bool { target_il > cal
 #[cfg(target_os = "windows")]
 pub fn capture_window(req: &WindowCaptureRequest) -> Result<WindowCaptureResponse, String> { win_impl::capture_window_impl(req) }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn capture_region_bgra(
+    hwnd: Option<u64>, crop_rect: Option<[i32; 4]>,
+) -> Result<(Vec<u8>, u32, u32, CaptureBounds, f64), String> { win_impl::capture_region_bgra_impl(hwnd, crop_rect) }
+
 #[cfg(not(target_os = "windows"))]
 pub fn capture_window(_req: &WindowCaptureRequest) -> Result<WindowCaptureResponse, String> {
     #[cfg(target_os = "macos")]
@@ -88,58 +93,43 @@ pub fn capture_window(_req: &WindowCaptureRequest) -> Result<WindowCaptureRespon
 
 #[cfg(target_os = "windows")]
 mod win_impl {
-    use std::ffi::c_void;
-    use std::mem::size_of;
-    use std::ptr::{null, null_mut};
-    use std::sync::{mpsc, OnceLock};
-    use std::time::{Duration, Instant};
-
+    use std::{ffi::c_void, mem::size_of, ptr::{null, null_mut}, sync::{mpsc, OnceLock}, time::{Duration, Instant}};
     use windows::core::{factory, IInspectable, Interface, Ref, HSTRING, PWSTR};
-    use windows::Foundation::Metadata::ApiInformation;
-    use windows::Foundation::TypedEventHandler;
+    use windows::Foundation::{Metadata::ApiInformation, TypedEventHandler};
     use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem};
-    use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
-    use windows::Graphics::DirectX::DirectXPixelFormat;
+    use windows::Graphics::DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat};
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HGLOBAL, HMODULE, HWND, RECT, RPC_E_CHANGED_MODE};
     use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11Texture2D,
-        D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
-        D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Resource, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION,
+        D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
     };
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
-    use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-    use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIOutput6};
+    use windows::Win32::Graphics::Dxgi::{Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, IDXGIDevice, IDXGIOutput6};
     use windows::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetWindowDC,
-        ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ, SRCCOPY,
+        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetWindowDC, ReleaseDC,
+        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ, SRCCOPY,
     };
     use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR,
-        GUID_WICPixelFormat32bppBGRA, IWICBitmapFrameEncode, IWICBitmapSource, IWICImagingFactory,
-        WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant,
+        CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGRA,
+        IWICBitmapFrameEncode, IWICBitmapSource, IWICImagingFactory, WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant,
     };
     use windows::Win32::Security::{
-        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
-        TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
     };
     use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
     use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, IPropertyBag2, PROPBAG2};
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-        COINIT_MULTITHREADED, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+        STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
     };
-    use windows::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows::Win32::System::Variant::{VARIANT, VT_R4};
     use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
     use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-    use windows::Win32::UI::HiDpi::{
-        GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    };
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsWindow};
-
     use super::{
         f16_to_f32, is_uipi_blocked, tone_map_hdr_bt2390_reinhard, CaptureBounds, WindowCaptureRequest,
         WindowCaptureResponse, DEFAULT_JPEG_QUALITY, DEFAULT_MAX_DIM, WGC_FRAME_TIMEOUT_MS,
@@ -148,16 +138,9 @@ mod win_impl {
 
     const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = PRINT_WINDOW_FLAGS(0x0000_0002);
     static DPI_AWARENESS_ONCE: OnceLock<()> = OnceLock::new();
-
-    fn ensure_per_monitor_v2_dpi() {
-        DPI_AWARENESS_ONCE.get_or_init(|| {
-            let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        });
-    }
-
+    fn ensure_per_monitor_v2_dpi() { DPI_AWARENESS_ONCE.get_or_init(|| { let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) }; }); }
     struct HandleGuard(HANDLE);
     impl Drop for HandleGuard { fn drop(&mut self) { if !self.0.is_invalid() { let _ = unsafe { CloseHandle(self.0) }; } } }
-
     struct ComScope(bool);
     impl ComScope {
         fn enter_mta() -> Result<Self, String> {
@@ -203,14 +186,10 @@ mod win_impl {
     }
 
     fn resolve_target_hwnd(explicit: Option<u64>) -> Result<HWND, String> {
-        let hwnd = match explicit {
-            Some(raw) if raw != 0 => HWND(raw as usize as *mut c_void),
-            _ => unsafe { GetForegroundWindow() },
-        };
+        let hwnd = match explicit { Some(raw) if raw != 0 => HWND(raw as usize as *mut c_void), _ => unsafe { GetForegroundWindow() } };
         if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)).as_bool() } { return Err("no valid target HWND found".to_string()); }
         Ok(hwnd)
     }
-
     fn window_bounds_and_dpi(hwnd: HWND) -> Result<(CaptureBounds, f64), String> {
         let mut rect = RECT::default();
         let dwm_ok = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut rect as *mut RECT).cast(), size_of::<RECT>() as u32).is_ok() };
@@ -219,7 +198,6 @@ mod win_impl {
         let dpi_scale = if dpi > 0 { (dpi as f64) / 96.0 } else { 1.0 };
         Ok((CaptureBounds { x: rect.left, y: rect.top, width: (rect.right - rect.left).max(1), height: (rect.bottom - rect.top).max(1) }, dpi_scale))
     }
-
     fn detect_hdr_output(dxgi_device: &IDXGIDevice) -> bool {
         unsafe {
             let Ok(adapter) = dxgi_device.GetAdapter() else { return false };
@@ -370,6 +348,29 @@ mod win_impl {
             jpeg.truncate(read as usize);
             Ok((jpeg, out_w, out_h))
         }
+    }
+
+    pub fn capture_region_bgra_impl(
+        explicit_hwnd: Option<u64>, crop_rect: Option<[i32; 4]>,
+    ) -> Result<(Vec<u8>, u32, u32, CaptureBounds, f64), String> {
+        ensure_per_monitor_v2_dpi();
+        if let Some([x, y, w, h]) = crop_rect {
+            let (cw, ch) = (w.max(1) as u32, h.max(1) as u32);
+            let dpi = resolve_target_hwnd(explicit_hwnd).ok().and_then(|hw| window_bounds_and_dpi(hw).ok().map(|(_, s)| s)).unwrap_or(1.0);
+            let buf = capture_dc_bgra(None, x, y, cw, ch, false)?;
+            return Ok((buf, cw, ch, CaptureBounds { x, y, width: w.max(1), height: h.max(1) }, dpi));
+        }
+        let hwnd = resolve_target_hwnd(explicit_hwnd)?;
+        if let Err(msg) = check_uipi_capture_access(hwnd) { return Err(format!("PERM_DENIED: {msg}")); }
+        let (bounds, dpi_scale) = window_bounds_and_dpi(hwnd)?;
+        let (bw, bh) = (bounds.width.max(1) as u32, bounds.height.max(1) as u32);
+        let (bgra, rw, rh) = capture_dc_bgra(None, bounds.x, bounds.y, bw, bh, false)
+            .map(|buf| (buf, bw, bh))
+            .or_else(|_| match capture_wgc_bgra(hwnd) {
+                Ok((buf, w, h, _)) => Ok((buf, w, h)),
+                Err(_) => capture_dc_bgra(Some(hwnd), 0, 0, bw, bh, true).map(|buf| (buf, bw, bh)),
+            })?;
+        Ok((bgra, rw, rh, bounds, dpi_scale))
     }
 
     pub fn capture_window_impl(req: &WindowCaptureRequest) -> Result<WindowCaptureResponse, String> {
