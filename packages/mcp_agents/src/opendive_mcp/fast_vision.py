@@ -21,6 +21,7 @@ from opendive_router.structured_router import scrub_secrets
 
 DEFAULT_GEMINI_FAST_MODEL = "gemini-2.5-flash-lite"
 DEFAULT_GEMINI_ESCALATION_MODEL = "gemini-3-flash"
+DEFAULT_GEMINI_HELIUM_MODEL = "gemini-helium"
 GEMINI_NATIVE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
 FAST_VISION_FULL_MAX_EDGE = 1024
@@ -67,6 +68,17 @@ def validate_gemini_thinking_config(gen_cfg: Mapping[str, Any]) -> None:
         )
 
 
+_GEMINI_NEXT_GEN_TOKENS: tuple[str, ...] = ("gemini-3", "gemini-4", "helium", "hydrogen", "carbon", "neon")
+
+
+def is_gemini_next_gen_model(model: str) -> bool:
+    """Return True for Gemini 3+/4/Helium thinking-level models (non-2.5)."""
+    low = model.strip().lower()
+    if any(legacy in low for legacy in ("2.5", "2.0", "1.5")):
+        return False
+    return any(tok in low for tok in _GEMINI_NEXT_GEN_TOKENS)
+
+
 def build_gemini_vision_payload(
     model: str, system_prompt: str, user_prompt: str, image_bytes: bytes,
     *, image_mime: str = "image/jpeg", max_output_tokens: int = 160,
@@ -74,14 +86,17 @@ def build_gemini_vision_payload(
 ) -> dict[str, Any]:
     """Construct a native Gemini ``generateContent`` multimodal payload with family-safe thinkingConfig."""
     b64 = base64.b64encode(image_bytes).decode("ascii")
-    gen_cfg: dict[str, Any] = {"temperature": 0.0, "maxOutputTokens": max(1, int(max_output_tokens))}
+    gen_cfg: dict[str, Any] = {"maxOutputTokens": max(1, int(max_output_tokens))}
     low = model.strip().lower()
     if "2.5" in low:
+        gen_cfg["temperature"] = 0.0
         gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
-    elif "gemini-3" in low or "gemini-4" in low:
+    elif is_gemini_next_gen_model(model):
         gen_cfg["thinkingConfig"] = {"thinkingLevel": "minimal"}
         res_key = "low" if compact_dialog else media_resolution.strip().lower()
         gen_cfg["mediaResolution"] = _MEDIA_RES_MAP.get(res_key, "MEDIA_RESOLUTION_MEDIUM")
+    else:
+        gen_cfg["temperature"] = 0.0
 
     validate_gemini_thinking_config(gen_cfg)
     payload: dict[str, Any] = {
@@ -373,13 +388,14 @@ async def call_fast_gemini_vision(
 
 
 __all__ = [
-    "DEFAULT_GEMINI_ESCALATION_MODEL", "DEFAULT_GEMINI_FAST_MODEL", "FAST_VISION_DEFAULT_JPEG_QUALITY",
+    "DEFAULT_GEMINI_ESCALATION_MODEL", "DEFAULT_GEMINI_FAST_MODEL", "DEFAULT_GEMINI_HELIUM_MODEL",
+    "FAST_VISION_DEFAULT_JPEG_QUALITY",
     "FAST_VISION_DIALOG_MAX_EDGE", "FAST_VISION_FULL_MAX_EDGE", "FAST_VISION_JPEG_QUALITY_MAX",
     "FAST_VISION_JPEG_QUALITY_MIN", "GEMINI_NATIVE_BASE_URL", "SOM_BORDER_AMBER_RGB",
     "SOM_PILL_OBSIDIAN_RGB", "SOM_TEXT_BONE_RGB", "SomMarker", "build_gemini_vision_payload",
     "build_multiframe_vision_payload", "call_fast_gemini_vision", "coerce_som_visual_step",
-    "create_pooled_async_client",
-    "encode_fast_vision_jpeg", "gemini_native_url", "parse_gemini_native_text",
+    "create_pooled_async_client", "encode_fast_vision_jpeg", "gemini_native_url",
+    "is_gemini_next_gen_model", "parse_gemini_native_text",
     "parse_hybrid_som_point", "render_som_overlay", "resolve_hybrid_som_action",
     "validate_gemini_thinking_config",
 ]

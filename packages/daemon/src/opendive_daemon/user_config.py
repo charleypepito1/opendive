@@ -206,6 +206,7 @@ def write_user_config(
     input_device: str | None = None,
     allow_bluetooth_hfp: bool = False,
     provider_mode: str | None = None,
+    vision_model: str | None = None,
     frontier_cap_usd: float = 0.0,
     visual_redactor_enabled: bool = False,
     relax_blindfold_with_visual_redactor: bool = False,
@@ -272,6 +273,8 @@ def write_user_config(
     env_updates: dict[str, str] = {}
     if cache_root is not None and str(cache_root).strip():
         env_updates["OPENDIVE_CACHE_DIR"] = str(normalize_cache_root(cache_root))
+    if vision_model is not None and vision_model.strip():
+        env_updates["OPENDIVE_VISION_MODEL"] = vision_model.strip()
     if secrets:
         for k, v in secrets.items():
             if k in ALLOWED_ENV_KEYS and v.strip():

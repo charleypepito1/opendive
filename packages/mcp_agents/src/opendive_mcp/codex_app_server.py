@@ -105,6 +105,11 @@ def _trimmed_env() -> dict[str, str]:
     return out
 
 
+def codex_reasoning_effort_for(model: str) -> str:
+    """Return lowest supported reasoning effort (``low`` for GPT-6.3 Astra, ``none`` for Terra)."""
+    return "low" if "astra" in model.strip().lower() else "none"
+
+
 def build_app_server_argv(codex_bin: str) -> list[str]:
     """Build locked-down ``codex app-server --listen stdio://`` argv."""
     argv = [codex_bin]
@@ -314,7 +319,7 @@ class CodexAppServerClient:
                 "turn/start",
                 {
                     "threadId": tid,
-                    "reasoningEffort": "none",
+                    "reasoningEffort": codex_reasoning_effort_for(model),
                     "input": [
                         *(extra_input_items or ()),
                         {"type": "image", "url": data_url},

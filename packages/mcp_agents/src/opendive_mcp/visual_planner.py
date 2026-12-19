@@ -21,34 +21,29 @@ from typing import Any, Literal
 import httpx
 from pydantic import Field
 
+from opendive_mcp import byom as _byom
+from opendive_mcp import fast_vision as _fv
 from opendive_mcp import temporal_vision as _tv
 from opendive_mcp.ax_pruner import wrap_untrusted_ui_state
-from opendive_mcp.byom import (
-    DEFAULT_ANTHROPIC_URL,
-    DEFAULT_OPENAI_URL,
-    DEFAULT_OPENROUTER_URL,
-    probe_local_runtimes,
+from opendive_mcp.codex_app_server import (
+    CodexAppServerError,
+    codex_reasoning_effort_for,
+    get_shared_codex_client,
 )
-from opendive_mcp.codex_app_server import CodexAppServerError, get_shared_codex_client
-from opendive_mcp.fast_vision import (
-    DEFAULT_GEMINI_ESCALATION_MODEL,
-    DEFAULT_GEMINI_FAST_MODEL,
-    SomMarker,
-    build_gemini_vision_payload,
-    coerce_som_visual_step,
-    create_pooled_async_client,
-    gemini_native_url,
-    parse_gemini_native_text,
-)
+from opendive_mcp.fast_vision import SomMarker
 from opendive_protocol.config import OpenDiveConfig
 from opendive_protocol.events import StrictProtocolModel
 from opendive_router.structured_router import scrub_secrets
 
 DEFAULT_OPENAI_VISION_MODEL = "gpt-6.1-terra"
 DEFAULT_CODEX_VISION_MODEL = "gpt-6.1-terra"
+DEFAULT_CODEX_ASTRA_MODEL = "gpt-6.3-astra"
 DEFAULT_ANTHROPIC_VISION_MODEL = "claude-haiku-5.5"
-DEFAULT_GEMINI_VISION_MODEL = DEFAULT_GEMINI_FAST_MODEL
+DEFAULT_GEMINI_ESCALATION_MODEL = _fv.DEFAULT_GEMINI_ESCALATION_MODEL
+DEFAULT_GEMINI_HELIUM_MODEL = _fv.DEFAULT_GEMINI_HELIUM_MODEL
+DEFAULT_GEMINI_VISION_MODEL = _fv.DEFAULT_GEMINI_FAST_MODEL
 DEFAULT_OPENROUTER_VISION_MODEL = "openai/gpt-6.1-terra"
+TOP_VISION_CHOICES: tuple[str, ...] = ("gemini:gemini-helium", "codex:gpt-6.3-astra", "codex:gpt-6.1-terra")
 
 VisualActionKind = Literal[
     "click", "double_click", "right_click", "move", "type", "press", "scroll", "slow_scroll",
@@ -138,63 +133,72 @@ class VisualPlanOutcome:
 def find_codex_binary() -> Path | None:
     """Locate the official OpenAI ``codex`` CLI binary on PATH or standard npm/Homebrew paths."""
     for name in ("codex", "codex.cmd", "codex.exe") if sys.platform == "win32" else ("codex",):
-        found = shutil.which(name)
-        if found:
+        if found := shutil.which(name):
             return Path(found)
-    candidates: list[Path] = []
-    if sys.platform == "win32":
-        appdata = os.environ.get("APPDATA", "").strip()
-        if appdata:
-            candidates.extend((Path(appdata) / "npm" / "codex.cmd", Path(appdata) / "npm" / "codex.exe"))
-    elif sys.platform == "darwin":
-        candidates.extend((Path("/opt/homebrew/bin/codex"), Path("/usr/local/bin/codex")))
-    for cand in candidates:
-        if cand.is_file():
-            return cand
-    return None
+    appdata = os.environ.get("APPDATA", "").strip()
+    candidates = (
+        [Path(appdata) / "npm" / n for n in ("codex.cmd", "codex.exe")] if (sys.platform == "win32" and appdata)
+        else ([Path("/opt/homebrew/bin/codex"), Path("/usr/local/bin/codex")] if sys.platform == "darwin" else [])
+    )
+    return next((c for c in candidates if c.is_file()), None)
 
 
 def _gemini_endpoint(model: str, api_key: str) -> VisionEndpoint:
-    esc = DEFAULT_GEMINI_ESCALATION_MODEL if model == DEFAULT_GEMINI_FAST_MODEL else None
-    return VisionEndpoint("gemini", model, gemini_native_url(model), api_key, "gemini_native", escalation_model=esc)
+    esc = DEFAULT_GEMINI_ESCALATION_MODEL if model == _fv.DEFAULT_GEMINI_FAST_MODEL else None
+    return VisionEndpoint("gemini", model, _fv.gemini_native_url(model), api_key, "gemini_native", escalation_model=esc)
+
+
+def _resolve_explicit_override(raw: str, source: Mapping[str, str]) -> VisionEndpoint | None:
+    gem_key = source.get("GEMINI_API_KEY", "").strip() or source.get("GEMINI_PAID_API_KEY", "").strip()
+    if ":" not in raw:
+        low = raw.lower()
+        if (low.startswith("gemini") or "helium" in low) and gem_key:
+            return _gemini_endpoint(DEFAULT_GEMINI_HELIUM_MODEL if low == "helium" else raw, gem_key)
+        return None
+    v, m = (part.strip() for part in raw.split(":", 1))
+    v = v.lower()
+    if v in {"chatgpt", "codex"} and (codex_bin := find_codex_binary()) is not None:
+        return VisionEndpoint("chatgpt", m or DEFAULT_CODEX_VISION_MODEL, str(codex_bin), None, "codex_cli")
+    if v == "gemini" and gem_key:
+        return _gemini_endpoint(m or DEFAULT_GEMINI_HELIUM_MODEL, gem_key)
+    key_map = {
+        "openai": ("OPENAI_API_KEY", DEFAULT_OPENAI_VISION_MODEL, _byom.DEFAULT_OPENAI_URL, "openai"),
+        "anthropic": ("ANTHROPIC_API_KEY", DEFAULT_ANTHROPIC_VISION_MODEL, _byom.DEFAULT_ANTHROPIC_URL, "anthropic"),
+        "openrouter": ("OPENROUTER_API_KEY", DEFAULT_OPENROUTER_VISION_MODEL, _byom.DEFAULT_OPENROUTER_URL, "openai"),
+    }
+    if v in key_map and (key := source.get(key_map[v][0], "").strip()):
+        _, d_model, url, wire = key_map[v]
+        return VisionEndpoint(v, m or d_model, url, key, wire)
+    return None
 
 
 def resolve_vision_planner_endpoint(
     config: OpenDiveConfig | None = None, *, env: Mapping[str, str] | None = None, probe_local: bool = True,
 ) -> VisionEndpoint | None:
-    """Select the best available multimodal VLM (Explicit -> OpenAI/Codex Terra -> Cloud -> Local Vision)."""
+    """Select the best available multimodal VLM (Explicit -> OpenAI/Codex -> Cloud -> Local Vision)."""
     cfg = config or OpenDiveConfig()
     source = os.environ if env is None else env
     override = source.get("OPENDIVE_VISION_MODEL", "").strip()
+    cfg_vlm = (cfg.vision.cloud_vlm_model or "").strip()
+    if not override and cfg_vlm and cfg_vlm != "gemini-3.5-flash-lite":
+        override = cfg_vlm
     byom_p, byom_m = cfg.router.byom_provider, cfg.router.byom_model
-
-    if ":" in override:
-        vendor, model = override.split(":", 1)
-        v, m = vendor.strip().lower(), model.strip()
-        if v in {"chatgpt", "codex"} and (codex_bin := find_codex_binary()) is not None:
-            return VisionEndpoint("chatgpt", m or DEFAULT_CODEX_VISION_MODEL, str(codex_bin), None, "codex_cli")
-        if v == "openai" and (key := source.get("OPENAI_API_KEY", "").strip()):
-            return VisionEndpoint("openai", m or DEFAULT_OPENAI_VISION_MODEL, DEFAULT_OPENAI_URL, key, "openai")
-        if v == "anthropic" and (key := source.get("ANTHROPIC_API_KEY", "").strip()):
-            return VisionEndpoint("anthropic", m or DEFAULT_ANTHROPIC_VISION_MODEL, DEFAULT_ANTHROPIC_URL, key, "anthropic")
-        if v == "gemini" and (key := (source.get("GEMINI_API_KEY", "").strip() or source.get("GEMINI_PAID_API_KEY", "").strip())):
-            return _gemini_endpoint(m or DEFAULT_GEMINI_VISION_MODEL, key)
-        if v == "openrouter" and (key := source.get("OPENROUTER_API_KEY", "").strip()):
-            return VisionEndpoint("openrouter", m or DEFAULT_OPENROUTER_VISION_MODEL, DEFAULT_OPENROUTER_URL, key, "openai")
+    if override and (explicit := _resolve_explicit_override(override, source)) is not None:
+        return explicit
 
     if key := source.get("OPENAI_API_KEY", "").strip():
-        return VisionEndpoint("openai", override or (byom_m if byom_p == "openai" and byom_m else DEFAULT_OPENAI_VISION_MODEL), DEFAULT_OPENAI_URL, key, "openai")
+        return VisionEndpoint("openai", override or (byom_m if byom_p == "openai" and byom_m else DEFAULT_OPENAI_VISION_MODEL), _byom.DEFAULT_OPENAI_URL, key, "openai")
     if (codex_bin := find_codex_binary()) is not None:
         return VisionEndpoint("chatgpt", override or (byom_m if byom_p in {"chatgpt", "codex"} and byom_m else DEFAULT_CODEX_VISION_MODEL), str(codex_bin), None, "codex_cli")
     if key := source.get("ANTHROPIC_API_KEY", "").strip():
-        return VisionEndpoint("anthropic", override or (byom_m if byom_p == "anthropic" and byom_m else DEFAULT_ANTHROPIC_VISION_MODEL), DEFAULT_ANTHROPIC_URL, key, "anthropic")
+        return VisionEndpoint("anthropic", override or (byom_m if byom_p == "anthropic" and byom_m else DEFAULT_ANTHROPIC_VISION_MODEL), _byom.DEFAULT_ANTHROPIC_URL, key, "anthropic")
     if key := (source.get("GEMINI_API_KEY", "").strip() or source.get("GEMINI_PAID_API_KEY", "").strip()):
         return _gemini_endpoint(override or (byom_m if byom_p == "gemini" and byom_m else DEFAULT_GEMINI_VISION_MODEL), key)
     if key := source.get("OPENROUTER_API_KEY", "").strip():
-        return VisionEndpoint("openrouter", override or DEFAULT_OPENROUTER_VISION_MODEL, DEFAULT_OPENROUTER_URL, key, "openai")
+        return VisionEndpoint("openrouter", override or DEFAULT_OPENROUTER_VISION_MODEL, _byom.DEFAULT_OPENROUTER_URL, key, "openai")
 
     if probe_local:
-        for rt in probe_local_runtimes(env=source, timeout_s=0.4):
+        for rt in _byom.probe_local_runtimes(env=source, timeout_s=0.4):
             if rt.reachable and rt.models:
                 vision_model = next((m for m in rt.models if any(tok in m.lower() for tok in _VISION_MODEL_HINTS)), None)
                 if vision_model is not None:
@@ -218,7 +222,7 @@ def _parse_visual_steps_json(
         data, _ = decoder.raw_decode(text, arr_i)
         if isinstance(data, list) and data:
             steps = tuple(
-                VisualPlanStep.model_validate(coerce_som_visual_step(item, som_markers))
+                VisualPlanStep.model_validate(_fv.coerce_som_visual_step(item, som_markers))
                 for item in data[:4]
                 if isinstance(item, dict)
             )
@@ -229,7 +233,7 @@ def _parse_visual_steps_json(
     data, _ = decoder.raw_decode(text, obj_i)
     if not isinstance(data, dict):
         raise ValueError("Vision planner JSON must be an object")
-    return (VisualPlanStep.model_validate(coerce_som_visual_step(data, som_markers)),)
+    return (VisualPlanStep.model_validate(_fv.coerce_som_visual_step(data, som_markers)),)
 
 
 def _parse_visual_step_json(
@@ -249,7 +253,7 @@ def _run_codex_exec_sync(
         cmd = [
             codex_bin, "exec", "-m", model, "-i", str(img_path),
             "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check",
-            "-c", "model_reasoning_effort=none", "-o", str(out_path), "-",
+            "-c", f"model_reasoning_effort={codex_reasoning_effort_for(model)}", "-o", str(out_path), "-",
         ]
         kwargs: dict[str, Any] = {
             "input": full_prompt, "capture_output": True, "text": True,
@@ -277,22 +281,16 @@ class VisualPlannerClient:
     """Thin-HTTP + Codex-CLI multimodal Vision+AX planner driving universal desktop actions."""
 
     def __init__(
-        self,
-        endpoint: VisionEndpoint,
-        *,
-        timeout_s: float = 35.0,
-        transport: httpx.AsyncBaseTransport | None = None,
-        use_app_server: bool = True,
+        self, endpoint: VisionEndpoint, *, timeout_s: float = 35.0,
+        transport: httpx.AsyncBaseTransport | None = None, use_app_server: bool = True,
     ) -> None:
-        self.endpoint = endpoint
-        self.timeout_s = timeout_s
-        self._transport = transport
-        self._use_app_server = use_app_server
+        self.endpoint, self.timeout_s = endpoint, timeout_s
+        self._transport, self._use_app_server = transport, use_app_server
         self._http_client: httpx.AsyncClient | None = None
 
     def _get_http_client(self) -> httpx.AsyncClient:
         if self._http_client is None or self._http_client.is_closed:
-            self._http_client = create_pooled_async_client(timeout_s=self.timeout_s, transport=self._transport)
+            self._http_client = _fv.create_pooled_async_client(timeout_s=self.timeout_s, transport=self._transport)
         return self._http_client
 
     async def close(self) -> None:
@@ -309,7 +307,7 @@ class VisualPlannerClient:
         headers = {"Content-Type": "application/json", "Accept": "application/json", **({"x-goog-api-key": ep.api_key} if ep.api_key else {})}
         attempts: list[tuple[str, str]] = [(ep.model, ep.url)]
         if ep.escalation_model and ep.escalation_model != ep.model:
-            attempts.append((ep.escalation_model, gemini_native_url(ep.escalation_model)))
+            attempts.append((ep.escalation_model, _fv.gemini_native_url(ep.escalation_model)))
         last_err: Exception | None = None
         for active_model, active_url in attempts:
             if temporal_frames is not None and len(temporal_frames) >= 2:
@@ -319,7 +317,7 @@ class VisualPlannerClient:
                     high_res_now=(media_resolution.lower() == "high"), now_som_overlay_fn=lambda _raw: screenshot_bytes,
                 )
             else:
-                payload = build_gemini_vision_payload(
+                payload = _fv.build_gemini_vision_payload(
                     active_model, VISUAL_PLANNER_SYSTEM_PROMPT, user_prompt, screenshot_bytes,
                     image_mime=image_mime, max_output_tokens=450, media_resolution=media_resolution, compact_dialog=compact_dialog,
                 )
@@ -327,7 +325,7 @@ class VisualPlannerClient:
                 resp = await client.post(active_url, json=payload, headers=headers)
                 if resp.status_code >= 400:
                     raise RuntimeError(scrub_secrets(f"Vision planner HTTP {resp.status_code}: {resp.text[:240]}"))
-                raw_text = parse_gemini_native_text(resp.json())
+                raw_text = _fv.parse_gemini_native_text(resp.json())
                 steps = _parse_visual_steps_json(raw_text, som_markers=som_markers)
                 return VisualPlanOutcome(step=steps[0], steps=steps, provider=ep.provider, model=active_model, latency_ms=(time.perf_counter() - t0) * 1000.0)
             except Exception as exc:
@@ -420,8 +418,8 @@ class VisualPlannerClient:
                     {"role": "user", "content": user_content},
                 ],
             }
-            if ep.provider == "openai" and "terra" in ep.model.lower():
-                payload["reasoning_effort"] = "none"
+            if ep.provider == "openai" and ("terra" in ep.model.lower() or "astra" in ep.model.lower()):
+                payload["reasoning_effort"] = codex_reasoning_effort_for(ep.model)
             if ep.wire_format == "ollama" and ep.disable_thinking:
                 payload["think"] = False
 
@@ -440,8 +438,9 @@ class VisualPlannerClient:
 
 
 __all__ = [
-    "DEFAULT_ANTHROPIC_VISION_MODEL", "DEFAULT_CODEX_VISION_MODEL", "DEFAULT_GEMINI_ESCALATION_MODEL",
-    "DEFAULT_GEMINI_VISION_MODEL", "DEFAULT_OPENAI_VISION_MODEL", "DEFAULT_OPENROUTER_VISION_MODEL",
+    "DEFAULT_ANTHROPIC_VISION_MODEL", "DEFAULT_CODEX_ASTRA_MODEL", "DEFAULT_CODEX_VISION_MODEL",
+    "DEFAULT_GEMINI_ESCALATION_MODEL", "DEFAULT_GEMINI_HELIUM_MODEL", "DEFAULT_GEMINI_VISION_MODEL",
+    "DEFAULT_OPENAI_VISION_MODEL", "DEFAULT_OPENROUTER_VISION_MODEL", "TOP_VISION_CHOICES",
     "VISUAL_PLANNER_SYSTEM_PROMPT", "VisionEndpoint", "VisualActionKind", "VisualPlanOutcome",
     "VisualPlanStep", "VisualPlannerClient", "find_codex_binary", "resolve_vision_planner_endpoint",
 ]
