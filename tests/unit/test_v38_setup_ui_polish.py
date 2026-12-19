@@ -62,9 +62,8 @@ def test_setup_html_browser_turbo_3step_guide_and_system1_speed_note() -> None:
 
     brain_section = html[html.index('id="tab-brain"') : html.index('id="tab-browser"')]
     assert 'id="system1-speed-note"' in brain_section
-    assert "0-VRAM OS OCR (~230 ms, $0)" in brain_section
-    assert "Gemini Helium" in brain_section and "Astra" in brain_section
-    assert "Google AI Pro/Ultra credits" in brain_section
+    assert "Fast local layer ($0, ~20-230 ms)" in brain_section
+    assert 'id="advanced-router-details"' in brain_section
 
     browser_section = html[html.index('id="tab-browser"') : html.index('id="tab-doctor"')]
     assert 'id="browser-install-steps"' in browser_section

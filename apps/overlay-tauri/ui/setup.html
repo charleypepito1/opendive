@@ -170,7 +170,7 @@
           <!-- TAB: AI BRAIN -->
           <section class="wb-pane" id="tab-brain" hidden aria-labelledby="h-router">
             <div class="panel-head">
-              <h2 class="pane-h2" id="h-router">4. AI Brain for Complex Screen Tasks</h2>
+              <h2 class="pane-h2" id="h-router">AI Brain</h2>
               <span class="badge" id="router-status-badge">Checking…</span>
             </div>
             <div class="note-banner" id="router-readiness-banner" hidden>
@@ -180,12 +180,12 @@
 
             <div class="drive-box">
               <div class="panel-head">
-                <span class="field-label">Step 1 - Pick Your Complex-Screen Vision Brain (Everyday Commands Always Stay 100% Local)</span>
-                <span class="badge ok" id="vision-choice-badge">Auto</span>
+                <span class="field-label">Pick ONE Brain (Simple clicks, scroll, and apps always run 100% locally for $0)</span>
+                <span class="badge ok" id="vision-choice-badge">Recommended</span>
               </div>
               <div class="speed-note" id="system1-speed-note">
-                <span class="speed-tag mono">v3.8 SPEED</span>
-                <span><strong>Direct clicks use 0-VRAM OS OCR (~230 ms, $0)</strong> → <strong>Gemini Helium</strong> (or Astra) handles complex visual steps automatically using your Google AI Pro/Ultra credits (or API key).</span>
+                <span class="speed-tag mono">HOW IT WORKS</span>
+                <span><strong>Fast local layer ($0, ~20-230 ms)</strong> handles direct clicks, scroll, and apps automatically. Pick the smart brain below for everything else.</span>
               </div>
               <div class="vision-grid" id="vision-grid"></div>
               <div class="field" id="secrets-byom" hidden>
@@ -218,21 +218,23 @@
               </div>
             </div>
 
-            <p class="muted">
-              Step 2 - Everyday Text Router (optional; stays local if Ollama/LM Studio is running, or pick another provider key):
-            </p>
-            <div class="router-grid" id="router-grid"></div>
-
-            <div class="secrets-box" id="secrets-cloudflare" hidden>
-              <label class="field">
-                <span class="field-label">Cloudflare Account ID</span>
-                <input id="cf-account" type="text" placeholder="From Cloudflare Dashboard → Workers AI" autocomplete="off">
-              </label>
-              <label class="field">
-                <span class="field-label">Cloudflare API Token</span>
-                <input id="cf-token" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
-              </label>
-            </div>
+            <details class="adv-details" id="advanced-router-details">
+              <summary class="adv-summary">Advanced: Local Text Router &amp; Custom Fallbacks (Optional - most people leave this alone)</summary>
+              <p class="muted mt-8">
+                Only touch this if you want a separate text-only fallback provider (Ollama, Claude, OpenAI, or Cloudflare) for everyday non-visual routing.
+              </p>
+              <div class="router-grid" id="router-grid"></div>
+              <div class="secrets-box" id="secrets-cloudflare" hidden>
+                <label class="field">
+                  <span class="field-label">Cloudflare Account ID</span>
+                  <input id="cf-account" type="text" placeholder="From Cloudflare Dashboard → Workers AI" autocomplete="off">
+                </label>
+                <label class="field">
+                  <span class="field-label">Cloudflare API Token</span>
+                  <input id="cf-token" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
+                </label>
+              </div>
+            </details>
 
             <div class="note-banner" id="privacy-matrix">
               <strong>What Leaves Your Computer:</strong>

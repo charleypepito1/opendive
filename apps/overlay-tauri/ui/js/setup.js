@@ -12,10 +12,10 @@
     { id: "cloudflare", title: "Cloudflare Workers AI", badge: "Free Cloud Tier", cls: "ok", desc: "Optional fast cloud routing on Cloudflare Workers AI's free tier (10k requests/day with a free Cloudflare account key).", left: "Optional cloud fallback", right: "Free Cloud Tier" },
   ];
   const VISION_OPTIONS = [
-    { id: "gemini:gemini-helium", label: "Gemini Helium", badge: "Best · Fastest", cls: "ok", desc: "251 tok/s · Native Computer Use · Uses $10/mo Google AI Pro credits (~4.5k–5.8k clicks/mo)" },
-    { id: "codex:gpt-6.3-astra", label: "Codex · GPT-6.3 Astra", badge: "ChatGPT Sub · Top Accuracy", cls: "ok", desc: "No per-click bill - uses your ChatGPT Plus/Pro 5-hr quota via Codex CLI (low reasoning)" },
-    { id: "codex:gpt-6.1-terra", label: "Codex · GPT-6.1 Terra", badge: "ChatGPT Sub · Lighter", cls: "", desc: "No per-click bill · ~3.0 s turns · Uses less of your ChatGPT 5-hr quota than Astra" },
-    { id: "", label: "Auto / Local First", badge: "Auto", cls: "", desc: "Uses local vision if running, or auto-picks from your configured keys / Codex login" },
+    { id: "gemini:gemini-helium", label: "Gemini Helium", badge: "Recommended · Best Value", cls: "ok", desc: "Fastest (~1 s) & cheapest. Simple clicks stay 100% local ($0); complex screens use your Google AI Pro/Ultra monthly credits." },
+    { id: "codex:gpt-6.3-astra", label: "Codex · GPT-6.3 Astra", badge: "ChatGPT Sub · Top Accuracy", cls: "ok", desc: "Uses your ChatGPT Plus/Pro 5-hr quota via Codex CLI (no extra API bill, slower than Helium)." },
+    { id: "codex:gpt-6.1-terra", label: "Codex · GPT-6.1 Terra", badge: "ChatGPT Sub · Lighter", cls: "", desc: "Lighter on your ChatGPT 5-hr quota than Astra (~3 s per visual turn, no extra API bill)." },
+    { id: "", label: "Local Vision First (Auto)", badge: "16 GB+ RAM Only", cls: "warn", desc: "Only good on 16 GB+ RAM / 8 GB+ VRAM GPUs. Too slow on 8 GB Macs or 6 GB GPUs - pick Gemini Helium instead." },
   ];
   const BYOM_LABELS = { gemini: "Gemini API Key (GEMINI_API_KEY)", anthropic: "Anthropic API Key (ANTHROPIC_API_KEY)", openai: "OpenAI API Key (OPENAI_API_KEY)", openrouter: "OpenRouter API Key (OPENROUTER_API_KEY)" };
   const BYOM_ENV_KEYS = { gemini: "GEMINI_API_KEY", anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY" };
@@ -84,16 +84,16 @@
 
   function renderVisionCards() {
     const grid = $("vision-grid"); if (!grid) return;
+    const ramGb = Number(scan?.host?.ram_total_gb || 0), vramGb = Number(scan?.host?.gpu?.vram_gb || 0), localWeak = ramGb > 0 && ramGb < 12 && vramGb < 8;
     grid.replaceChildren(...VISION_OPTIONS.map((opt) => {
-      const card = mk("button", "vision-card" + (opt.id === selectedVisionModel ? " selected" : "")), top = mk("div", "profile-top");
+      const card = mk("button", "vision-card" + (opt.id === selectedVisionModel ? " selected" : "") + (opt.id === "" && localWeak ? " is-discouraged" : "")), top = mk("div", "profile-top");
       card.type = "button"; card.dataset.vision = opt.id;
-      top.append(mk("span", "profile-title", opt.label), mk("span", "badge " + opt.cls, opt.badge));
+      top.append(mk("span", "profile-title", opt.label), mk("span", "badge " + opt.cls, opt.id === "" && localWeak ? `Too slow on ${ramGb} GB RAM` : opt.badge));
       card.append(top, mk("p", "muted", opt.desc));
       card.onclick = () => {
         if (installing) return;
         selectedVisionModel = opt.id;
-        if (opt.id === "gemini:gemini-helium") selectedByomProvider = "gemini";
-        else if (opt.id.startsWith("codex:")) selectedRouter = "codex";
+        if (opt.id === "gemini:gemini-helium") { selectedByomProvider = "gemini"; selectedRouter = "byom_api"; } else if (opt.id.startsWith("codex:")) selectedRouter = "codex";
         updateRouterUi(); renderVisionCards(); syncSummaryReceipt();
       };
       return card;
@@ -275,7 +275,8 @@
     selectedVisionModel = VISION_OPTIONS.some((o) => o.id === cfgVis) ? cfgVis
       : cfgVis === "gemini-helium" ? "gemini:gemini-helium"
       : cfgVis === "gpt-6.3-astra" ? "codex:gpt-6.3-astra"
-      : cfgVis === "gpt-6.1-terra" ? "codex:gpt-6.1-terra" : "";
+      : cfgVis === "gpt-6.1-terra" ? "codex:gpt-6.1-terra"
+      : (!cfgVis && Number(h.ram_total_gb || 0) < 12 && Number(h.gpu?.vram_gb || 0) < 8) ? "gemini:gemini-helium" : "";
 
     const hasLocal = Boolean(b.ollama_running || b.lm_studio_running || b.local_llama_running || b.ollama_installed || b.local_llama_bin);
     if (selectedVisionModel === "gemini:gemini-helium" || b.gemini_configured) selectedByomProvider = "gemini";

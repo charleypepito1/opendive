@@ -235,7 +235,7 @@ def test_setup_ui_whisper_first_banner_selector_and_adaptive_cta_in_node() -> No
     setup_js = (UI_DIR / "js" / "setup.js").read_text(encoding="utf-8")
     assert "data-moonshine=" not in setup_html and "Recommended Best Setup for Your PC" in setup_html
     assert 'id="btn-demo"' not in setup_html and "Try Guided Demo" not in setup_html
-    assert "4. AI Brain for Complex Screen Tasks" in setup_html
+    assert 'id="h-router">AI Brain</h2>' in setup_html
     assert "overflow-x: hidden" in setup_css and ".header-actions" in setup_css
     assert "$0 extra" not in setup_js.lower() and "$0 extra" not in setup_html.lower()
     assert 'id="voice-engine-select"' in setup_html and 'id="chk-moonshine"' in setup_html and 'id="btn-copy-bridge-token"' in setup_html
