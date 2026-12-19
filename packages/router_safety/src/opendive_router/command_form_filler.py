@@ -54,6 +54,7 @@ _YT_PLAYLISTS_RE = re.compile(r"^(?:(?:open|go\s+to|show|ouvre)\s+)?(?:my\s+|mes
 _YT_HISTORY_RE = re.compile(r"^(?:(?:open|go\s+to|show|ouvre)\s+)?(?:my\s+|mon\s+)?(?:(?:watch\s+)?history\s+on\s+youtube|youtube\s+(?:watch\s+)?history|historique\s+youtube)$", re.I)
 _GLUED_DOMAIN_RE = re.compile(r"^(?:open|ouvre)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|org|net|io|ai|dev|app|tv|gg|co|ca|fr))$", re.I)
 _EXPLICIT_CLICK_RE = re.compile(r"^(?:click(?:\s+on)?|press|tap(?:\s+on)?|select|hit|clique(?:\s+sur)?|appuie(?:\s+sur)?)\s+(?:the\s+)?(.+?)(?:\s+(?:button|link|tab|icon|item))?$", re.I)
+_TARGET_OTHER_APP_RE = re.compile(r"\b(?:on|in|dans|sur)\s+(?:the\s+)?([a-z0-9][a-z0-9\s._-]{1,36})$", re.I)
 _OPEN_DOM_RE = re.compile(r"^(?:open|ouvre)\s+(?:the\s+)?(.+?)(?:\s+(?:button|link|tab|icon|item))?$", re.I)
 _APP_LAUNCH_PHONETIC_RE = re.compile(r"^(?:open|launch|switch\s+to|focus|ouvre|lance)\s+(?:the\s+|l['\u2019])?(.+?)$", re.I)
 
@@ -267,8 +268,14 @@ def fill_command_form_deterministic(
             host = dom_res.resolved if (dom_res.matched and dom_res.resolved) else (raw_host if dm is not None else normalize_spoken_domain(raw_host))
             return CommandForm(utterance=utterance, window=default_browser, action=CommandAction.OPEN_URL, target=f"https://{host}", method=bm, params={"url": f"https://{host}"}, risk=risk, summary=f"Open {host}")
 
-    if browser_bridge_connected and dom_elements and (cm := _EXPLICIT_CLICK_RE.match(trimmed)) is not None and (dom_form := _click_dom_form(utterance, cm.group(1), dom_elements, window=probe.active_app or default_browser, risk=risk)) is not None:
-        return dom_form
+    if browser_bridge_connected and dom_elements and (cm := _EXPLICIT_CLICK_RE.match(trimmed)) is not None:
+        click_q = cm.group(1).strip()
+        other_app = _TARGET_OTHER_APP_RE.search(click_q)
+        active_ctx = f"{probe.active_app or ''} {probe.active_window_title or ''} {probe.active_url or ''}".lower()
+        target_ctx = other_app.group(1).strip().lower() if other_app else ""
+        mentions_foreign = bool(target_ctx and target_ctx not in {"screen", "page", "browser", "tab", "window"} and target_ctx not in active_ctx and target_ctx.replace(" ", "") not in active_ctx.replace(" ", ""))
+        if not mentions_foreign and (dom_form := _click_dom_form(utterance, click_q, dom_elements, window=probe.active_app or default_browser, risk=risk)) is not None:
+            return dom_form
 
     eff_apps = _effective_apps(apps, probe, default_browser)
     plan = match_tier0(trimmed, macros=macros, apps=eff_apps, trigger_source=probe.trigger_source) or match_parametric(trimmed, macros=macros, trigger_source=probe.trigger_source)

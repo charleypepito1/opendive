@@ -21,13 +21,17 @@ from opendive_os.base import (
     VolumeCommand,
     WindowCommand,
 )
-from opendive_os.windows_apps import discover_windows_apps
+from opendive_os.windows_apps import (
+    discover_windows_apps,
+    find_matching_window,
+    list_visible_windows,
+)
 from opendive_os.windows_input import UipiPermissionError, send_unicode_text_win32
 
 ERROR_ACCESS_DENIED = 5
 ERROR_ELEVATION_REQUIRED = 740
 HRESULT_E_ACCESSDENIED = -2147024891
-SW_MAXIMIZE, SW_MINIMIZE, WM_CLOSE = 3, 6, 0x0010
+SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_CLOSE = 3, 6, 9, 0x0010
 VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_MEDIA_PLAY_PAUSE = 0xB0, 0xB1, 0xB2, 0xB3
 _VOLUME_STEP_PCT = 5
 _ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
@@ -155,24 +159,20 @@ class _LazyWin32Backend:
             return ""
 
     def find_window(self, query: str) -> int | None:
-        needle, winfunctype = query.strip().lower(), getattr(ctypes, "WINFUNCTYPE", None)
-        if not needle or winfunctype is None:
+        if getattr(ctypes, "WINFUNCTYPE", None) is None:
             return None
-        user32 = self._user32()
-        matched: list[int] = []
+        return find_matching_window(self._user32(), query, self.get_window_text, self.get_window_process_name)
 
-        @winfunctype(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-        def _enum_cb(hwnd: int, _lparam: int) -> bool:
-            if user32.IsWindowVisible(hwnd) and (needle in self.get_window_text(hwnd).lower() or needle in self.get_window_process_name(hwnd).lower()):
-                matched.append(int(hwnd))
-                return False
-            return True
-
-        user32.EnumWindows(_enum_cb, 0)
-        return matched[0] if matched else None
+    def list_open_windows(self) -> list[str]:
+        if getattr(ctypes, "WINFUNCTYPE", None) is None:
+            return []
+        return list_visible_windows(self._user32(), self.get_window_text, self.get_window_process_name)
 
     def set_foreground_window(self, hwnd: int) -> bool:
-        return bool(self._user32().SetForegroundWindow(hwnd))
+        user32 = self._user32()
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        return bool(user32.SetForegroundWindow(hwnd))
 
     def show_window(self, hwnd: int, cmd_show: int) -> bool:
         return bool(self._user32().ShowWindow(hwnd, cmd_show))
@@ -282,6 +282,16 @@ class WindowsAdapter:
     def list_installed_apps(self) -> list[AppEntry]:
         return discover_windows_apps(env=self._env, app_dirs=self._app_dirs)
 
+    def list_open_windows(self) -> list[str]:
+        fn = getattr(self._win32, "list_open_windows", None)
+        if not callable(fn):
+            return []
+        try:
+            res = fn()
+            return [str(x) for x in res] if isinstance(res, list) else []
+        except Exception:
+            return []
+
     def open_url(self, url: str) -> AdapterResult:
         cleaned, error = _validate_http_url(url)
         if error or cleaned is None:
@@ -298,11 +308,13 @@ class WindowsAdapter:
             return AdapterResult(ok=False, code="invalid_target", message="Application name is empty")
         target = query
         if not Path(query).exists():
-            needle = query.lower()
-            for entry in self.list_installed_apps():
-                if entry.name.lower() == needle or needle in entry.aliases:
-                    target = entry.path
-                    break
+            needle, compact = query.lower(), query.lower().replace(" ", "")
+            installed = self.list_installed_apps()
+            match = next((e for e in installed if e.name.lower() == needle or needle in e.aliases), None)
+            if match is None and len(compact) >= 3:
+                match = next((e for e in installed if needle in e.name.lower() or compact in e.name.lower().replace(" ", "")), None)
+            if match is not None:
+                target = match.path
         try:
             self._startfile(target)
         except FileNotFoundError:

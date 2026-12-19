@@ -43,8 +43,8 @@ from opendive_router.structured_router import scrub_secrets
 
 _POINTER_VERIFY_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "type"})
 _RECROP_CLICK_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click"})
-_NAV_ACTIONS: frozenset[str] = frozenset({"open_url", "focus_tab"})
-_FOCUS_SHIFT_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "press", "type", "open_url", "focus_tab"})
+_NAV_ACTIONS: frozenset[str] = frozenset({"open_url", "focus_tab", "open_app", "focus_app"})
+_FOCUS_SHIFT_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "press", "type", "open_url", "focus_tab", "open_app", "focus_app"})
 
 
 def _extract_question_options(step: VisualPlanStep) -> tuple[str, ...]:
@@ -98,6 +98,8 @@ def _execute_visual_action(
         return (r.ok, f"Opened {target_url}" if r.ok else r.message)
     if act == "focus_tab":
         return ((r := focus_browser_tab(step.text or step.label)).ok, r.message)
+    if act in {"open_app", "focus_app"}:
+        return _v36.execute_app_switch_action(act, step.text or step.label or "", adapter)
     if act == "read_clipboard":
         if adapter is None:
             return (False, "No OSAdapter available to read clipboard")
@@ -195,7 +197,7 @@ class VisualActionExecutor:
         return self._record_gate_veto(status="aborted", message=f"Aborted by actuator gate: {reason_str}", outcome=_ver.OutcomeCode.TARGET_STALE if is_stale else _ver.OutcomeCode.NO_PERMISSION, reason=_ver.WhylineReasonCode.EPOCH_STALE if is_stale else _ver.WhylineReasonCode.UNKNOWN, detail=reason_str, evidence={"gate_reason": reason_str}, task_id=task_id, epoch=epoch, step_idx=step_idx, history=history)
 
     async def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None) -> Any:
-        kw: dict[str, Any] = {"screenshot_png": frame_bytes, "ax_text": "", "history": list(history), "active_app": active_app, "image_mime": image_mime}
+        kw: dict[str, Any] = {"screenshot_png": frame_bytes, "ax_text": _v36.format_open_windows_context(self.adapter), "history": list(history), "active_app": active_app, "image_mime": image_mime}
         if self._supports_content_bounds:
             kw["content_bounds"] = _vt.content_bounds_normalized(transform)
         if temporal_frames and len(temporal_frames) >= 2:
@@ -308,7 +310,8 @@ class VisualActionExecutor:
                     self.last_temporal_frames = t_frames
                 obs_ms, t_inf0 = (time.perf_counter() - t_step) * 1000.0, time.perf_counter()
                 try:
-                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=history, active_app=probe.active_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None)
+                    live_app = self._active_app_name() or probe.active_app
+                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=history, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None)
                 except Exception as exc:
                     return AgentRunResult(status="error", message=scrub_secrets(f"Visual planner failed: {exc}"), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 inf_ms = (time.perf_counter() - t_inf0) * 1000.0

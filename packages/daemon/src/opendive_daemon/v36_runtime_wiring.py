@@ -376,9 +376,32 @@ def bootstrap_v36_live(
     return V36LiveBundle(ring=ring, watcher=watcher, learning_runtime=lr, mog_grounder=mog, battery_guard=guard)
 
 
+def format_open_windows_context(adapter: Any | None) -> str:
+    """Format visible open desktop windows for desktop-aware visual planning."""
+    fn = getattr(adapter, "list_open_windows", None) if adapter is not None else None
+    if not callable(fn):
+        return ""
+    with contextlib.suppress(Exception):
+        if isinstance((wins := fn()), list) and wins:
+            return "Open desktop windows:\n" + "\n".join(f"- {w}" for w in wins[:16])
+    return ""
+
+
+def execute_app_switch_action(action: str, target: str, adapter: Any | None) -> tuple[bool, str]:
+    """Execute ``focus_app`` (with ``open_app`` fallback) or ``open_app`` via ``OSAdapter``."""
+    cleaned = target.strip()
+    if adapter is None or not cleaned:
+        return (False, "Missing app target or OSAdapter")
+    res = adapter.focus_app(cleaned) if action == "focus_app" else adapter.open_app(cleaned)
+    if not res.ok and action == "focus_app":
+        res = adapter.open_app(cleaned)
+    return (bool(res.ok), str(res.message))
+
+
 __all__ = [
     "V36LiveBundle", "attach_live_frame_gate_v36", "bootstrap_v36_live",
-    "build_turn_outcome_from_dispatch", "ground_and_overlay_v36", "handle_client_v36_event",
+    "build_turn_outcome_from_dispatch", "execute_app_switch_action",
+    "format_open_windows_context", "ground_and_overlay_v36", "handle_client_v36_event",
     "handle_override_v36", "make_default_ring_v36", "make_initial_memory_status_v36",
     "make_live_capture_sample_fn", "make_memory_status_event", "prepare_turn_v36",
     "record_turn_outcome_v36", "resolve_default_skills_dir", "run_idle_housekeeping_v36",

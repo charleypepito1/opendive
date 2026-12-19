@@ -211,6 +211,7 @@ class SpeechBranch:
         self.on_wakeword = on_wakeword
         self._speech_active = False
         self._speech_chunks: list[np.ndarray] = []
+        self._ptt_raw_chunks: list[np.ndarray] = []
         self._preroll: deque[np.ndarray] = deque(maxlen=max(0, int(preroll_chunks)))
         self._silence_chunks = 0
         self._active_chunks = 0
@@ -227,6 +228,7 @@ class SpeechBranch:
         self._raw_rechunker.reset()
         self._speech_active = False
         self._speech_chunks.clear()
+        self._ptt_raw_chunks.clear()
         self._preroll.clear()
         self._silence_chunks = 0
         self._active_chunks = 0
@@ -237,11 +239,18 @@ class SpeechBranch:
         if self.transcriber is not None:
             self.transcriber.stop()
 
-    def force_finalize(
-        self, *, is_dictation: bool = False, async_finalize: bool = False
-    ) -> UtteranceResult | None:
-        """Immediately finalize buffered speech (e.g. Push-to-Talk key release)."""
-        if not self._speech_active and not self._speech_chunks:
+    def force_finalize(self, *, is_dictation: bool = False, async_finalize: bool = False) -> UtteranceResult | None:
+        """Immediately finalize buffered speech (PTT release), bypassing NS/VAD suppression when needed."""
+        if len(self._ptt_raw_chunks) > len(self._speech_chunks):
+            self._speech_chunks = list(self._ptt_raw_chunks)
+            if self.transcriber is not None:
+                self.transcriber.stop()
+                if callable(start_fn := getattr(self.transcriber, "start_stream", None)):
+                    start_fn()
+                for raw_c in self._speech_chunks:
+                    self.transcriber.add_audio(raw_c, self.audio_cfg.sample_rate)
+            self._preroll.clear()
+        elif not self._speech_active and not self._speech_chunks:
             if not self._preroll:
                 return None
             for pre in self._preroll:
@@ -252,11 +261,8 @@ class SpeechBranch:
         return self._finalize(is_dictation=is_dictation, turn_prob=1.0, turn_ms=0.0, allow_async=async_finalize)
 
     def _poll_streaming_partial(self) -> tuple[str, bool]:
-        """Poll live partial text from streaming transcribers and detect early goodbye cues."""
         getter = getattr(self.transcriber, "get_partial_text", None)
-        if not callable(getter):
-            return ("", False)
-        raw_partial = str(getter() or "").strip()
+        raw_partial = str(getter() or "").strip() if callable(getter) else ""
         if not raw_partial:
             return ("", False)
         cleaned, had_goodbye = strip_goodbye_word(raw_partial)
@@ -267,14 +273,12 @@ class SpeechBranch:
                 self.on_partial(display, float(self._active_chunks) * 32.0)
         return (display, bool(had_goodbye and cleaned))
 
-    def _finalize(
-        self, *, is_dictation: bool, turn_prob: float, turn_ms: float, allow_async: bool = True
-    ) -> UtteranceResult | None:
+    def _finalize(self, *, is_dictation: bool, turn_prob: float, turn_ms: float, allow_async: bool = True) -> UtteranceResult | None:
         chunks = list(self._speech_chunks)
         self._speech_active = False
         self._speech_chunks.clear()
-        self._silence_chunks = 0
-        self._active_chunks = 0
+        self._ptt_raw_chunks.clear()
+        self._silence_chunks = self._active_chunks = 0
         self._last_partial = ""
         self._noise_escape.reset_utterance()
         if self.vad is not None:
@@ -342,6 +346,8 @@ class SpeechBranch:
         for idx, chunk_512 in enumerate(vad_chunks):
             chunk_f32 = chunk_to_float32(chunk_512)
             stt_f32 = chunk_to_float32(raw_chunks[idx]) if idx < len(raw_chunks) else chunk_f32
+            if len(self._ptt_raw_chunks) < 1875:
+                self._ptt_raw_chunks.append(stt_f32)
             vad_prob = self.vad.process_chunk(chunk_f32) if self.vad is not None else 1.0
             if vad_prob >= self.vad_threshold:
                 if not self._speech_active and self._preroll:

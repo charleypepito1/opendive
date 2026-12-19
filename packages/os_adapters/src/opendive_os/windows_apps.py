@@ -5,8 +5,9 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from opendive_os.base import AppEntry
 
@@ -106,4 +107,52 @@ def discover_windows_apps(
     return sorted(seen.values(), key=lambda entry: entry.name.lower())
 
 
-__all__ = ["discover_windows_apps", "ensure_windows_dpi_aware"]
+def find_matching_window(user32: Any, query: str, get_text: Callable[[int], str], get_proc: Callable[[int], str]) -> int | None:
+    """Find a visible top-level Win32 window matching ``query`` by substring or space-stripped match."""
+    needle, compact = query.strip().lower(), query.strip().lower().replace(" ", "")
+    winfunctype = getattr(ctypes, "WINFUNCTYPE", None)
+    if not needle or winfunctype is None:
+        return None
+    matched: list[int] = []
+
+    @winfunctype(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def _enum_cb(hwnd: int, _lparam: int) -> bool:
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        title, proc = get_text(hwnd).lower(), get_proc(hwnd).lower()
+        if needle in title or needle in proc or (len(compact) >= 3 and (compact in title.replace(" ", "") or compact in proc.replace(" ", ""))):
+            matched.append(int(hwnd))
+            return False
+        return True
+
+    user32.EnumWindows(_enum_cb, 0)
+    return matched[0] if matched else None
+
+
+def list_visible_windows(user32: Any, get_text: Callable[[int], str], get_proc: Callable[[int], str], *, limit: int = 16) -> list[str]:
+    """List up to ``limit`` visible top-level Win32 desktop windows (excluding OpenDive overlays)."""
+    winfunctype = getattr(ctypes, "WINFUNCTYPE", None)
+    if winfunctype is None:
+        return []
+    items: list[str] = []
+    seen: set[str] = set()
+
+    @winfunctype(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def _enum_cb(hwnd: int, _lparam: int) -> bool:
+        if len(items) >= limit or not user32.IsWindowVisible(hwnd):
+            return len(items) < limit
+        title = get_text(hwnd).strip()
+        if not title or "opendive" in title.lower():
+            return True
+        proc = get_proc(hwnd).strip()
+        entry = f"{title[:70]} ({proc})" if proc else title[:70]
+        if (key := entry.lower()) not in seen:
+            seen.add(key)
+            items.append(entry)
+        return True
+
+    user32.EnumWindows(_enum_cb, 0)
+    return items
+
+
+__all__ = ["discover_windows_apps", "ensure_windows_dpi_aware", "find_matching_window", "list_visible_windows"]
