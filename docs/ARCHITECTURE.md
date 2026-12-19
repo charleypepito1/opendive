@@ -17,8 +17,8 @@ OpenDive is organized as a Python 3.12+ `uv` workspace plus a Rust/Tauri v2 desk
 | `packages/mcp_agents/` | `opendive_mcp` | Persistent stdio JSON-RPC 2.0 subprocess supervisor (`supervisor.py`, `start_new_session=True`, stdin-EOF `os.killpg`), hardened `ocu_client.py` (`ocu mcp`), hardened `playwright_client.py` (`@playwright/mcp --no-webmcp`), `ax_pruner.py` (`<= 1,500` tok + `<untrusted_ui_state>` escaping), `planner_llm.py`, `vision_tier3.py`, `qa_steer.py`, and `mouse_guard.py`. |
 | `packages/daemon/` | `opendive_daemon` | `cli.py` (`opendive exec`, `run`, `doctor`, `calibrate-clap`, `calibrate-router`), `headless.py` & `runner.py` (orchestrator wiring), `ws_server.py` (authenticated `127.0.0.1` WS + `StdinEofWatcher`), `doctor.py` (preflight diagnostics), and `telemetry.py` (JSONL latency/RSS recorder). |
 | `apps/overlay-tauri/` | `opendive-overlay` | Two-window Tauri v2 shell (`src-tauri/src/{lib,panel_macos,sidecar,tray}.rs`) + zero-build-drift HTML/CSS/JS frontend (`ui/`) + 8-state standalone `ui/mock_player.html` validated against `schemas/ws_events.schema.json`. |
-| `schemas/` | — | Auto-generated `ws_events.schema.json` (never hand-edited; verified in CI by `make check`). |
-| `scripts/` | — | `download_models.py` (SHA-256 + ONNX I/O contract verifier), `check_sizes.py`, `check_licenses.py`, and `macos_self_sign.sh`. |
+| `schemas/` | - | Auto-generated `ws_events.schema.json` (never hand-edited; verified in CI by `make check`). |
+| `scripts/` | - | `download_models.py` (SHA-256 + ONNX I/O contract verifier), `check_sizes.py`, `check_licenses.py`, and `macos_self_sign.sh`. |
 
 ---
 
@@ -60,11 +60,11 @@ flowchart LR
 2. **Stage 1 Pre-Fork AEC3 (`aec_bridge.py`):**
    - Runs `pywebrtc_audio.AudioProcessor(sample_rate=16000, num_channels=1, echo_cancellation=True, high_pass_filter=True, noise_suppression=False, auto_gain_control=False, stream_delay_ms=75)` on 1-D `(160,)` arrays (`indata[:, 0]`).
    - Uses empirical `stream_delay_ms = 75` (never PortAudio's raw `st.latency` sum of `206–270 ms`). Supports `aec_mode = "webrtc" | "chime_mute" | "off"` (auto-recommending `chime_mute` for split USB-mic + Bluetooth-speaker clocks).
-3. **Branch A — Three-Stage Double-Clap Detector (`clap_detector.py`):**
+3. **Branch A - Three-Stage Double-Clap Detector (`clap_detector.py`):**
    - **Stage 1 (Inline Pure-NumPy DSP, `< 0.002 ms`):** 20 ms rolling RMS exceeding adaptive ambient floor by `dsp_db_threshold` (`+12 dB`) **and** a `+5 dB` rising-edge guard over prior 30 ms RMS (prevents room reverb tails from falsely aborting `QUIET_CONFIRM`), fast decay `< 150 ms`, and high-frequency energy ratio `>= 0.08`. Adaptive local-floor SNR ensures double-talk claps survive AEC3 attenuation during TTS playback.
    - **Stage 2 (Pinned 1D `[15600]` YAMNet ONNX, `3.41 ms` p50, `+37.3 MiB` RSS):** Waits `80 ms` post-peak, slices `15,600` samples from a `16,000`-sample circular ring buffer, applies bounded double-talk peak AGC (`peak < 0.25 -> 0.45`, max `10×`), and invokes `sess.run(["scores"], ...)` by name (`outputs[2]` is `scores [1, 521]`). Includes **2-phase (`0 ms` / `-10 ms`) stride-2 recovery** on Clap #2 fallback.
    - **Asymmetric Contrastive Veto & Stage-3 FSM:** Clap #1 checks Stage-1 DSP + Silero VAD `<= 0.50` + steady non-clap veto (`Speech/Applause/Typing <= 0.35`); Clap #2 enforces `max(idx 56, 58) >= 0.35` and `contrastive_margin >= 0.15` while explicitly **excluding AudioSet class `461` (`Slap, smack`)** from the competing veto list. Two verified claps `150–450 ms` apart followed by `220 ms` quiet confirmation (`~305 ms` p50 end-to-end, `< 350 ms` ceiling) emit `ClapEvent` and enter `600 ms` cooldown.
-4. **Branch B — Speech, Turn-Taking & Streaming STT (`speech_branch.py`, `smart_turn.py`, `moonshine_stt.py`):**
+4. **Branch B - Speech, Turn-Taking & Streaming STT (`speech_branch.py`, `smart_turn.py`, `moonshine_stt.py`):**
    - Applies WebRTC NS (`ns_level=1`) + AGC2 strictly inside Branch B.
    - Never routes ambient speech when `IDLE`; gated on `Ctrl+Space`, double-clap, or an optional user-trained `.onnx` wake-word model (`OptionalWakeWordDetector`).
    - `FrameRechunker(160 -> 512)` prepends a 64-sample rolling context to form `[1, 576]` chunks for `silero_vad.onnx` v6.3 (MIT).

@@ -66,7 +66,7 @@ def _check_schema(path: Path) -> int:
     expected = render_ws_schema_json()
     if not path.exists():
         print(
-            f"export_schema: FAIL — {path} does not exist. Run `make schema` to generate it.",
+            f"export_schema: FAIL - {path} does not exist. Run `make schema` to generate it.",
             file=sys.stderr,
         )
         return 1
@@ -87,7 +87,7 @@ def _check_schema(path: Path) -> int:
     )
     preview = "".join(diff[:40])
     print(
-        f"export_schema: FAIL — {path} is out of sync with opendive_protocol.events.\n"
+        f"export_schema: FAIL - {path} is out of sync with opendive_protocol.events.\n"
         f"Run `make schema` to regenerate.\n{preview}",
         file=sys.stderr,
     )

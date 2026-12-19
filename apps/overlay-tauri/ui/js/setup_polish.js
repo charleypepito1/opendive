@@ -14,7 +14,7 @@
       if (ocuInstalled) {
         ocuRow.dataset.installed = "true";
         ocuRow.setAttribute?.("aria-disabled", "true");
-        ocuRow.title = "Already installed on your PC — no action needed";
+        ocuRow.title = "Already installed on your PC - no action needed";
         if (!String(ocuRow.className || "").includes("is-done")) {
           ocuRow.className = "check-row is-done";
         }

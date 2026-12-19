@@ -7,11 +7,11 @@ OpenDive v3.3.0 enters a desktop-agent landscape reshaped in December 2026 by Op
 scaler.com
 + 13
 
-Across Rig A (macOS 26 Tahoe, M1 8 GB RAM, <=750 MiB audio RSS, <=1.5 GB LLM RAM, <250 ms EN + fr-CA slot-filling) and Rig B (Windows 11, RTX 2060 6 GB Turing sm_75, 64 GB DDR4, <150 ms slot-filling), three architectural pivots deliver the highest reliability and latency gains within OpenDive's <=450-line soft file budget. First, replace monolithic LLM routing with a tiered cascade: deterministic Tier-0 HassIL grammars (<5 ms) and WebMCP tool discovery, Tier-1 resident dense Apache-2.0 models (Qwen3-1.7B or Qwen3.5-2B on Rig A; Qwen3-4B-Instruct-2507 on Rig B) constrained to 6–10 token JSON outputs, and Tier-2 speculative cloud Vision (Gemini 2.5 Flash-Lite or Gemini 3 Flash minimal, <1.0 s) with optional offline Qwen3-VL-2B-Instruct on Rig B. Second, compress DOM, UIA, and AX snapshots into 400–800 token skeleton-first maps pinned by documentId + domRevision + fingerprint. Third, harden low-level actuation—contentEditable/React input injection, clipboard privacy markers, Win32 UIPI and HDR capture handling, and localhost bridge authentication—before running the first live Windows 11 test.
+Across Rig A (macOS 26 Tahoe, M1 8 GB RAM, <=750 MiB audio RSS, <=1.5 GB LLM RAM, <250 ms EN + fr-CA slot-filling) and Rig B (Windows 11, RTX 2060 6 GB Turing sm_75, 64 GB DDR4, <150 ms slot-filling), three architectural pivots deliver the highest reliability and latency gains within OpenDive's <=450-line soft file budget. First, replace monolithic LLM routing with a tiered cascade: deterministic Tier-0 HassIL grammars (<5 ms) and WebMCP tool discovery, Tier-1 resident dense Apache-2.0 models (Qwen3-1.7B or Qwen3.5-2B on Rig A; Qwen3-4B-Instruct-2507 on Rig B) constrained to 6–10 token JSON outputs, and Tier-2 speculative cloud Vision (Gemini 2.5 Flash-Lite or Gemini 3 Flash minimal, <1.0 s) with optional offline Qwen3-VL-2B-Instruct on Rig B. Second, compress DOM, UIA, and AX snapshots into 400–800 token skeleton-first maps pinned by documentId + domRevision + fingerprint. Third, harden low-level actuation - contentEditable/React input injection, clipboard privacy markers, Win32 UIPI and HDR capture handling, and localhost bridge authentication - before running the first live Windows 11 test.
 developer.chrome.com
 + 13
 
-One evidence-calibration caveat applies throughout this audit: several late-2026 speed and grounding numbers—including OpenAI Skydive's 17×/26× multipliers, Google's Gemini 3.5 Flash OSWorld-Verified score, Opensky's 7-button local VLM timing, Stagehand's token benchmark, and community llama.cpp RTX 2060 throughput reports—originate from vendor announcements, single-developer evaluations, or forum posts rather than independent peer-reviewed suites. Each non-primary figure is attributed inline so OpenDive's team can verify exact hardware thresholds via local profiling before locking v3.4 defaults.
+One evidence-calibration caveat applies throughout this audit: several late-2026 speed and grounding numbers - including OpenAI Skydive's 17×/26× multipliers, Google's Gemini 3.5 Flash OSWorld-Verified score, Opensky's 7-button local VLM timing, Stagehand's token benchmark, and community llama.cpp RTX 2060 throughput reports - originate from vendor announcements, single-developer evaluations, or forum posts rather than independent peer-reviewed suites. Each non-primary figure is attributed inline so OpenDive's team can verify exact hardware thresholds via local profiling before locking v3.4 defaults.
 latent.space
 + 4
 
@@ -21,7 +21,7 @@ Supporting hands-free mid-execution interrupts ("thank you", "wait", "stop", "me
 
 Verified Late-2026 Facts
 
-WebRTC Acoustic Echo Cancellation (AEC3) removes speaker playback from microphone audio by comparing a synchronized system-playback reference fed into ProcessReverseStream() against mic frames in ProcessStream() (verify that the exact bundled WebRTC APM crate/wrapper carries a clean BSD-3-Clause license before vendoring). On macOS, calling AVAudioEngine.inputNode.setVoiceProcessingEnabled(true) (VoiceProcessingIO) is reported by audio-recorder developers as a dead end for tap-only capture and adds a hidden reference input stream onto built-in output devices. More disruptively, activating a Bluetooth headset's microphone on macOS forces the link out of high-quality A2DP into low-bitrate Hands-Free Profile (HFP), noticeably degrading YouTube or music playback and causing static or pops. Core Audio Process Taps (AudioHardwareCreateProcessTap + CATapDescription, introduced in macOS 14.2) capture system playback without a kernel audio driver, but require kTCCServiceAudioCapture ("System Audio Recording") and an NSAudioCaptureUsageDescription entry in Info.plist—calling private TCC preflight functions without that plist key aborts the process. Note also that a late-2026 macOS 27.0 bug report documented dual-source clock-drift silence padding during Bluetooth HFP reconnects with Core Audio taps, making explicit reconnect reset handling essential.
+WebRTC Acoustic Echo Cancellation (AEC3) removes speaker playback from microphone audio by comparing a synchronized system-playback reference fed into ProcessReverseStream() against mic frames in ProcessStream() (verify that the exact bundled WebRTC APM crate/wrapper carries a clean BSD-3-Clause license before vendoring). On macOS, calling AVAudioEngine.inputNode.setVoiceProcessingEnabled(true) (VoiceProcessingIO) is reported by audio-recorder developers as a dead end for tap-only capture and adds a hidden reference input stream onto built-in output devices. More disruptively, activating a Bluetooth headset's microphone on macOS forces the link out of high-quality A2DP into low-bitrate Hands-Free Profile (HFP), noticeably degrading YouTube or music playback and causing static or pops. Core Audio Process Taps (AudioHardwareCreateProcessTap + CATapDescription, introduced in macOS 14.2) capture system playback without a kernel audio driver, but require kTCCServiceAudioCapture ("System Audio Recording") and an NSAudioCaptureUsageDescription entry in Info.plist - calling private TCC preflight functions without that plist key aborts the process. Note also that a late-2026 macOS 27.0 bug report documented dual-source clock-drift silence padding during Bluetooth HFP reconnects with Core Audio taps, making explicit reconnect reset handling essential.
 recall.ai
 + 8
 
@@ -187,19 +187,19 @@ recall.ai
 
 3.
 
-Split interrupt detection cleanly by platform: On macOS 26 (Rig A), stream Silero VAD v6-gated audio into a warm XPC SpeechAnalyzer + DictationTranscriber instance (modelRetention: .processLifetime) and match .volatileResults against a scoped bilingual interrupt lexicon ("stop", "wait", "hold on", "thank you", "never mind", "arrête", "attends", "merci", "laisse faire"), allowing "wait, click the second one" to pause and re-plan in one turn. On Windows 11 (Rig B), run Silero VAD v6 (MIT, 2 MB) + locally self-trained Apache-2.0 openWakeWord or microWakeWord heads targeting disyllabic bilingual triggers ("stop now", "hold on", "thank you", "attends", "merci", "arrête"); upon firing, pause immediately and—for "wait"/"attends"—route the next utterance through GPU whisper-server gated by Pipecat Smart Turn v3 (BSD-2-Clause, ~10–12 ms).
+Split interrupt detection cleanly by platform: On macOS 26 (Rig A), stream Silero VAD v6-gated audio into a warm XPC SpeechAnalyzer + DictationTranscriber instance (modelRetention: .processLifetime) and match .volatileResults against a scoped bilingual interrupt lexicon ("stop", "wait", "hold on", "thank you", "never mind", "arrête", "attends", "merci", "laisse faire"), allowing "wait, click the second one" to pause and re-plan in one turn. On Windows 11 (Rig B), run Silero VAD v6 (MIT, 2 MB) + locally self-trained Apache-2.0 openWakeWord or microWakeWord heads targeting disyllabic bilingual triggers ("stop now", "hold on", "thank you", "attends", "merci", "arrête"); upon firing, pause immediately and - for "wait"/"attends" - route the next utterance through GPU whisper-server gated by Pipecat Smart Turn v3 (BSD-2-Clause, ~10–12 ms).
 github.com
 + 5
 
 Q2: Late-2026 Model Selection, Hybrid MoE vs. Resident VRAM, and Local GUI Vision
 
-Model licensing shifted decisively in 2026: Google released Gemma 4 under plain Apache-2.0, Alibaba shipped Qwen3, Qwen3.5, and Qwen3-VL under Apache-2.0, and Microsoft retrained OmniParser v2's detector (icon_detect_v3) under MIT—yet several popular 2024–2025 models remain legally excluded under OpenDive's strict MIT/Apache-2.0/BSD allowlist.
+Model licensing shifted decisively in 2026: Google released Gemma 4 under plain Apache-2.0, Alibaba shipped Qwen3, Qwen3.5, and Qwen3-VL under Apache-2.0, and Microsoft retrained OmniParser v2's detector (icon_detect_v3) under MIT - yet several popular 2024–2025 models remain legally excluded under OpenDive's strict MIT/Apache-2.0/BSD allowlist.
 medium.com
 + 5
 
 2.1 Strict SPDX License Audit and Best 1B–4B Instruct Models
 
-Verifying individual Hugging Face model cards rather than family names prevents licensing violations and exposes a major memory trap in Google's Gemma 4 Edge ("E") series. Although Gemma 4 E2B (~2.3B effective parameters) and Gemma 4 E4B (~4.5B effective parameters) ship under clean Apache-2.0, both use Per-Layer Embeddings (PLE) plus a 262,144-token vocabulary that cannot be quantized down to 4 bits; consequently, E2B holds 4.65B–5.44B total weights and consumes 2.8 GB (Q4_0) to 3.1–3.2 GB (Q4_K_M) in RAM/VRAM—breaching Rig A's 1.5 GB LLM budget—while E4B holds 8B total weights and consumes 5.3 GB Q4_K_M (+1.0 GB mmproj), leaving insufficient VRAM headroom on Rig B alongside Whisper. On Rig B (RTX 2060 6 GB), reserving ~1.0 GB VRAM for whisper-server large-v3-turbo-q5_0 and ~0.8 GB for Windows compositor overhead leaves roughly 4.2 GB usable VRAM for the local LLM, KV cache, and compute buffers.
+Verifying individual Hugging Face model cards rather than family names prevents licensing violations and exposes a major memory trap in Google's Gemma 4 Edge ("E") series. Although Gemma 4 E2B (~2.3B effective parameters) and Gemma 4 E4B (~4.5B effective parameters) ship under clean Apache-2.0, both use Per-Layer Embeddings (PLE) plus a 262,144-token vocabulary that cannot be quantized down to 4 bits; consequently, E2B holds 4.65B–5.44B total weights and consumes 2.8 GB (Q4_0) to 3.1–3.2 GB (Q4_K_M) in RAM/VRAM - breaching Rig A's 1.5 GB LLM budget - while E4B holds 8B total weights and consumes 5.3 GB Q4_K_M (+1.0 GB mmproj), leaving insufficient VRAM headroom on Rig B alongside Whisper. On Rig B (RTX 2060 6 GB), reserving ~1.0 GB VRAM for whisper-server large-v3-turbo-q5_0 and ~0.8 GB for Windows compositor overhead leaves roughly 4.2 GB usable VRAM for the local LLM, KV cache, and compute buffers.
 luxand.com
 + 6
 
@@ -635,11 +635,11 @@ more_horiz
 futureagi.com
 + 1
 
-An analytical memory-bandwidth check explains why output-token compression is mandatory to clear <250 ms on Rig A. Apple's M1 provides 68 GB/s unified memory bandwidth. Using the standard bandwidth-ceiling approximation (tok/s ≈ effective bandwidth ÷ weight size), a 1.1 GB Qwen3-1.7B Q4_K_M checkpoint operating at ~75–80% effective bandwidth (~52 GB/s) tops out around ~47 tok/s (~21 ms/token). Emitting a verbose 30-token JSON CommandForm would take ~630 ms in decode alone—breaching 250 ms before prompt prefill even starts. Enforcing a tight GBNF grammar that caps CommandForm output to 6–10 tokens ({"a":2,"r":14} or {"c":"nav","v":"x.com"}) reduces estimated M1 decode time to ~130–210 ms; combined with KV-cache prefix reuse on the static system prompt, Rig A clears <250 ms when paired with Tier-0 HassIL rules (<5 ms) for fixed commands.
+An analytical memory-bandwidth check explains why output-token compression is mandatory to clear <250 ms on Rig A. Apple's M1 provides 68 GB/s unified memory bandwidth. Using the standard bandwidth-ceiling approximation (tok/s ≈ effective bandwidth ÷ weight size), a 1.1 GB Qwen3-1.7B Q4_K_M checkpoint operating at ~75–80% effective bandwidth (~52 GB/s) tops out around ~47 tok/s (~21 ms/token). Emitting a verbose 30-token JSON CommandForm would take ~630 ms in decode alone - breaching 250 ms before prompt prefill even starts. Enforcing a tight GBNF grammar that caps CommandForm output to 6–10 tokens ({"a":2,"r":14} or {"c":"nav","v":"x.com"}) reduces estimated M1 decode time to ~130–210 ms; combined with KV-cache prefix reuse on the static system prompt, Rig A clears <250 ms when paired with Tier-0 HassIL rules (<5 ms) for fixed commands.
 llmcheck.net
 + 4
 
-On Rig B (RTX 2060 6 GB), Qwen3-4B-Instruct-2507 (Q4_K_M, 2.5 GB, Apache-2.0) is the strongest resident pick. Because it supports only non-thinking mode, it guarantees predictable per-turn latency, and its weights plus KV cache fit cleanly inside the ~4.2 GB VRAM budget left beside whisper-server. No independent RTX 2060 6 GB benchmark for Qwen3-4B-Instruct-2507 was found in the sources; reference community data shows Qwen3-4B Q4_K_M hitting 85.0 tok/s decode / 5,288 tok/s prefill on an NVIDIA L4, 99.2 tok/s on an RX 5700 XT 8 GB, and an estimated ~60 tok/s on RTX-class GPUs—placing an 8-token warm-prefix JSON pick well under 150 ms once validated locally with llama-bench.
+On Rig B (RTX 2060 6 GB), Qwen3-4B-Instruct-2507 (Q4_K_M, 2.5 GB, Apache-2.0) is the strongest resident pick. Because it supports only non-thinking mode, it guarantees predictable per-turn latency, and its weights plus KV cache fit cleanly inside the ~4.2 GB VRAM budget left beside whisper-server. No independent RTX 2060 6 GB benchmark for Qwen3-4B-Instruct-2507 was found in the sources; reference community data shows Qwen3-4B Q4_K_M hitting 85.0 tok/s decode / 5,288 tok/s prefill on an NVIDIA L4, 99.2 tok/s on an RX 5700 XT 8 GB, and an estimated ~60 tok/s on RTX-class GPUs - placing an 8-token warm-prefix JSON pick well under 150 ms once validated locally with llama-bench.
 dev.to
 + 4
 
@@ -738,7 +738,7 @@ reddit.com
 
 more_horiz
 
-Even on a tuned desktop reporting 20.8 tok/s median decode via Quantprobe, DDR4-bound prompt evaluation (~100–340 tok/s) turns a single 800-token DOM snapshot into a 2.4–8.0 second wait—over 16× slower than Rig B's 150 ms interactive target. Community evaluations also observe that Qwen3-30B-A3B's reasoning reliability feels closer to a 10–12B dense model than a 30B dense model. Recommendation: Keep Qwen3-4B-Instruct-2507 100% resident in RTX 2060 VRAM for interactive turns, and reserve Qwen3-30B-A3B (or Qwen3.6-35B-A3B, Apache-2.0) strictly as an opt-in asynchronous background worker in 64 GB DDR4 for non-interactive jobs.
+Even on a tuned desktop reporting 20.8 tok/s median decode via Quantprobe, DDR4-bound prompt evaluation (~100–340 tok/s) turns a single 800-token DOM snapshot into a 2.4–8.0 second wait - over 16× slower than Rig B's 150 ms interactive target. Community evaluations also observe that Qwen3-30B-A3B's reasoning reliability feels closer to a 10–12B dense model than a 30B dense model. Recommendation: Keep Qwen3-4B-Instruct-2507 100% resident in RTX 2060 VRAM for interactive turns, and reserve Qwen3-30B-A3B (or Qwen3.6-35B-A3B, Apache-2.0) strictly as an opt-in asynchronous background worker in 64 GB DDR4 for non-interactive jobs.
 github.com
 + 2
 
@@ -781,7 +781,7 @@ promptquorum.com
 
 	
 
-Promising (~1.14 s in Opensky's 7-button test, 7/7 accuracy) — single-dev benchmark (hardware unspecified); must verify on sm_75
+Promising (~1.14 s in Opensky's 7-button test, 7/7 accuracy) - single-dev benchmark (hardware unspecified); must verify on sm_75
 htx.com
 
 	
@@ -999,15 +999,15 @@ OpenDive v3.3.0's 2.6–4.8 s cloud Vision fallback latency stems primarily from
 
 Verified Late-2026 Facts
 
-On Google's direct API, Gemini 2.5 Flash defaults to thinkingBudget: -1 (dynamic thinking). Artificial Analysis measured Gemini 2.5 Flash TTFT at 14.94 s with reasoning enabled versus 0.43 s with thinkingBudget: 0—a 35× latency penalty—while Gemini 2.5 Flash-Lite (thinking disabled by default) recorded 0.29 s TTFT, the fastest across Artificial Analysis's catalog. On OpenRouter, Gemini 2.5 Flash-Lite averaged 0.36 s (Priority) / 0.42 s (Standard) TTFT and 1.04 s (Priority) / 1.19 s (Standard) end-to-end latency at 164–185 tok/s. Google AI Studio offers a Free Tier for Flash-Lite (with the explicit caveat that free-tier prompts may be used to improve Google products); paid-tier pricing is $0.10/1M input, $0.40/1M output, and $0.01/1M cached input, with no product-improvement data reuse.
+On Google's direct API, Gemini 2.5 Flash defaults to thinkingBudget: -1 (dynamic thinking). Artificial Analysis measured Gemini 2.5 Flash TTFT at 14.94 s with reasoning enabled versus 0.43 s with thinkingBudget: 0 - a 35× latency penalty - while Gemini 2.5 Flash-Lite (thinking disabled by default) recorded 0.29 s TTFT, the fastest across Artificial Analysis's catalog. On OpenRouter, Gemini 2.5 Flash-Lite averaged 0.36 s (Priority) / 0.42 s (Standard) TTFT and 1.04 s (Priority) / 1.19 s (Standard) end-to-end latency at 164–185 tok/s. Google AI Studio offers a Free Tier for Flash-Lite (with the explicit caveat that free-tier prompts may be used to improve Google products); paid-tier pricing is $0.10/1M input, $0.40/1M output, and $0.01/1M cached input, with no product-improvement data reuse.
 openrouter.ai
 + 3
 
-Lifecycle and parameter hygiene also matter in late 2026. Google scheduled Gemini 2.5 Flash for Vertex AI discontinuation on October 16, 2026, migrating production search/agent endpoints toward Gemini 3.5 Flash (preview June 24, 2026; native computer use, 78.4 self-reported OSWorld-Verified, Google-stated 289 tok/s, $1.50/$9.00 per 1M), Gemini 3.6 Flash, and GA Gemini 3.7 Flash. Gemini 3 Flash (gemini-3-flash-preview, $0.50 in / $3.00 out, $0.05 cached, Free Tier on AI Studio) uses thinkingLevel: minimal rather than thinkingBudget—passing both parameters in the same request returns an HTTP 400 error. Gemini 3 and 4 models also introduce per-image media_resolution: low (280 tokens), medium (560 tokens), high (1,120 tokens), and ultra_high, compared with Gemini 2.5's flat 258 tokens per standard page/tile.
+Lifecycle and parameter hygiene also matter in late 2026. Google scheduled Gemini 2.5 Flash for Vertex AI discontinuation on October 16, 2026, migrating production search/agent endpoints toward Gemini 3.5 Flash (preview June 24, 2026; native computer use, 78.4 self-reported OSWorld-Verified, Google-stated 289 tok/s, $1.50/$9.00 per 1M), Gemini 3.6 Flash, and GA Gemini 3.7 Flash. Gemini 3 Flash (gemini-3-flash-preview, $0.50 in / $3.00 out, $0.05 cached, Free Tier on AI Studio) uses thinkingLevel: minimal rather than thinkingBudget - passing both parameters in the same request returns an HTTP 400 error. Gemini 3 and 4 models also introduce per-image media_resolution: low (280 tokens), medium (560 tokens), high (1,120 tokens), and ultra_high, compared with Gemini 2.5's flat 258 tokens per standard page/tile.
 openrouter.ai
 + 9
 
-On OpenAI's non-Claude alternatives, GPT-5 mini (High) averaged 34.18 s TTFT on Azure, while non-reasoning GPT-4.1 mini ($0.40/$1.60, $0.10 cached) measured 1.34 s p50 / 4.34 s p95 TTFT on OrcaRouter and 2.01 s on Artificial Analysis—already exceeding a 1.2 s E2E budget before image transmission. GPT-4.1 nano ($0.10/$0.40) achieves <500 ms TTFT, and GPT-5.4 mini ($0.75/$4.50) falls in the 500 ms–2 s TTFT band. Crucially, starting with GPT-4.1 and GPT-5, OpenAI replaced 512-px tiles with 32×32-pixel patches (up to 1,536 base tokens) and multiplies patch counts by 1.62× for mini and 2.46× for nano; thus a 1024×1024 screenshot bills ~1,659 tokens on gpt-4.1-mini/gpt-5-mini and ~2,519 tokens on nano (unless forced to detail: low at 85 tokens, which blurs small UI buttons).
+On OpenAI's non-Claude alternatives, GPT-5 mini (High) averaged 34.18 s TTFT on Azure, while non-reasoning GPT-4.1 mini ($0.40/$1.60, $0.10 cached) measured 1.34 s p50 / 4.34 s p95 TTFT on OrcaRouter and 2.01 s on Artificial Analysis - already exceeding a 1.2 s E2E budget before image transmission. GPT-4.1 nano ($0.10/$0.40) achieves <500 ms TTFT, and GPT-5.4 mini ($0.75/$4.50) falls in the 500 ms–2 s TTFT band. Crucially, starting with GPT-4.1 and GPT-5, OpenAI replaced 512-px tiles with 32×32-pixel patches (up to 1,536 base tokens) and multiplies patch counts by 1.62× for mini and 2.46× for nano; thus a 1024×1024 screenshot bills ~1,659 tokens on gpt-4.1-mini/gpt-5-mini and ~2,519 tokens on nano (unless forced to detail: low at 85 tokens, which blurs small UI buttons).
 artificialanalysis.ai
 + 5
 
@@ -1024,7 +1024,7 @@ openrouter.ai
 
 2.
 
-Speculative Window Capture & Smart Resolution Control: Trigger active-window capture and downscaling to 1024 px longest edge (768 px on compact dialogs) immediately upon VAD speech-end onset—before STT finishes—removing capture and JPEG quality 72–75 encoding from the critical path. Because vision APIs bill by pixel dimensions or media_resolution rather than file size, JPEG 72–75 trims upload wire time without hurting button legibility; pair this with Gemini media_resolution: medium (560 tokens) for full windows and low (280 tokens) for region crops.
+Speculative Window Capture & Smart Resolution Control: Trigger active-window capture and downscaling to 1024 px longest edge (768 px on compact dialogs) immediately upon VAD speech-end onset - before STT finishes - removing capture and JPEG quality 72–75 encoding from the critical path. Because vision APIs bill by pixel dimensions or media_resolution rather than file size, JPEG 72–75 trims upload wire time without hurting button legibility; pair this with Gemini media_resolution: medium (560 tokens) for full windows and low (280 tokens) for region crops.
 apicostcalc.com
 + 2
 
@@ -1036,7 +1036,7 @@ proceedings.iclr.cc
 
 4.
 
-Warm HTTP/2 Connections + Prefix Caching: Keep a persistent TLS/HTTP/2 pool open and pin the static system prompt + JSON schema prefix to capture Google's 90% cache-read discount ($0.01/1M on Flash-Lite). Under an illustrative engineering latency budget—0 ms speculative capture + ~80–120 ms warm HTTP/2 upload (depending on ISP) + 360–430 ms measured TTFT + ~30–40 ms 6-token decode at 164–185 tok/s—p50 cloud fallback lands in the ~0.5–0.6 s range, well below 1.2 s.
+Warm HTTP/2 Connections + Prefix Caching: Keep a persistent TLS/HTTP/2 pool open and pin the static system prompt + JSON schema prefix to capture Google's 90% cache-read discount ($0.01/1M on Flash-Lite). Under an illustrative engineering latency budget - 0 ms speculative capture + ~80–120 ms warm HTTP/2 upload (depending on ISP) + 360–430 ms measured TTFT + ~30–40 ms 6-token decode at 164–185 tok/s - p50 cloud fallback lands in the ~0.5–0.6 s range, well below 1.2 s.
 openrouter.ai
 + 2
 
@@ -1206,7 +1206,7 @@ Remove Ctrl+Space as the default trigger. Default Windows to Win+Alt+Space or do
 github.com
 
 more_horiz
-Q7: Product/UX Gaps vs. OpenAI Skydive & Freefall — Plus Missed Architectural Blind Spots
+Q7: Product/UX Gaps vs. OpenAI Skydive & Freefall - Plus Missed Architectural Blind Spots
 Late-2026 Competitive Baseline
 
 OpenAI launched Skydive on December 14, 2026 inside the macOS 26+ ChatGPT and Codex apps, streaming 30 FPS desktop video and live mic audio over WebRTC to GPT-6.1 Terra. OpenAI claims 17× Default / 26× Fastest response-time speedups (up to ~300 clicks/min in Fastest mode, ~2 minutes vs. 11 minutes on OSWorld 2.1, and reaction times beating the 273 ms human median). Within 24 hours, the MIT-licensed Freefall (walidboulanouar/freefall, macOS 14+, surging from 2.6k day-1 stars to 6.3k–12.4k stars in late-December trackers) and Opensky appeared alongside OpenDive.
@@ -1319,7 +1319,7 @@ Built-In Cross-Platform MCP Server Facade
 
 	
 
-Matches Freefall's top developer hook—plus Windows 11 support, which Skydive and Freefall currently lack.
+Matches Freefall's top developer hook - plus Windows 11 support, which Skydive and Freefall currently lack.
 rohitsharma.live
 + 2
 
@@ -1356,7 +1356,7 @@ more_horiz
 Six Architectural Blind Spots OpenDive v3.3.0 Missed
 1.
 
-Localhost WebSocket Hijacking (CSWSH, CWE-1385) and Chrome MV3 30-Second Service Worker Death: If OpenDive's extension talks to the Rust daemon over ws://127.0.0.1:<port> without exact-match Origin: chrome-extension://<pinned-id> validation and a randomized per-session handshake/first-frame token, any malicious webpage can hijack the socket and drive the desktop—the exact bug class exploited in CVE-2026-25253 (Moltbot/OpenClaw), and Chrome's Private Network Access still does not block CSWSH against private/localhost IPs. Simultaneously, Chrome terminates idle MV3 service workers after 30 seconds, wiping module globals (masked whenever DevTools is open). Fix: Prefer Chrome Native Messaging (stdio restricted by allowed_origins + a pinned public "key" in manifest.json so unpacked builds keep a stable extension ID); if keeping WebSockets, enforce exact Origin + random bearer token, ping every 20–25 s (Chrome 116+ extends SW lifetime on active WS traffic), and persist state in chrome.storage.session.
+Localhost WebSocket Hijacking (CSWSH, CWE-1385) and Chrome MV3 30-Second Service Worker Death: If OpenDive's extension talks to the Rust daemon over ws://127.0.0.1:<port> without exact-match Origin: chrome-extension://<pinned-id> validation and a randomized per-session handshake/first-frame token, any malicious webpage can hijack the socket and drive the desktop - the exact bug class exploited in CVE-2026-25253 (Moltbot/OpenClaw), and Chrome's Private Network Access still does not block CSWSH against private/localhost IPs. Simultaneously, Chrome terminates idle MV3 service workers after 30 seconds, wiping module globals (masked whenever DevTools is open). Fix: Prefer Chrome Native Messaging (stdio restricted by allowed_origins + a pinned public "key" in manifest.json so unpacked builds keep a stable extension ID); if keeping WebSockets, enforce exact Origin + random bearer token, ping every 20–25 s (Chrome 116+ extends SW lifetime on active WS traffic), and persist state in chrome.storage.session.
 safeguard.sh
 + 10
 
@@ -1374,7 +1374,7 @@ stackoverflow.com
 
 4.
 
-Windows SendInput UTF-16 Surrogate Pairs and Silent UIPI Drops: Sending non-BMP Unicode (emojis/symbols above U+FFFF) via KEYEVENTF_UNICODE requires splitting into UTF-16 surrogate pairs and posting [high_down, low_down, high_up, low_up] in one batched SendInput array (never cInputs = 1). Critically, when User Interface Privilege Isolation (UIPI) blocks injection into an elevated window, SendInput fails silently—neither its return value nor GetLastError() reports UIPI blocking. Fix: Compare target process integrity tokens before actuation to fail explicitly with PERM_DENIED, and inspect LLKHF_INJECTED (0x10) inside WH_KEYBOARD_LL to trigger instant human yield.
+Windows SendInput UTF-16 Surrogate Pairs and Silent UIPI Drops: Sending non-BMP Unicode (emojis/symbols above U+FFFF) via KEYEVENTF_UNICODE requires splitting into UTF-16 surrogate pairs and posting [high_down, low_down, high_up, low_up] in one batched SendInput array (never cInputs = 1). Critically, when User Interface Privilege Isolation (UIPI) blocks injection into an elevated window, SendInput fails silently - neither its return value nor GetLastError() reports UIPI blocking. Fix: Compare target process integrity tokens before actuation to fail explicitly with PERM_DENIED, and inspect LLKHF_INJECTED (0x10) inside WH_KEYBOARD_LL to trigger instant human yield.
 stackoverflow.com
 + 7
 
@@ -1508,7 +1508,7 @@ htx.com
 OpenAI Skydive Got Reverse-Engineered Right After Launch ... - HTX
 luxand.com
 [20]
-On-Device LLM Benchmarks — Tool Calling on 30+ Open Models
+On-Device LLM Benchmarks - Tool Calling on 30+ Open Models
 stagehand.dev
 [21]
 Why Playwright MCP uses so many tokens (and how to fix context
@@ -1634,7 +1634,7 @@ openwakeword.com
 Commercial License - OpenWakeWord
 community.home-assistant.io
 [62]
-[Tool] openwakeword-train — train your own wake words locally
+[Tool] openwakeword-train - train your own wake words locally
 reddit.com
 [63]
 How do you do offline wake word detection when the user ... - Reddit
@@ -1673,7 +1673,7 @@ huggingface.co
 nikioth/titanet-large-coreml - Hugging Face
 huggingface.co
 [75]
-CAM++ 3D-Speaker 200k speakers (192-dim) — ONNX export
+CAM++ 3D-Speaker 200k speakers (192-dim) - ONNX export
 github.com
 [76]
 GitHub - modelscope/3D-Speaker: A Repository for Single
@@ -1769,7 +1769,7 @@ reddit.com
 Optimizing Qwen3.6 / Qwen3.8-27B on 16GB VRAM ... - Reddit
 d-central.tech
 [107]
-Local LLM Agent-Capability — Tool-Calling Reliability by Model
+Local LLM Agent-Capability - Tool-Calling Reliability by Model
 news.smol.ai
 [108]
 Model: chatgpt | AINews
@@ -1940,7 +1940,7 @@ artificialanalysis.ai
 GPT-4.1 mini - Intelligence, Performance & Price Analysis
 orcarouter.ai
 [164]
-GPT-4.1 Mini API — Pricing & Benchmarks - OpenAI - OrcaRouter
+GPT-4.1 Mini API - Pricing & Benchmarks - OpenAI - OrcaRouter
 llmgateway.io
 [165]
 How to Choose the Right LLM for Your Use Case in 2026
@@ -2225,7 +2225,7 @@ reddit.com
 hidden privacy flags, how copied files really work, and why focus
 awesomecopy.app
 [259]
-How NSPasteboard Works — Apple's Clipboard API Explained
+How NSPasteboard Works - Apple's Clipboard API Explained
 dev.to
 [260]
 Keeping Passwords and API Keys Out of a Clipboard History on

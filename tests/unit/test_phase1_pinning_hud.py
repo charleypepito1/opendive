@@ -382,7 +382,7 @@ def test_hud_latched_hold_and_edit_the_plan_card_in_node() -> None:
 
       // 2. Edit-the-Plan Card: 4 rows, inline revision without mic arm or blur-wipe, RED blocks Enter!
       hud.focus();
-      hud.dispatchEvent({{ type: "plan_card", task_id: "task-9", epoch: 4, approval_id: "appr-42", scope: "Chrome — Gmail", target: "alice@example.com", pending_change: "Send quarterly report", verified_evidence: "domRevision=3, attachment=report.pdf", risk: "red", expires_at_ms: Date.now() + 60000, editable_slots: ["target", "pending_change"] }});
+      hud.dispatchEvent({{ type: "plan_card", task_id: "task-9", epoch: 4, approval_id: "appr-42", scope: "Chrome - Gmail", target: "alice@example.com", pending_change: "Send quarterly report", verified_evidence: "domRevision=3, attachment=report.pdf", risk: "red", expires_at_ms: Date.now() + 60000, editable_slots: ["target", "pending_change"] }});
       const planVisible = !els["plan-card"].hidden;
       const planRows = [els["plan-scope"].textContent, els["plan-target"].textContent, els["plan-pending-change"].textContent, els["plan-verified-evidence"].textContent];
       const scopeEditHidden = els["plan-edit-scope"].hidden, targetEditVisible = !els["plan-edit-target"].hidden;
@@ -416,7 +416,7 @@ def test_hud_latched_hold_and_edit_the_plan_card_in_node() -> None:
     assert data["holdHiddenAfterResume"] is True
 
     assert data["planVisible"] is True
-    assert data["planRows"] == ["Chrome — Gmail", "alice@example.com", "Send quarterly report", "domRevision=3, attachment=report.pdf"]
+    assert data["planRows"] == ["Chrome - Gmail", "alice@example.com", "Send quarterly report", "domRevision=3, attachment=report.pdf"]
     assert data["scopeEditHidden"] is True and data["targetEditVisible"] is True
     assert data["draftAfterBlur"] == "bob@example.com"
     assert data["voiceTriggers"] == [] and data["focusEvents"] == []

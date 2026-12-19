@@ -266,9 +266,9 @@ def test_setup_ui_whisper_first_banner_selector_and_adaptive_cta_in_node() -> No
     const mkScan = (ready) => ({{
       needs_setup: !ready, audio_models_ready: ready,
       voice: ready
-        ? {{ recommended_engine: "whisper_server", binary_found: true, model_found: true, ready: true, download_mb: 0, status_text: "Already installed — zero download" }}
-        : {{ recommended_engine: "whisper_server", binary_found: true, model_found: false, ready: false, download_mb: 574, status_text: "Found whisper-server on your PC — just downloads the 574 MB model" }},
-      best_for_pc: {{ headline: "Best for your PC: Local First — Whisper large-v3-turbo + Local Ollama (100% Free · Zero Quota)", rationale: "Everyday commands run locally with zero quota.", already_ready: ["whisper-server", "Local Ollama (100% Free · Zero Quota)", "MacBook Pro Microphone"], needs_action: ready ? [] : ["1-click download Whisper model (574 MB)"] }},
+        ? {{ recommended_engine: "whisper_server", binary_found: true, model_found: true, ready: true, download_mb: 0, status_text: "Already installed - zero download" }}
+        : {{ recommended_engine: "whisper_server", binary_found: true, model_found: false, ready: false, download_mb: 574, status_text: "Found whisper-server on your PC - just downloads the 574 MB model" }},
+      best_for_pc: {{ headline: "Best for your PC: Local First - Whisper large-v3-turbo + Local Ollama (100% Free · Zero Quota)", rationale: "Everyday commands run locally with zero quota.", already_ready: ["whisper-server", "Local Ollama (100% Free · Zero Quota)", "MacBook Pro Microphone"], needs_action: ready ? [] : ["1-click download Whisper model (574 MB)"] }},
       host: {{ os_label: "macOS", cpu_cores: 8, ram_total_gb: 16, ram_available_gb: 9, gpu: {{ name: "Apple M3", vram_gb: 0 }}, disk_free_gb: 100, cache_root: "/tmp/od", models_dir: "/tmp/od/models", config_exists: ready, configured_profile: "free_hybrid", configured_stt_engine: "whisper_server", configured_frontier_cap_usd: 0 }},
       recommendation: {{ profile: "free_hybrid", moonshine: "small", rationale: "Great" }},
       profiles: [{{ id: "free_hybrid", title: "Local-First + Optional Cloud Fallback (Recommended)", tagline: "Local first", cost: "Free locally · Optional cloud", recommended: true, total_human: "140 MiB", missing_bytes: ready ? 0 : 140000000, missing_human: ready ? "0 KiB" : "140 MiB", models_ready: ready }}],
@@ -308,6 +308,6 @@ def test_setup_ui_whisper_first_banner_selector_and_adaptive_cta_in_node() -> No
     assert out["partial"]["routerOrder"][2]["selected"] is False and out["partial"]["routerOrder"][2]["badge"] == "Paid ChatGPT Quota (5-hr limit)"
     assert out["partial"]["voiceSelect"] == "whisper_server" and "574 MB" in out["partial"]["voiceStatus"]
     assert out["partial"]["moonshineChecked"] is False and out["partial"]["cta"] == "Download Missing Models & Launch OpenDive"
-    assert out["allReadyCta"] == "All Ready — Launch OpenDive" and out["allReadyVoice"] == "Already Installed"
+    assert out["allReadyCta"] == "All Ready - Launch OpenDive" and out["allReadyVoice"] == "Already Installed"
     assert out["installReq"]["voice_engine"] == "whisper_server" and out["installReq"]["include_moonshine"] is False
     assert out["installReq"]["provider_mode"] == "ollama"

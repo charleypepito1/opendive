@@ -9,7 +9,7 @@ Gate S (S3) verified invariants:
 - 80-bin Slaney Whisper log-mel spectrogram (n_fft=400, hop_length=160,
   periodic Hann window, center reflect pad=200, drop last frame) -> ``(1, 80, 800)`` float32.
 - ``smart-turn-v3.2-cpu.onnx`` output tensor ``logits`` is ALREADY sigmoid-activated
-  in ``[0, 1]`` — return directly without applying sigmoid a second time.
+  in ``[0, 1]`` - return directly without applying sigmoid a second time.
 """
 
 from __future__ import annotations

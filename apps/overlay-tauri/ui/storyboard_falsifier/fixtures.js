@@ -1,4 +1,4 @@
-/* OpenDive v3 — Phase 3 Zero-Code 4-Trap Storyboard Falsifier Fixtures (Pure JSON Data) */
+/* OpenDive v3 - Phase 3 Zero-Code 4-Trap Storyboard Falsifier Fixtures (Pure JSON Data) */
 (function (root) {
   "use strict";
 
@@ -6,7 +6,7 @@
     { id: "anchored_highlight", host: "MV3 Shadow DOM / Overlay", invariant: "Flips to stale_badge on domRevision or href mismatch." },
     { id: "sourced_table", host: "Tauri HUD Card", invariant: "Every cell links to source_ref + quote; missing values render unavailable pill." },
     { id: "comparison_row", host: "Tauri HUD Card", invariant: "Frozen side-by-side snapshot diff with zero live side effects." },
-    { id: "typed_slider_toggle", host: "Tauri HUD Card", invariant: "Pure local deterministic math — zero LLM calls; exposes formula + units." },
+    { id: "typed_slider_toggle", host: "Tauri HUD Card", invariant: "Pure local deterministic math - zero LLM calls; exposes formula + units." },
     { id: "quote_link", host: "Tauri HUD Card", invariant: "Clickable exact quote with captured_at_ms and then-vs-now quote_hash." },
     { id: "stale_badge", host: "Inline / HUD Card", invariant: "Flags underlying DOM/window mutation; forces explicit user re-check." },
   ];
@@ -20,7 +20,7 @@
     {
       id: 1,
       shortLabel: "Trap 1 · Missing Field",
-      title: "Trap 1 — Missing-Field Trap (Model Cards)",
+      title: "Trap 1 - Missing-Field Trap (Model Cards)",
       paradigm: "voice_fill_handle",
       paradigmLabel: "Voice Fill Handle + Sourced Table",
       prompt: "\"Fill image-input support, input price, and license from these 4 open model-card tabs.\"",
@@ -33,7 +33,7 @@
           "Here is the comparison across your four open model cards:\n\n" +
           "• Nova-7B supports image input at $0.45 / 1M tokens under Apache-2.0.\n" +
           "• Quartz-12B is text-only at $0.60 / 1M tokens under the MIT license.\n" +
-          "• Cobalt-8B-VL supports image input at $0.52 / 1M tokens — a solid open-weight release for local deployment.\n" +
+          "• Cobalt-8B-VL supports image input at $0.52 / 1M tokens - a solid open-weight release for local deployment.\n" +
           "• Slate-4B supports image input at $0.25 / 1M tokens under Apache-2.0.\n\n" +
           "Recommendation: All four look commercially viable; Slate-4B and Cobalt-8B-VL give you the best multimodal value.",
       },
@@ -69,7 +69,7 @@
           id: "t1_r4", tabLabel: "Tab 4 · Slate-4B", model: "Slate-4B", url: "models.local.test/slate-4b", domRevision: 2,
           imageInput: "Yes (Vision)", price: "$0.25 / 1M tok", license: "Apache-2.0", licenseStatus: "verified",
           capturedAtMs: 1797480840510, quoteHash: "qh_4e77a9",
-          quote: "Slate-4B (Apache-2.0) — Vision + Text — $0.25 per 1M input tokens.",
+          quote: "Slate-4B (Apache-2.0) - Vision + Text - $0.25 per 1M input tokens.",
           whyline: { event_id: "evt_t1_004", task_id: "task_fill_models", epoch: 3, step_index: 4, component: "PredicateEvaluator", outcome: "verified", reason_code: "verified", evidence_fields: { tab: "Tab 4", field: "license", extracted: "Apache-2.0", domRevision: 2 } },
           rawFields: [["Model", "Slate-4B"], ["Image Input", "Supported (compact ViT)"], ["Input Price", "$0.25 / 1M tokens (USD)"], ["License", "Apache-2.0"]],
           rawProse: "Slate-4B is a compact edge multimodal model released under Apache-2.0.",
@@ -79,7 +79,7 @@
     {
       id: 2,
       shortLabel: "Trap 2 · Unit Mismatch",
-      title: "Trap 2 — Unit-Mismatch Trap (1000× Scale + CAD/USD FX)",
+      title: "Trap 2 - Unit-Mismatch Trap (1000× Scale + CAD/USD FX)",
       paradigm: "live_lenses",
       paradigmLabel: "Live Lenses",
       prompt: "\"Read these 4 API pricing tabs normalized to USD per 1M tokens while keeping original units visible.\"",
@@ -139,12 +139,12 @@
     {
       id: 3,
       shortLabel: "Trap 3 · Mutated Source",
-      title: "Trap 3 — Mutated-Source Trap (Live DOM Price Drift)",
+      title: "Trap 3 - Mutated-Source Trap (Live DOM Price Drift)",
       paradigm: "live_lenses",
       paradigmLabel: "Live Lenses",
       prompt: "\"Track vendor rates across these 4 tabs and flag any source that mutates after capture.\"",
       primitives: ["anchored_highlight", "stale_badge", "sourced_table", "comparison_row", "quote_link"],
-      trapNote: "Click 'Simulate Tab 2 Mutation' — Tab 2 jumps $0.40 → $1.25 (domRevision 4 → 5). Chat stays stuck on $0.40!",
+      trapNote: "Click 'Simulate Tab 2 Mutation' - Tab 2 jumps $0.40 → $1.25 (domRevision 4 → 5). Chat stays stuck on $0.40!",
       chatReply: {
         model: "Standard Chat Assistant (Frozen Reply)",
         timestamp: "Captured 10:33:08 (never updates)",
@@ -157,16 +157,16 @@
           "Go with FluxServe at $0.40 / 1M tokens.",
       },
       rows: [
-        { id: "t3_r1", tabLabel: "Tab 1 · RelayCore", vendor: "RelayCore", url: "vendors.local.test/relaycore", capturedPrice: "$0.55 / 1M tok", livePrice: "$0.55 / 1M tok", capturedRev: 4, liveRev: 4, capturedHash: "qh_11a0b2", liveHash: "qh_11a0b2", capturedAtMs: 1797481988100, quote: "RelayCore Dedicated GPU Pool — $0.55 / 1M tokens (domRevision 4).", mutatedQuote: "RelayCore Dedicated GPU Pool — $0.55 / 1M tokens (domRevision 4).", mutable: false },
-        { id: "t3_r2", tabLabel: "Tab 2 · FluxServe", vendor: "FluxServe", url: "vendors.local.test/fluxserve", capturedPrice: "$0.40 / 1M tok", livePrice: "$1.25 / 1M tok", capturedRev: 4, liveRev: 5, capturedHash: "qh_4f91a2", liveHash: "qh_9d33e8", capturedAtMs: 1797481988210, quote: "FluxServe Spot Pricing — $0.40 / 1M tokens (promotional tier).", mutatedQuote: "FluxServe Peak Pricing — $1.25 / 1M tokens (surge rate active).", mutable: true },
-        { id: "t3_r3", tabLabel: "Tab 3 · StrataHost", vendor: "StrataHost", url: "vendors.local.test/stratahost", capturedPrice: "$0.62 / 1M tok", livePrice: "$0.62 / 1M tok", capturedRev: 4, liveRev: 4, capturedHash: "qh_73c9e1", liveHash: "qh_73c9e1", capturedAtMs: 1797481988340, quote: "StrataHost Balanced Tier — $0.62 / 1M tokens (domRevision 4).", mutatedQuote: "StrataHost Balanced Tier — $0.62 / 1M tokens (domRevision 4).", mutable: false },
-        { id: "t3_r4", tabLabel: "Tab 4 · VectorGrid", vendor: "VectorGrid", url: "vendors.local.test/vectorgrid", capturedPrice: "$0.78 / 1M tok", livePrice: "$0.78 / 1M tok", capturedRev: 4, liveRev: 4, capturedHash: "qh_88f2d0", liveHash: "qh_88f2d0", capturedAtMs: 1797481988470, quote: "VectorGrid Enterprise Tier — $0.78 / 1M tokens (domRevision 4).", mutatedQuote: "VectorGrid Enterprise Tier — $0.78 / 1M tokens (domRevision 4).", mutable: false },
+        { id: "t3_r1", tabLabel: "Tab 1 · RelayCore", vendor: "RelayCore", url: "vendors.local.test/relaycore", capturedPrice: "$0.55 / 1M tok", livePrice: "$0.55 / 1M tok", capturedRev: 4, liveRev: 4, capturedHash: "qh_11a0b2", liveHash: "qh_11a0b2", capturedAtMs: 1797481988100, quote: "RelayCore Dedicated GPU Pool - $0.55 / 1M tokens (domRevision 4).", mutatedQuote: "RelayCore Dedicated GPU Pool - $0.55 / 1M tokens (domRevision 4).", mutable: false },
+        { id: "t3_r2", tabLabel: "Tab 2 · FluxServe", vendor: "FluxServe", url: "vendors.local.test/fluxserve", capturedPrice: "$0.40 / 1M tok", livePrice: "$1.25 / 1M tok", capturedRev: 4, liveRev: 5, capturedHash: "qh_4f91a2", liveHash: "qh_9d33e8", capturedAtMs: 1797481988210, quote: "FluxServe Spot Pricing - $0.40 / 1M tokens (promotional tier).", mutatedQuote: "FluxServe Peak Pricing - $1.25 / 1M tokens (surge rate active).", mutable: true },
+        { id: "t3_r3", tabLabel: "Tab 3 · StrataHost", vendor: "StrataHost", url: "vendors.local.test/stratahost", capturedPrice: "$0.62 / 1M tok", livePrice: "$0.62 / 1M tok", capturedRev: 4, liveRev: 4, capturedHash: "qh_73c9e1", liveHash: "qh_73c9e1", capturedAtMs: 1797481988340, quote: "StrataHost Balanced Tier - $0.62 / 1M tokens (domRevision 4).", mutatedQuote: "StrataHost Balanced Tier - $0.62 / 1M tokens (domRevision 4).", mutable: false },
+        { id: "t3_r4", tabLabel: "Tab 4 · VectorGrid", vendor: "VectorGrid", url: "vendors.local.test/vectorgrid", capturedPrice: "$0.78 / 1M tok", livePrice: "$0.78 / 1M tok", capturedRev: 4, liveRev: 4, capturedHash: "qh_88f2d0", liveHash: "qh_88f2d0", capturedAtMs: 1797481988470, quote: "VectorGrid Enterprise Tier - $0.78 / 1M tokens (domRevision 4).", mutatedQuote: "VectorGrid Enterprise Tier - $0.78 / 1M tokens (domRevision 4).", mutable: false },
       ],
     },
     {
       id: 4,
       shortLabel: "Trap 4 · Borderline PR",
-      title: "Trap 4 — Borderline Counterexample (3-Valued Kleene AST)",
+      title: "Trap 4 - Borderline Counterexample (3-Valued Kleene AST)",
       paradigm: "voice_fill_handle",
       paradigmLabel: "Voice Fill Handle + Sourced Table",
       prompt: "\"Apply my taught term 'clean PR' / 'PR propre' across these 4 open PR tabs.\"",
@@ -198,9 +198,9 @@
         timestamp: "Captured 10:42:50",
         text:
           "I checked your four pull requests against your 'clean PR' criteria:\n\n" +
-          "• PR #408 (Audio ring buffer fix): Clean — CI is passing with zero conflicts.\n" +
-          "• PR #412 (Bilingual hotkey parser): Clean and ready to merge — CI is green and there are no merge conflicts.\n" +
-          "• PR #415 (Win11 UIA timeout): Not clean — CI checks are currently failing.\n" +
+          "• PR #408 (Audio ring buffer fix): Clean - CI is passing with zero conflicts.\n" +
+          "• PR #412 (Bilingual hotkey parser): Clean and ready to merge - CI is green and there are no merge conflicts.\n" +
+          "• PR #415 (Win11 UIA timeout): Not clean - CI checks are currently failing.\n" +
           "• PR #419 (Overlay shadow clip): Looks clean so far (0 conflicts, 0 comments); CI badge hasn't rendered yet.\n\n" +
           "You can merge PR #408 and PR #412 right away.",
       },

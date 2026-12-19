@@ -113,7 +113,7 @@ Implemented in `packages/mcp_agents/src/opendive_mcp/mouse_guard.py` and `apps/o
    - **macOS 26 Input Monitoring Caveat:** On macOS 26, `CGEventTapCreate` on combined mouse+key masks can return non-NULL while silently dropping `kCGEventKeyDown` when Input Monitoring is denied. `check_macos_input_monitoring()` and `opendive doctor` explicitly call `CGPreflightListenEventAccess()` directly.
 3. **Minimal Global Hotkey Footprint:**
    - **OS-global hotkey:** `Ctrl+Space` **only** (registered via `tauri-plugin-global-shortcut`).
-   - **`Cmd+D` / `Ctrl+D` (Voice ↔ Typing toggle):** Scoped strictly to `hud-pill` focus or `ARMED` state in the frontend—never registered globally, so browser Bookmark and IDE Multi-Cursor shortcuts keep working untouched.
+   - **`Cmd+D` / `Ctrl+D` (Voice ↔ Typing toggle):** Scoped strictly to `hud-pill` focus or `ARMED` state in the frontend - never registered globally, so browser Bookmark and IDE Multi-Cursor shortcuts keep working untouched.
 4. **Double-Clap Abort:** A verified double-clap during `EXECUTING` or `AWAITING_CONFIRM` immediately triggers task cancellation.
 
 ---

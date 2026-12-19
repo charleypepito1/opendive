@@ -1,4 +1,4 @@
-"""Local ``whisper.cpp`` (``whisper-cli``) STT backend — same high-accuracy engine as Switchboard.
+"""Local ``whisper.cpp`` (``whisper-cli``) STT backend - same high-accuracy engine as Switchboard.
 
 Auto-discovers ``whisper-cli`` / ``whisper-cli.exe`` and GGML models (preferring
 ``ggml-large-v3-turbo-q5_0.bin`` -> ``ggml-small.en.bin`` -> ``ggml-base.en.bin``)

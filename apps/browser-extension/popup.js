@@ -1,4 +1,4 @@
-// OpenDive Turbo Browser Bridge — 1-Click Pairing Popup Controller.
+// OpenDive Turbo Browser Bridge - 1-Click Pairing Popup Controller.
 // Pure DOM textContent updates; zero eval, zero innerHTML, loopback 127.0.0.1 only.
 
 const FALLBACK_EXTENSION_ID = "ceokckepdjjfebjegdeeiiellnejnnid";
@@ -109,7 +109,7 @@ function initPopup(doc = globalThis.document, timers = globalThis) {
         return { ok: false, error: resp?.error || "save_failed" };
       }
       if (tokenInput) tokenInput.value = "";
-      setFeedback("Token saved — connecting to daemon…", "ok");
+      setFeedback("Token saved - connecting to daemon…", "ok");
       await refreshStatus();
       if (typeof timers.setTimeout === "function") {
         timers.setTimeout(() => void refreshStatus(), 400);

@@ -60,7 +60,7 @@ async def test_codex_run_visual_turn_breaks_immediately_on_tool_call() -> None:
             return {"thread": {"id": "thr-fast-1"}}
         if method == "turn/start":
             tid = params["threadId"]
-            # Push ONLY item/tool/call — intentionally NEVER send turn/completed!
+            # Push ONLY item/tool/call - intentionally NEVER send turn/completed!
             client._threads[tid].put_nowait(
                 {
                     "id": 77,

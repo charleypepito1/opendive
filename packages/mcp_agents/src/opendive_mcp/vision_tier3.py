@@ -163,7 +163,7 @@ def _capture_via_macos_screencapture(window_bounds: ScreenRect | None) -> Image.
                 cg.CGRequestScreenCaptureAccess.restype = ctypes.c_bool
                 cg.CGRequestScreenCaptureAccess()
             raise ScreenCaptureError(
-                "Screen Recording permission is off — enable OpenDive in "
+                "Screen Recording permission is off - enable OpenDive in "
                 "System Settings → Privacy & Security → Screen & System Audio Recording, then reopen OpenDive."
             )
     except ScreenCaptureError:
@@ -177,7 +177,7 @@ def _capture_via_macos_screencapture(window_bounds: ScreenRect | None) -> Image.
         res = subprocess.run(["/usr/sbin/screencapture", "-x", "-t", "jpg", tmp_path], capture_output=True, text=True, timeout=5)
         if res.returncode != 0 or not os.path.isfile(tmp_path) or os.path.getsize(tmp_path) == 0:
             raise ScreenCaptureError(
-                "Screen Recording permission is off — enable OpenDive in "
+                "Screen Recording permission is off - enable OpenDive in "
                 "System Settings → Privacy & Security → Screen & System Audio Recording, then reopen OpenDive."
             )
         with Image.open(tmp_path) as im:

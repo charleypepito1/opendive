@@ -258,7 +258,7 @@ function createSurfaceCardController(stage, onChange = () => {}) {
   }
 
   function renderStaleBadge(prim) {
-    const label = prim.reason || prim.label || "Source mutated — re-check required";
+    const label = prim.reason || prim.label || "Source mutated - re-check required";
     const nodes = [el("span", { className: "a2ui-pill a2ui-pill-stale", text: `STALE · ${label}` })];
     if (prim.reason_code) nodes.push(el("code", { className: "a2ui-reason-code", text: String(prim.reason_code) }));
     return el("div", { className: "a2ui-block a2ui-stale-row", dataset: { primitive: "stale_badge" } }, nodes);
@@ -332,9 +332,9 @@ function suggestErrorFix(msg) {
   if (low.includes("accessibility")) return "Open System Settings → Privacy & Security → Accessibility → enable OpenDive, then reopen OpenDive.";
   if (low.includes("microphone") || low.includes("silence")) return "Open System Settings → Privacy & Security → Microphone → enable OpenDive, or test mic in Setup.";
   if (low.includes("planner llm") || low.includes("no provider")) return "Start Ollama (`ollama serve`) for free local AI, or enable a fallback brain in Tray → Setup & Models.";
-  if (low.includes("blindfold")) return "Paused automatically on a sensitive app/password field — switch back to a normal window to continue.";
+  if (low.includes("blindfold")) return "Paused automatically on a sensitive app/password field - switch back to a normal window to continue.";
   if (low.includes("didn't catch") || low.includes("empty")) return "Speak a bit louder or hold the hotkey until you finish speaking.";
-  return "Check what OpenDive heard above — rephrase or click the pill to type.";
+  return "Check what OpenDive heard above - rephrase or click the pill to type.";
 }
 
 const OpenDiveA2uiCards = { A2UI_PRIMITIVE_TYPES, evaluateSliderFormula, createSurfaceCardController, suggestErrorFix };

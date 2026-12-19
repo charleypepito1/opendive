@@ -1,19 +1,19 @@
-// OpenDive Setup & Doctor UI — A + C Combo (Recommendation Sheet + Workbench).
+// OpenDive Setup & Doctor UI - A + C Combo (Recommendation Sheet + Workbench).
 (function initSetupWizard() {
   const $ = (id) => document.getElementById(id);
   const invoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
   const listen = window.__TAURI__?.event?.listen;
 
   const ROUTER_OPTIONS = [
-    { id: "local_ai", title: "Local AI First (Ollama / llama-server)", badge: "100% Free · Zero Quota", cls: "ok", desc: "Runs AI reasoning on your PC via Ollama, LM Studio, or llama-server — zero cloud bills and zero quota limits.", left: "Recommended · 100% Local", right: "Zero Quota" },
+    { id: "local_ai", title: "Local AI First (Ollama / llama-server)", badge: "100% Free · Zero Quota", cls: "ok", desc: "Runs AI reasoning on your PC via Ollama, LM Studio, or llama-server - zero cloud bills and zero quota limits.", left: "Recommended · 100% Local", right: "Zero Quota" },
     { id: "tier0_only", title: "Local Shortcuts Only (No Cloud Brain)", badge: "100% Free · Zero Quota", cls: "ok", desc: "Instant local commands (open apps, scroll, switch tabs, volume, macros) and Whisper voice with zero keys or cloud calls.", left: "Zero keys · Zero cloud", right: "Instant Start" },
-    { id: "codex", title: "ChatGPT Subscription (via Codex CLI)", badge: "Paid ChatGPT Quota (5-hr limit)", cls: "warn", desc: "Optional fallback using your Codex CLI login. Counts against your paid ChatGPT Plus/Pro 5-hour usage window — heavy screen tasks can burn quota quickly. Best used as a fallback after local commands.", left: "Optional cloud fallback", right: "Uses paid ChatGPT subscription quota" },
+    { id: "codex", title: "ChatGPT Subscription (via Codex CLI)", badge: "Paid ChatGPT Quota (5-hr limit)", cls: "warn", desc: "Optional fallback using your Codex CLI login. Counts against your paid ChatGPT Plus/Pro 5-hour usage window - heavy screen tasks can burn quota quickly. Best used as a fallback after local commands.", left: "Optional cloud fallback", right: "Uses paid ChatGPT subscription quota" },
     { id: "byom_api", title: "Gemini / Claude / OpenAI / OpenRouter", badge: "Pay-as-you-go API Key", cls: "", desc: "Optional cloud fallback using your own API key (Gemini, Claude, OpenAI, or OpenRouter) for fast complex visual screen tasks.", left: "Optional cloud fallback", right: "Pay-as-you-go" },
     { id: "cloudflare", title: "Cloudflare Workers AI", badge: "Free Cloud Tier", cls: "ok", desc: "Optional fast cloud routing on Cloudflare Workers AI's free tier (10k requests/day with a free Cloudflare account key).", left: "Optional cloud fallback", right: "Free Cloud Tier" },
   ];
   const VISION_OPTIONS = [
     { id: "gemini:gemini-helium", label: "Gemini Helium", badge: "Best · Fastest", cls: "ok", desc: "251 tok/s · Native Computer Use · Uses $10/mo Google AI Pro credits (~4.5k–5.8k clicks/mo)" },
-    { id: "codex:gpt-6.3-astra", label: "Codex · GPT-6.3 Astra", badge: "ChatGPT Sub · Top Accuracy", cls: "ok", desc: "No per-click bill — uses your ChatGPT Plus/Pro 5-hr quota via Codex CLI (low reasoning)" },
+    { id: "codex:gpt-6.3-astra", label: "Codex · GPT-6.3 Astra", badge: "ChatGPT Sub · Top Accuracy", cls: "ok", desc: "No per-click bill - uses your ChatGPT Plus/Pro 5-hr quota via Codex CLI (low reasoning)" },
     { id: "codex:gpt-6.1-terra", label: "Codex · GPT-6.1 Terra", badge: "ChatGPT Sub · Lighter", cls: "", desc: "No per-click bill · ~3.0 s turns · Uses less of your ChatGPT 5-hr quota than Astra" },
     { id: "", label: "Auto / Local First", badge: "Auto", cls: "", desc: "Uses local vision if running, or auto-picks from your configured keys / Codex login" },
   ];
@@ -68,7 +68,7 @@
     const drivePath = customCacheDir || scan?.host?.cache_root || scan?.host?.models_dir || "~/.cache/opendive";
     const freeGb = scan?.host?.disk_free_gb !== undefined ? `${scan.host.disk_free_gb} GB free` : "";
     txt("rec-drive-val", drivePath); txt("rec-drive-sub", freeGb);
-    txt("ov-drive", freeGb ? `${drivePath} (${freeGb})` : drivePath); txt("storage-free-badge", freeGb || "—");
+    txt("ov-drive", freeGb ? `${drivePath} (${freeGb})` : drivePath); txt("storage-free-badge", freeGb || "-");
   }
 
   function updateRouterUi() {
@@ -114,7 +114,7 @@
     }
     hide("moonshine-opt-row", false);
     const badgeTxt = v?.ready ? "Already Installed" : v?.binary_found ? `${v.download_mb || 574} MB Model` : "1-Click Download";
-    const statusTxt = v?.ready ? (v.status_text || "Already installed — zero download") : v?.binary_found ? (v.status_text || "Found whisper-server on your PC — just downloads the 574 MB model") : (v?.status_text || "1-click download (~610 MB) for bilingual EN/FR accuracy");
+    const statusTxt = v?.ready ? (v.status_text || "Already installed - zero download") : v?.binary_found ? (v.status_text || "Found whisper-server on your PC - just downloads the 574 MB model") : (v?.status_text || "1-click download (~610 MB) for bilingual EN/FR accuracy");
     txt("voice-status-badge", badgeTxt); cls("voice-status-badge", "badge" + (v?.ready ? " ok" : "")); txt("voice-status-text", statusTxt);
     syncSummaryReceipt();
   }
@@ -180,8 +180,8 @@
     const whisperMb = selectedVoiceEngine === "moonshine" ? 0 : Number(v.download_mb || 0);
     const wantsMoonshine = includeMoonshine || selectedVoiceEngine === "moonshine";
     if (Boolean(p.models_ready) && whisperMb === 0 && !wantsMoonshine) {
-      btn.textContent = "All Ready — Launch OpenDive";
-      txt("footer-summary", `All models ready (${p.id} + Whisper) in ${dest} — zero download`);
+      btn.textContent = "All Ready - Launch OpenDive";
+      txt("footer-summary", `All models ready (${p.id} + Whisper) in ${dest} - zero download`);
       return;
     }
     btn.textContent = "Download Missing Models & Launch OpenDive";
@@ -325,7 +325,7 @@
 
   async function testMic() {
     clearError(); const btn = $("btn-test-mic"); btn.disabled = true; hide("mic-test-box", false);
-    txt("mic-test-status", "Recording 3 seconds — speak normally or clap twice…"); txt("mic-test-db", "");
+    txt("mic-test-status", "Recording 3 seconds - speak normally or clap twice…"); txt("mic-test-db", "");
     txt("mic-test-verdict", "Right after recording, OpenDive will play your clip back so you can hear yourself.");
     $("mic-meter-fill").style.width = "15%"; cls("mic-meter-fill", "meter-fill");
     try {
@@ -397,7 +397,7 @@
     try { await invoke("finish_setup_and_launch"); } catch (err) {
       $("btn-launch").disabled = false; txt("btn-launch", "Retry Launch");
       txt("scan-status", "Launch Failed"); cls("scan-status", "badge warn");
-      txt("footer-summary", "Daemon failed to start — review the error above and retry."); showError(String(err));
+      txt("footer-summary", "Daemon failed to start - review the error above and retry."); showError(String(err));
     }
   }
 
@@ -409,7 +409,7 @@
       if (typeof invoke !== "function") throw new Error("Open Setup inside the OpenDive desktop app to read the pairing token.");
       const res = await invoke("get_browser_pairing_token");
       const token = (typeof res === "string" ? res : res?.token || "").trim();
-      if (!token) throw new Error("Pairing token not created yet — start OpenDive once, then click Copy Pairing Token.");
+      if (!token) throw new Error("Pairing token not created yet - start OpenDive once, then click Copy Pairing Token.");
       if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(token);
       btn.textContent = "Copied!"; txt("bridge-pair-badge", "Token Copied"); cls("bridge-pair-badge", "badge ok");
       txt("bridge-token-status", "Copied! Click the Chrome extension icon → Save & Pair.");

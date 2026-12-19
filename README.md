@@ -67,7 +67,7 @@ Deep architectural details live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | **Screen-aware Q&A overlay** (*"what's on my screen?"*) | Active AX/DOM first (fallback single window crop) → `hud-pill` answer card + optional Kokoro-82M TTS | **1.0–2.5 s** | Lazy-loaded Apache-2.0 `kokoro-v1.0.int8.onnx`, unloads after 60 s idle |
 | **Visual overlay & highlights** | Two-window Tauri v2 shell (`tauri-nspanel` v2.1 on macOS): click-through `overlay-canvas` + interactive `hud-pill` | **< 16 ms/frame** | Floats over macOS Fullscreen Spaces without stealing focus |
 | **Barge-in, mid-task steering & kill switches** | Physical mouse nudge (`> 40 px`), passive `2×Esc`, `Ctrl+Space`, double-clap, or spoken steer | **< 150 ms abort** | Self-abort-proof (`0x4F444956` macOS tag / `LLMHF_INJECTED` Win32) |
-| **Continuous real-time video** (live games, mid-stroke drawing) | **Explicit Non-Goal** | — | Deliberately excluded to avoid continuous cloud video cost |
+| **Continuous real-time video** (live games, mid-stroke drawing) | **Explicit Non-Goal** | - | Deliberately excluded to avoid continuous cloud video cost |
 
 ---
 
@@ -77,17 +77,17 @@ Deep architectural details live in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 | Profile | Target RAM | Audio Engine RSS | System-1 Router | Tier-2 Planner | Tier-3 Vision | Est. Cost (6k cmds/mo) |
 |---|---|---|---|---|---|---|
-| **`free_hybrid`** *(Profile A — Default)* | **8 GB+** | `<= 750 MiB` (`~597 MiB` steady) | Cloudflare Workers Free (`clef-flash`) + local fallback | Groq Free → OpenRouter `:free` | OpenRouter `:free` VLM or on-demand `Qwen3-VL-2B` | **$0/mo** |
-| **`paid_hybrid`** *(Profile B — Daily Driver)* | **8 GB+** | `<= 750 MiB` (`~597 MiB` steady) | Cloudflare `clef-flash` or TypeSafe `jev-1.14` | Paid Gemini Flash-Lite / DeepSeek (no-training) | Paid Flash-Lite or on-demand `Qwen3-VL-4B` | **~$4–$6/mo** |
-| **`local_8gb`** *(Profile C-Lite — Air-Gapped)* | **8 GB** | `<= 750 MiB` (`~597 MiB` steady) | Local `Kev-4B` Q4 (`-np 5 -c 2048 -cram 0`, `3530 MiB` peak RSS) | On-demand `Qwen3.5-4B` Q4 (`keep_alive=0`, 1 LLM resident) | On-demand `Qwen3-VL-2B` (`1.9 GB`) | **$0/mo** |
-| **`local_16gb`** *(Profile C-Full — Air-Gapped)* | **16–32 GB** | `<= 750 MiB` (`~597 MiB` steady) | Local `Kev-4B` Q4 or `clef-flash` Q8_0 | Local `Gemma 4 E4B` Q5_K_P or `Qwen3.5-9B` | On-demand `Qwen3-VL-4B` / `UI-TARS-1.5-7B` | **$0/mo** |
+| **`free_hybrid`** *(Profile A - Default)* | **8 GB+** | `<= 750 MiB` (`~597 MiB` steady) | Cloudflare Workers Free (`clef-flash`) + local fallback | Groq Free → OpenRouter `:free` | OpenRouter `:free` VLM or on-demand `Qwen3-VL-2B` | **$0/mo** |
+| **`paid_hybrid`** *(Profile B - Daily Driver)* | **8 GB+** | `<= 750 MiB` (`~597 MiB` steady) | Cloudflare `clef-flash` or TypeSafe `jev-1.14` | Paid Gemini Flash-Lite / DeepSeek (no-training) | Paid Flash-Lite or on-demand `Qwen3-VL-4B` | **~$4–$6/mo** |
+| **`local_8gb`** *(Profile C-Lite - Air-Gapped)* | **8 GB** | `<= 750 MiB` (`~597 MiB` steady) | Local `Kev-4B` Q4 (`-np 5 -c 2048 -cram 0`, `3530 MiB` peak RSS) | On-demand `Qwen3.5-4B` Q4 (`keep_alive=0`, 1 LLM resident) | On-demand `Qwen3-VL-2B` (`1.9 GB`) | **$0/mo** |
+| **`local_16gb`** *(Profile C-Full - Air-Gapped)* | **16–32 GB** | `<= 750 MiB` (`~597 MiB` steady) | Local `Kev-4B` Q4 or `clef-flash` Q8_0 | Local `Gemma 4 E4B` Q5_K_P or `Qwen3.5-9B` | On-demand `Qwen3-VL-4B` / `UI-TARS-1.5-7B` | **$0/mo** |
 
 > **Low-RAM fallback:** On hosts with `< 6 GB` RAM or tight memory budgets, set `moonshine_arch = "tiny_streaming"` under `[audio]` (and pass `--moonshine tiny` to `download_models.py`) to drop steady audio RSS from `~553–597 MiB` down to `~260 MiB`.
 
 ### Profile Quickstarts
 
 <details>
-<summary><strong>Profile A — <code>free_hybrid</code> ($0/mo, default on 8 GB hosts)</strong></summary>
+<summary><strong>Profile A - <code>free_hybrid</code> ($0/mo, default on 8 GB hosts)</strong></summary>
 
 ```bash
 # 1. Install dependencies & download SHA256-pinned audio models
@@ -110,7 +110,7 @@ uv run opendive doctor --config ~/.config/opendive/config.toml
 </details>
 
 <details>
-<summary><strong>Profile B — <code>paid_hybrid</code> (~$4–$6/mo, best 8 GB daily driver)</strong></summary>
+<summary><strong>Profile B - <code>paid_hybrid</code> (~$4–$6/mo, best 8 GB daily driver)</strong></summary>
 
 Set `profile = "paid_hybrid"` in `~/.config/opendive/config.toml` and export your no-training provider keys:
 
@@ -130,7 +130,7 @@ Optionally raise `[vision].frontier_burst_monthly_cap_usd` from `0.0` (e.g., `5.
 </details>
 
 <details>
-<summary><strong>Profile C-Lite — <code>local_8gb</code> ($0/mo, 100% air-gapped on 8 GB RAM)</strong></summary>
+<summary><strong>Profile C-Lite - <code>local_8gb</code> ($0/mo, 100% air-gapped on 8 GB RAM)</strong></summary>
 
 Downloads the pinned audio stack **plus** Apache-2.0 `Kev-4B-Q4_K_M.gguf` (`3.03 GB` / `2.83 GiB`) into `~/.cache/opendive/models/systemone/`:
 
@@ -150,7 +150,7 @@ Set `profile = "local_8gb"` in `~/.config/opendive/config.toml`. Keep strictly o
 </details>
 
 <details>
-<summary><strong>Profile C-Full — <code>local_16gb</code> ($0/mo, 100% air-gapped on 16–32 GB RAM)</strong></summary>
+<summary><strong>Profile C-Full - <code>local_16gb</code> ($0/mo, 100% air-gapped on 16–32 GB RAM)</strong></summary>
 
 ```bash
 uv sync
@@ -184,10 +184,10 @@ Set `profile = "local_16gb"` in `~/.config/opendive/config.toml` to enable `Qwen
    *(Optional for Tier-2 MCP agents: ensure `node` / `npx` and `open-computer-use` (`ocu`) are on `PATH`.)*
 
 2. **Grant the 3 macOS TCC permissions** (verified automatically by `opendive doctor`):
-   - **Accessibility** (`AXIsProcessTrusted`) — *System Settings → Privacy & Security → Accessibility*: required for native app control (`ocu`) and window automation.
-   - **Screen & System Audio Recording** (`CGPreflightScreenCaptureAccess`) — *System Settings → Privacy & Security → Screen & System Audio Recording*: required for on-demand ScreenCaptureKit Tier-3A captures (OpenDive **never** uses legacy `mss` on macOS).
-   - **Input Monitoring** (`CGPreflightListenEventAccess`) — *System Settings → Privacy & Security → Input Monitoring*: required for passive listen-only `2×Esc` and physical mouse override during `EXECUTING`. *(On macOS 26, `CGEventTapCreate` can return non-NULL while silently dropping `kCGEventKeyDown` if Input Monitoring is missing; OpenDive probes `CGPreflightListenEventAccess()` directly.)*
-   - **Microphone** — prompted automatically when starting voice mode.
+   - **Accessibility** (`AXIsProcessTrusted`) - *System Settings → Privacy & Security → Accessibility*: required for native app control (`ocu`) and window automation.
+   - **Screen & System Audio Recording** (`CGPreflightScreenCaptureAccess`) - *System Settings → Privacy & Security → Screen & System Audio Recording*: required for on-demand ScreenCaptureKit Tier-3A captures (OpenDive **never** uses legacy `mss` on macOS).
+   - **Input Monitoring** (`CGPreflightListenEventAccess`) - *System Settings → Privacy & Security → Input Monitoring*: required for passive listen-only `2×Esc` and physical mouse override during `EXECUTING`. *(On macOS 26, `CGEventTapCreate` can return non-NULL while silently dropping `kCGEventKeyDown` if Input Monitoring is missing; OpenDive probes `CGPreflightListenEventAccess()` directly.)*
+   - **Microphone** - prompted automatically when starting voice mode.
 
 3. **Build & persistently sign `OpenDive.app` (avoid `tauri dev` TCC resets!):**
 
@@ -218,7 +218,7 @@ Set `profile = "local_16gb"` in `~/.config/opendive/config.toml` to enable `Qwen
    uv run python scripts/download_models.py --profile free_hybrid
    uv run opendive doctor
    ```
-   `sounddevice` ships bundled PortAudio x64 wheels—no separate PortAudio installation is needed.
+   `sounddevice` ships bundled PortAudio x64 wheels - no separate PortAudio installation is needed.
 
 2. **Native UIA / Win32 & Physical Mouse Override:**
    - The Windows OS adapter uses Win32 (`user32` / `os.startfile`) + `pycaw` (with `nircmd`/PowerShell fallback) for Tier-1 media, volume, window tiling, and clipboard control, and `ocu mcp` over UIA for Tier-2 native desktop automation.
@@ -260,7 +260,7 @@ Run all commands via `uv run ...` (or directly with `.venv/bin` on `PATH`):
 | `opendive calibrate-router [--model NAME] [--cases PATH] [--config PATH] [--apply] [--dry-run] [--json] [--offline\|--live]` | Sweeps per-model `(directed_min, choice_min, margin_min)` thresholds (requiring `>= 95%` OOS rejection) and writes `[router.model_thresholds.<model>]` with `--apply`. See [docs/CALIBRATION.md](docs/CALIBRATION.md). |
 | `uv run python scripts/download_models.py --profile <name> [--moonshine small\|tiny] [--list\|--verify\|--dry-run]` | Download or verify SHA-256 hashes and ONNX I/O tensor contracts for pinned models in `~/.cache/opendive/models` (or `$OPENDIVE_CACHE_DIR/models`). |
 | `make check` | Single quality gate: `ruff check`, `pyright`, `pytest`, file-size ratchet (`scripts/check_sizes.py`), license audit (`scripts/check_licenses.py`), and WS JSON Schema sync check (`make schema`). |
-| `open apps/overlay-tauri/ui/mock_player.html` | Open the self-contained 8-state overlay sandbox (`IDLE`, `ARMED` waveform, Tier-0 flash, SVG ring + arrow, Yellow 2 s countdown, Red modal, Q&A card, Blindfold block) in any browser—zero Python or Rust required. |
+| `open apps/overlay-tauri/ui/mock_player.html` | Open the self-contained 8-state overlay sandbox (`IDLE`, `ARMED` waveform, Tier-0 flash, SVG ring + arrow, Yellow 2 s countdown, Red modal, Q&A card, Blindfold block) in any browser - zero Python or Rust required. |
 
 Quick smoke test right after `uv sync`:
 
@@ -284,7 +284,7 @@ OpenDive is licensed under **Apache-2.0** ([LICENSE](LICENSE)) and mechanically 
 
 ## Documentation
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Package-by-package design, split AEC3 audio pipeline, 4-tier execution cascade, square `1024×1024` letterbox grounding, `tauri-nspanel` v2.1 Fullscreen Spaces, and WebSocket protocol v1.0.
-- [docs/SECURITY.md](docs/SECURITY.md) — Threat model, fail-closed safety gates, sensitive-app blindfold, prompt-injection isolation, `ocu` / Playwright hardening, self-abort-proof kill switches, and zero-orphan process containment.
-- [docs/CALIBRATION.md](docs/CALIBRATION.md) — Step-by-step guides for `calibrate-clap`, `calibrate-router`, optional custom `openWakeWord` training, and `macros.toml` + Moonshine `set_keyterms` tuning.
-- [config.example.toml](config.example.toml) & [macros.example.toml](macros.example.toml) — Annotated reference configuration and offline macro templates.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - Package-by-package design, split AEC3 audio pipeline, 4-tier execution cascade, square `1024×1024` letterbox grounding, `tauri-nspanel` v2.1 Fullscreen Spaces, and WebSocket protocol v1.0.
+- [docs/SECURITY.md](docs/SECURITY.md) - Threat model, fail-closed safety gates, sensitive-app blindfold, prompt-injection isolation, `ocu` / Playwright hardening, self-abort-proof kill switches, and zero-orphan process containment.
+- [docs/CALIBRATION.md](docs/CALIBRATION.md) - Step-by-step guides for `calibrate-clap`, `calibrate-router`, optional custom `openWakeWord` training, and `macros.toml` + Moonshine `set_keyterms` tuning.
+- [config.example.toml](config.example.toml) & [macros.example.toml](macros.example.toml) - Annotated reference configuration and offline macro templates.

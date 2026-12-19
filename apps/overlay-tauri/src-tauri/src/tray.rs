@@ -86,7 +86,7 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         ],
     )?;
 
-    let tooltip = format!("OpenDive — {} (voice) · Click (type)", crate::GLOBAL_HOTKEY_LABEL);
+    let tooltip = format!("OpenDive - {} (voice) · Click (type)", crate::GLOBAL_HOTKEY_LABEL);
     let mut builder = TrayIconBuilder::with_id("opendive-tray")
         .tooltip(&tooltip)
         .menu(&menu)

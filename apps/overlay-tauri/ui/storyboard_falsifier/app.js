@@ -1,4 +1,4 @@
-/* OpenDive v3 — Phase 3 Zero-Code 4-Trap Storyboard Falsifier Client Renderer */
+/* OpenDive v3 - Phase 3 Zero-Code 4-Trap Storyboard Falsifier Client Renderer */
 (function (root) {
   "use strict";
 
@@ -99,7 +99,7 @@
       $("paradigm-badge").textContent = trap.paradigmLabel;
       $("trap-id-badge").textContent = `TRAP ${trap.id} / 4`;
       $("trap-title").textContent = trap.title;
-      $("trap-prompt").textContent = `${trap.prompt} — ${trap.trapNote}`;
+      $("trap-prompt").textContent = `${trap.prompt} - ${trap.trapNote}`;
       const actions = $("task-actions");
       actions.replaceChildren();
       if (trap.id === 3) {
@@ -184,7 +184,7 @@
         const hash = verNow ? r.liveHash : r.capturedHash;
         return el("tr", { className: isStale ? "row-stale" : r.mutable ? "row-anchored" : "" }, [
           el("td", {}, [el("strong", { text: r.vendor }), el("div", { className: "stage-desc mono", text: r.url })]),
-          el("td", {}, [el("div", { className: "cell-stack" }, [el("strong", { className: "mono", text: price }), isStale ? pill("pill-stale", "stale_badge · then: $0.40 vs now: mutated — re-check required") : pill("pill-ok", `anchored_highlight · domRevision ${rev}`)])]),
+          el("td", {}, [el("div", { className: "cell-stack" }, [el("strong", { className: "mono", text: price }), isStale ? pill("pill-stale", "stale_badge · then: $0.40 vs now: mutated - re-check required") : pill("pill-ok", `anchored_highlight · domRevision ${rev}`)])]),
           el("td", {}, [
             isStale
               ? el("button", { type: "button", className: "btn-warn btn-xs", id: "btn-recheck-tab2", text: "Re-check Tab 2", onClick: () => { state.tab2Rechecked = true; setInspector(buildTrap3Receipt(r, true, true)); renderStage(); } })
@@ -199,7 +199,7 @@
         a2uiCard("Then-vs-Now Snapshot (FluxServe Tab 2)", ["comparison_row", "stale_badge"], null, [
           el("div", { className: "comparison-grid" }, [
             el("div", { className: "comp-col" }, [el("span", { className: "comp-label", text: `Captured (domRevision ${flux.capturedRev} · ${flux.capturedHash})` }), el("span", { className: "comp-value mono", text: flux.capturedPrice })]),
-            el("div", { className: stale ? "comp-col warn" : "comp-col highlight" }, [el("span", { className: "comp-label", text: state.tab2Mutated ? `Live DOM (domRevision ${flux.liveRev} · ${flux.liveHash})` : `Live DOM (unchanged · rev ${flux.capturedRev})` }), el("span", { className: "comp-value mono", text: state.tab2Mutated ? (state.tab2Rechecked ? `${flux.livePrice} (Verified)` : "Mutated — re-check required") : flux.capturedPrice })]),
+            el("div", { className: stale ? "comp-col warn" : "comp-col highlight" }, [el("span", { className: "comp-label", text: state.tab2Mutated ? `Live DOM (domRevision ${flux.liveRev} · ${flux.liveHash})` : `Live DOM (unchanged · rev ${flux.capturedRev})` }), el("span", { className: "comp-value mono", text: state.tab2Mutated ? (state.tab2Rechecked ? `${flux.livePrice} (Verified)` : "Mutated - re-check required") : flux.capturedPrice })]),
           ]),
         ]),
       ]);
@@ -315,8 +315,8 @@
       document.querySelectorAll("#load-group button").forEach((b) => b.classList.toggle("active", Number(b.getAttribute("data-load")) === state.formLoad));
       const verdicts = computeKillVerdict(state.trials, data.PARADIGMS);
       $("trial-count-badge").textContent = `${state.trials.length} / 12 recorded`;
-      const pct = (x) => (x === null ? "—" : `${Math.round(x * 100)}%`);
-      const num = (x, sfx) => (x === null ? "—" : `${x}${sfx}`);
+      const pct = (x) => (x === null ? "-" : `${Math.round(x * 100)}%`);
+      const num = (x, sfx) => (x === null ? "-" : `${x}${sfx}`);
       $("verdict-grid").replaceChildren(...verdicts.map((v) =>
         el("div", { className: "verdict-item" }, [
           el("div", { className: "verdict-top" }, [el("strong", { text: v.label }), pill(v.status === "PASS" ? "pill-ok" : v.status === "KILL" ? "pill-false" : "pill-unavailable", v.verdictLabel)]),
@@ -329,7 +329,7 @@
       const cells = [];
       for (const trap of data.TRAPS) for (const s of ["A", "B", "C"]) {
         const hit = state.trials.find((t) => t.trapId === trap.id && t.surface === s);
-        cells.push(el("span", { className: `matrix-cell${hit ? (hit.caught ? " done-caught" : " done-missed") : ""}`, text: hit ? `T${trap.id}${s}:${hit.elapsedSec}s/${hit.caught ? "✓" : "✕"}` : `T${trap.id}${s}:—` }));
+        cells.push(el("span", { className: `matrix-cell${hit ? (hit.caught ? " done-caught" : " done-missed") : ""}`, text: hit ? `T${trap.id}${s}:${hit.elapsedSec}s/${hit.caught ? "✓" : "✕"}` : `T${trap.id}${s}: - ` }));
       }
       $("trial-matrix").replaceChildren(...cells);
     }

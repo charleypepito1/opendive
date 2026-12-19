@@ -1,4 +1,4 @@
-# OpenDive — Complete State Audit & Freefall Comparison
+# OpenDive - Complete State Audit & Freefall Comparison
 
 **Purpose:** Ground-truth snapshot of everything OpenDive is and already implements today (verified against the codebase at `main`), alongside a factual comparison against [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall) to guide roadmap planning.
 
@@ -69,14 +69,14 @@ To avoid confusion during planning, this inventory strictly separates **what run
 
 ## 4. What Freefall Has That OpenDive Doesn't Yet (Ranked Opportunities)
 
-### Tier 1 — Highest Impact (Core Product Completeness & Instant Adoption)
+### Tier 1 - Highest Impact (Core Product Completeness & Instant Adoption)
 1. **Wire OpenDive's Existing Tier-2 / Tier-3 / Q&A / `mouse_guard` Live Loop**
-   - *Why:* This is OpenDive's biggest gap right now. The pieces (`PlannerLlmClient`, `OcuClient`, `PlaywrightClient`, `VisionTier3`, `qa_steer`, `mouse_guard`) are already written and tested — wiring them into `headless.py` / `runner.py` (with `OverlayHighlightEvent` reticles emitted on every step!) unlocks the full Skydive/Freefall experience on Windows + macOS + Linux.
+   - *Why:* This is OpenDive's biggest gap right now. The pieces (`PlannerLlmClient`, `OcuClient`, `PlaywrightClient`, `VisionTier3`, `qa_steer`, `mouse_guard`) are already written and tested - wiring them into `headless.py` / `runner.py` (with `OverlayHighlightEvent` reticles emitted on every step!) unlocks the full Skydive/Freefall experience on Windows + macOS + Linux.
 2. **Mainstream BYOM + Auto-Detect Ollama & LM Studio**
    - *Why:* Most developers already have **Ollama** (`127.0.0.1:11434`), **LM Studio** (`127.0.0.1:1234`), **OpenAI**, **Anthropic**, or **Gemini** keys.
    - *Where:* Add Ollama (auto-query `/api/tags` to list already-pulled models!), LM Studio (`/v1/models`), OpenAI (`OPENAI_API_KEY`), and Anthropic (`ANTHROPIC_API_KEY`) to `planner_llm.py`, `hardware_probe.py` (Setup scan), and `setup.js`. Also allow a lightweight JSON fallback on `/v1/chat/completions` when a user doesn't have a `/v1/systemone` endpoint so *any* BYOM model can act as the router too!
 
-### Tier 2 — High-Trust UX & Developer Virality
+### Tier 2 - High-Trust UX & Developer Virality
 3. **Interactive Dry-Run / Live Mode Toggle + Visual Click Preview**
    - *Why:* Letting new users test commands safely with `overlay-canvas` reticles showing *where* OpenDive would click before clicking anything dramatically lowers fear of desktop agents.
    - *Where:* Tray toggle (`Dry-Run Mode` / `Live Control`), HUD pill indicator badge when in Dry-Run, and default Dry-Run option in Setup.
@@ -87,7 +87,7 @@ To avoid confusion during planning, this inventory strictly separates **what run
    - *Why:* Complements OpenDive's sensitive-app **blocklist** with a 1-click **allow-list** ("only read & act inside this app window").
    - *Where:* `SafetyConfig.scoped_app: str | None`, enforced in `safety_gate.py` and `qa_steer.py`, selectable from tray/HUD.
 
-### Tier 3 — Polish & Security Hardening
+### Tier 3 - Polish & Security Hardening
 6. **1-Click "Try Guided Demo" Inside Setup**
    - *Why:* Gives instant gratification right after installing, with zero keys required, showing the live HUD + overlay reticle loop in action.
 7. **Native OS Secret Storage (Windows Credential Manager / macOS Keychain)**

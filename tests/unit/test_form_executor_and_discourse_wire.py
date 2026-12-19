@@ -269,10 +269,10 @@ def test_headless_discourse_triggers_while_executing_and_pending_question() -> N
     out_done = daemon.on_utterance("thank you", TriggerSource.VOICE, stt_ms=12.0)
     assert out_done.status == "executed"
     assert out_done.tier == "discourse"
-    assert out_done.message == "All good — stopped"
+    assert out_done.message == "All good - stopped"
     assert daemon.fsm.state == DaemonState.IDLE
     assert agent.steerer.cancelled_event.is_set()
-    assert any(isinstance(e, ActionResultEvent) and e.status == "ok" and e.message == "All good — stopped" for e in events)
+    assert any(isinstance(e, ActionResultEvent) and e.status == "ok" and e.message == "All good - stopped" for e in events)
 
     # 2. EXECUTING + "wait" -> cancels & re-arms to ARMED
     events.clear()
@@ -283,7 +283,7 @@ def test_headless_discourse_triggers_while_executing_and_pending_question() -> N
     out_wait = daemon.on_utterance("wait", TriggerSource.VOICE)
     assert out_wait.status == "aborted"
     assert out_wait.tier == "discourse"
-    assert out_wait.message == "Paused — listening"
+    assert out_wait.message == "Paused - listening"
     assert daemon.fsm.state == DaemonState.ARMED
     assert any(isinstance(e, StatusUpdateEvent) and e.phase == "listening" for e in events)
 

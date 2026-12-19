@@ -11,6 +11,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TAURI_APP="$REPO_ROOT/apps/overlay-tauri"
 BUNDLE_SRC="$TAURI_APP/src-tauri/target/release/bundle/macos/OpenDive.app"
 HELPER_BIN="$TAURI_APP/src-tauri/target/apple-speech/opendive-apple-speech"
+CAPTURE_SWIFT="$REPO_ROOT/scripts/macos_ram_capture.swift"
+CAPTURE_BIN="$TAURI_APP/src-tauri/target/macos-capture/opendive-macos-capture"
 DEST_APP="/Applications/OpenDive.app"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -24,6 +26,13 @@ echo "[opendive] Building release OpenDive.app..."
 if [[ -f "$HELPER_BIN" ]]; then
   cp -f "$HELPER_BIN" "$BUNDLE_SRC/Contents/MacOS/opendive-apple-speech"
   chmod +x "$BUNDLE_SRC/Contents/MacOS/opendive-apple-speech"
+fi
+
+if [[ -f "$CAPTURE_SWIFT" ]] && command -v swiftc >/dev/null 2>&1; then
+  mkdir -p "$(dirname "$CAPTURE_BIN")"
+  swiftc -O -parse-as-library -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers "$CAPTURE_SWIFT" -o "$CAPTURE_BIN"
+  cp -f "$CAPTURE_BIN" "$BUNDLE_SRC/Contents/MacOS/opendive-macos-capture"
+  chmod +x "$BUNDLE_SRC/Contents/MacOS/opendive-macos-capture"
 fi
 
 if bash "$REPO_ROOT/scripts/macos_self_sign.sh" --check-only >/dev/null 2>&1; then

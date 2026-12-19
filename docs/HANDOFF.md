@@ -1,4 +1,4 @@
-# OpenDive — At-Home Testing & Fresh-Chat Handoff
+# OpenDive - At-Home Testing & Fresh-Chat Handoff
 
 **Status:** Phases 0–6 complete and committed on `main` (`make check` passing: 280/280 unit & contract tests, `ruff`, `pyright`, size/license/schema ratchets green).
 
@@ -37,7 +37,7 @@ Start any fresh chat by pointing it at `AGENTS.md` and this file (`docs/HANDOFF.
      ```bash
      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
      ```
-   - Build the `.app` bundle (never judge Fullscreen Space / TCC behavior in `tauri dev` — see `tauri-apps/tauri#5566`):
+   - Build the `.app` bundle (never judge Fullscreen Space / TCC behavior in `tauri dev` - see `tauri-apps/tauri#5566`):
      ```bash
      cd ~/opendive/apps/overlay-tauri/src-tauri && cargo tauri build --bundles app
      ```

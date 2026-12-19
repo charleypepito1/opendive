@@ -82,12 +82,11 @@ pub(crate) fn capture_region_bgra(
 ) -> Result<(Vec<u8>, u32, u32, CaptureBounds, f64), String> { win_impl::capture_region_bgra_impl(hwnd, crop_rect) }
 
 #[cfg(not(target_os = "windows"))]
-pub fn capture_window(_req: &WindowCaptureRequest) -> Result<WindowCaptureResponse, String> {
-    // The legacy macOS helper stages a display JPEG on disk. Refuse that backend.
+pub fn capture_window(req: &WindowCaptureRequest) -> Result<WindowCaptureResponse, String> {
     #[cfg(target_os = "macos")]
-    { Ok(WindowCaptureResponse { reason_code: Some("ram_only_required".into()), ..Default::default() }) }
+    { crate::panel_macos::capture_display_macos_ram(req.max_dim, req.jpeg_quality) }
     #[cfg(not(target_os = "macos"))]
-    { Err("windows_capture_unsupported_on_this_os".to_string()) }
+    { let _ = req; Err("windows_capture_unsupported_on_this_os".to_string()) }
 }
 
 #[cfg(target_os = "windows")]

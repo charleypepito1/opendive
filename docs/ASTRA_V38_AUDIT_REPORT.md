@@ -1,4 +1,4 @@
-# OpenDive v3.8 — Astra Audit Report
+# OpenDive v3.8 - Astra Audit Report
 
 **Agent 1D · Tracks 7 & 8 · December 19, 2026**
 
@@ -41,7 +41,7 @@ The most consequential failures occur where independently implemented execution 
 | 4 | Preserve frame identity and coordinate transforms through every crop, retry and verification | A synthetic left-monitor target at `(-400,600)` became `(-224,626)` during nested recropping. A moved window passed stencil verification with zero drift. |
 | 5 | Remove synchronous waits and duplicate observations from the visual loop | A 10 ms asyncio callback ran at **666 ms** during a synthetic stalled-prefetch test. Ordinary nonterminal clicks also incur at least 500 ms of configured settling delays. |
 
-**Release recommendation — block v3.8 desktop automation release until P0 fixes and their regression tests pass.**
+**Release recommendation - block v3.8 desktop automation release until P0 fixes and their regression tests pass.**
 
 The Windows application-specific scenarios below are derived from verified execution paths. Physical Windows 11 flicker, GPU behavior, real application compatibility and production latency percentiles still require hardware validation.
 
@@ -49,7 +49,7 @@ The Windows application-specific scenarios below are derived from verified execu
 
 # P0 Critical Bugs
 
-## P0-01 — RED approval can authorize a different action
+## P0-01 - RED approval can authorize a different action
 
 **Evidence**
 
@@ -82,7 +82,7 @@ Store an immutable pending action containing backend, operation, arguments, targ
 
 ---
 
-## P0-02 — Browser and visual fast paths bypass RED policy
+## P0-02 - Browser and visual fast paths bypass RED policy
 
 **Evidence**
 
@@ -119,7 +119,7 @@ Split resolution from mutation. Apply the same action policy to the actual resol
 
 ---
 
-## P0-03 — UIA denial and timeout fall through to global physical clicks
+## P0-03 - UIA denial and timeout fall through to global physical clicks
 
 **Evidence**
 
@@ -157,7 +157,7 @@ Both Direct-Hit and visual execution permit global input in `BACKGROUND`, even t
 
 ---
 
-## P0-04 — Capture denial can expand into full-display capture
+## P0-04 - Capture denial can expand into full-display capture
 
 **Evidence**
 
@@ -192,7 +192,7 @@ Introduce typed capture outcomes. Preserve permission, scope, unsupported and tr
 
 ---
 
-## P0-05 — Blindfold purge and redaction are vulnerable to stale workers
+## P0-05 - Blindfold purge and redaction are vulnerable to stale workers
 
 **Evidence**
 
@@ -237,7 +237,7 @@ Apply the same policy to Gemini Live. `D/runner.py:144-149` attaches its frame g
 
 ---
 
-## P0-06 — Password-region OCR, private window titles and key identities escape privacy boundaries
+## P0-06 - Password-region OCR, private window titles and key identities escape privacy boundaries
 
 **Evidence**
 
@@ -278,7 +278,7 @@ Finally, the keyboard hook admits bare `F`. A successful trigger persists as `ke
 
 ---
 
-## P0-07 — RAM-only screenshots and content-free logging invariants are violated
+## P0-07 - RAM-only screenshots and content-free logging invariants are violated
 
 ### Screenshot persistence
 
@@ -309,7 +309,7 @@ Replace payload logging with an allowlist of event type, outcome code, provider,
 
 ---
 
-## P0-08 — Abort, HOLD and target verification do not cover actual input dispatch
+## P0-08 - Abort, HOLD and target verification do not cover actual input dispatch
 
 **Evidence**
 
@@ -347,7 +347,7 @@ Check epoch, HOLD, mode, foreground identity and target validity inside the actu
 
 # P1 High-Impact Latency / Reliability / DPI Fixes
 
-## P1-01 — Foveated crop followed by native recrop uses the wrong coordinate space
+## P1-01 - Foveated crop followed by native recrop uses the wrong coordinate space
 
 **Evidence**
 
@@ -377,7 +377,7 @@ Carry each bitmap together with its exact transform and source-frame identity. F
 
 ---
 
-## P1-02 — Stencil verification accepts moved windows and skips retry clicks
+## P1-02 - Stencil verification accepts moved windows and skips retry clicks
 
 **Evidence**
 
@@ -397,7 +397,7 @@ Compare both frame identities and bounds first. Reject moved windows unless the 
 
 ---
 
-## P1-03 — G-Buffer freshness is app-only and survives scene mutations
+## P1-03 - G-Buffer freshness is app-only and survives scene mutations
 
 **Evidence**
 
@@ -424,7 +424,7 @@ Key snapshots by stable window/document identity, geometry and generation. Pin U
 
 ---
 
-## P1-04 — Browser fast path steals foreign-app and compound commands
+## P1-04 - Browser fast path steals foreign-app and compound commands
 
 **Evidence**
 
@@ -453,7 +453,7 @@ Classify target application and compound intent once before selecting any fast p
 
 ---
 
-## P1-05 — Browser bridge crosses asyncio event loops unsafely
+## P1-05 - Browser bridge crosses asyncio event loops unsafely
 
 **Evidence**
 
@@ -480,7 +480,7 @@ Own the connection, pending map and futures on one event loop. Marshal complete 
 
 ---
 
-## P1-06 — Visual observation blocks asyncio and repeats expensive work
+## P1-06 - Visual observation blocks asyncio and repeats expensive work
 
 **Evidence**
 
@@ -504,7 +504,7 @@ Use asynchronous prefetch completion, bounded capture workers and cached runtime
 
 ---
 
-## P1-07 — Fixed settling delays, stale batches and retry control flow
+## P1-07 - Fixed settling delays, stale batches and retry control flow
 
 **Evidence**
 
@@ -530,7 +530,7 @@ Replace unconditional settling with bounded change detection and reuse the lates
 
 ---
 
-## P1-08 — Multi-monitor overlay, scrolling and window management use incompatible bounds
+## P1-08 - Multi-monitor overlay, scrolling and window management use incompatible bounds
 
 **Evidence**
 
@@ -568,7 +568,7 @@ Preserve signed desktop coordinates throughout execution. Track separate X/Y ima
 
 ---
 
-## P1-09 — Window matching and background-tab focus report false success
+## P1-09 - Window matching and background-tab focus report false success
 
 **Evidence**
 
@@ -592,7 +592,7 @@ Rank executable identity and registered aliases before title matches. Detect own
 
 ---
 
-## P1-10 — Native capture synchronization and worker lifetime defects
+## P1-10 - Native capture synchronization and worker lifetime defects
 
 **Evidence**
 
@@ -625,7 +625,7 @@ Add checked `GdiFlush()` before DIB reads, validate selected objects and use RAI
 
 ---
 
-## P1-11 — Prompt history and malformed planner output bypass intended boundaries
+## P1-11 - Prompt history and malformed planner output bypass intended boundaries
 
 **Evidence**
 
@@ -660,7 +660,7 @@ Use structured, sanitized action history and wrap external strings as untrusted 
 
 # P2 Polish & Hardening Items
 
-## P2-01 — Overlay visibility churn
+## P2-01 - Overlay visibility churn
 
 `U/overlay_canvas.js:8-14,152-165,196-205` clears the previous target before registering its replacement. Replacing the sole target therefore produces a hide/show sequence.
 
@@ -670,7 +670,7 @@ Use structured, sanitized action history and wrap external strings as untrusted 
 
 The visibility churn is verified. Its contribution to the reported physical Windows flicker remains unmeasured.
 
-## P2-02 — Coordinate endpoints can resolve outside the window
+## P2-02 - Coordinate endpoints can resolve outside the window
 
 `M/vision_tier3.py:299-333` accepts the inclusive maximum content edge and clamps coordinates to `orig_width` and `orig_height`.
 
@@ -678,7 +678,7 @@ A normalized X coordinate of `1000` mapped to `0` for a window spanning `[-1600,
 
 **Fix:** define half-open pixel bounds and validate rounded native coordinates before dispatch.
 
-## P2-03 — macOS Direct-Hit OCR is unreachable through normal wiring
+## P2-03 - macOS Direct-Hit OCR is unreachable through normal wiring
 
 `R/lib.rs:369-371,404-405` supplies native RPC credentials on macOS. `R/native_rpc_win.rs:212-215` advertises Windows-only OCR. `R/ocr_win.rs:123-128` returns unsupported elsewhere.
 
@@ -686,7 +686,7 @@ A normalized X coordinate of `1000` mapped to `0` for a window spanning `[-1600,
 
 **Fix:** select OCR by advertised capability and platform. Supply an authorized in-memory image to the Apple Vision backend and verify its runtime availability.
 
-## P2-04 — HOLD resume can report completion without continuing work
+## P2-04 - HOLD resume can report completion without continuing work
 
 `D/headless.py:79,237-248,302-310` snapshots `_remaining_steps`, which is initially empty. `D/headless_dispatch.py:212-213` records agent history after the agent call returns.
 
@@ -694,7 +694,7 @@ Resume can consequently report `soft_takeover_all_steps_satisfied` despite inter
 
 **Fix:** checkpoint completed actions after each verified mutation. Persist the remaining goal and dependencies. Resume through a new observation and execution epoch, requiring fresh approval when necessary.
 
-## P2-05 — Gate S size and license checks provide incomplete assurance
+## P2-05 - Gate S size and license checks provide incomplete assurance
 
 ### File-size ratchet
 
@@ -720,9 +720,9 @@ Verified locked distributions include:
 
 | Distribution | Lockfile | Installed metadata |
 |---|---|---|
-| certifi 2026.11.20 | `uv.lock:48-49` | `certifi-2026.11.20.dist-info/METADATA:8` — MPL-2.0 |
-| tqdm 4.70.2 | `uv.lock:1340-1341` | `tqdm-4.70.2.dist-info/METADATA:6` — MPL-2.0 AND MIT |
-| typing-extensions 4.16.0 | `uv.lock:1352-1353` | `typing_extensions-4.16.0.dist-info/METADATA:9` — PSF-2.0 |
+| certifi 2026.11.20 | `uv.lock:48-49` | `certifi-2026.11.20.dist-info/METADATA:8` - MPL-2.0 |
+| tqdm 4.70.2 | `uv.lock:1340-1341` | `tqdm-4.70.2.dist-info/METADATA:6` - MPL-2.0 AND MIT |
+| typing-extensions 4.16.0 | `uv.lock:1352-1353` | `typing_extensions-4.16.0.dist-info/METADATA:9` - PSF-2.0 |
 
 Metadata paths are relative to the inspected `.venv/lib/python3.12/site-packages/`.
 
@@ -732,9 +732,9 @@ Metadata paths are relative to the inspected `.venv/lib/python3.12/site-packages
 
 # Wave 2 Fix Plan
 
-## Phase 1 — Safety and privacy release blockers
+## Phase 1 - Safety and privacy release blockers
 
-### Owner A — Approval and execution control
+### Owner A - Approval and execution control
 
 **Files:** `D/headless.py`, `D/headless_dispatch.py`, `D/control_plane.py`, `D/dispatch_helpers.py`, `S/safety_gate.py`
 
@@ -747,7 +747,7 @@ Metadata paths are relative to the inspected `.venv/lib/python3.12/site-packages
 
 **Closes:** P0-01, shared policy for P0-02/P0-08, P2-04.
 
-### Owner B — Privacy and visual memory
+### Owner B - Privacy and visual memory
 
 **Files:** `D/speculative_capture.py`, `D/keyframe_ring.py`, `D/keyframe_watcher.py`, `D/v36_runtime_wiring.py`, `M/visual_redactor.py`, `M/live_frame_gate.py`, `M/temporal_vision.py`, `M/mouse_hook.py`
 
@@ -761,7 +761,7 @@ Metadata paths are relative to the inspected `.venv/lib/python3.12/site-packages
 
 **Closes:** P0-04, P0-05, key-identity portion of P0-06.
 
-### Owner C — Browser resolution and dispatch
+### Owner C - Browser resolution and dispatch
 
 **Files:** `D/form_executor.py`, `D/browser_bridge.py`, `S/command_form_filler.py`, `E/background.js`, `E/dom_map.js`, `E/state_trigger.js`
 
@@ -774,7 +774,7 @@ Metadata paths are relative to the inspected `.venv/lib/python3.12/site-packages
 
 **Closes:** P0-02, P1-04, P1-05.
 
-### Owner D — Logging and responsive control transport
+### Owner D - Logging and responsive control transport
 
 **Files:** `D/runner.py`, `D/ws_server.py`, `D/audio_runner.py`, `D/diag_log.py`, `D/telemetry.py`
 
@@ -786,9 +786,9 @@ Metadata paths are relative to the inspected `.venv/lib/python3.12/site-packages
 
 **Closes:** logging portion of P0-07, transport portion of P0-08.
 
-## Phase 2 — Native capture, coordinates and visual execution
+## Phase 2 - Native capture, coordinates and visual execution
 
-### Owner E — Native Windows and macOS capture
+### Owner E - Native Windows and macOS capture
 
 **Files:** `R/capture_win.rs`, `R/ocr_win.rs`, `R/uia_win.rs`, `R/native_rpc_win.rs`, `R/panel_macos.rs`, `O/win_native_rpc.py`, `O/native_ocr.py`
 
@@ -802,7 +802,7 @@ Metadata paths are relative to the inspected `.venv/lib/python3.12/site-packages
 
 **Closes:** native portions of P0-03 through P0-07, P1-10, P2-03.
 
-### Owner F — Desktop perception and Direct-Hit
+### Owner F - Desktop perception and Direct-Hit
 
 **Files:** `D/desktop_gbuffer.py`, `D/direct_hit_resolver.py`, `D/v37_runtime_wiring.py`
 
@@ -816,7 +816,7 @@ Metadata paths are relative to the inspected `.venv/lib/python3.12/site-packages
 
 **Closes:** P0-03, perception portion of P0-06, P1-02, P1-03.
 
-### Owner G — Visual executor and agent integration
+### Owner G - Visual executor and agent integration
 
 **Files:** `D/agent_loop.py`, `D/visual_executor.py`, `D/agent_backends.py`
 
@@ -831,7 +831,7 @@ Metadata paths are relative to the inspected `.venv/lib/python3.12/site-packages
 
 **Closes:** integration portions of P0-01 through P0-08, P1-01, P1-02, P1-06, P1-07.
 
-### Owner H — Vision math and planner transport
+### Owner H - Vision math and planner transport
 
 **Files:** `M/vision_tier3.py`, `M/vision_helpers.py`, `M/foveated_escalation.py`, `M/pixel_stencil_guard.py`, `M/visual_planner.py`, `M/fast_vision.py`, `M/cascading_vision.py`, `M/byom.py`
 
@@ -845,7 +845,7 @@ Metadata paths are relative to the inspected `.venv/lib/python3.12/site-packages
 
 **Closes:** vision portions of P0-04/P0-07, P1-01, P1-02, P1-06, P1-11, P2-02.
 
-### Owner I — OS input, window management and overlay
+### Owner I - OS input, window management and overlay
 
 **Files:** `O/native_actions.py`, `O/windows.py`, `O/windows_apps.py`, `O/tab_switcher.py`, `R/lib.rs`, `R/panel_win.rs`, `U/overlay_canvas.js`
 
@@ -858,7 +858,7 @@ Metadata paths are relative to the inspected `.venv/lib/python3.12/site-packages
 
 **Closes:** native input portion of P0-08, P1-08, P1-09, P2-01.
 
-## Phase 3 — Required regression matrix
+## Phase 3 - Required regression matrix
 
 | Environment | Required verification |
 |---|---|

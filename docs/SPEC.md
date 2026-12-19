@@ -1,6 +1,6 @@
-# OpenDive — Complete Engineering Specification (v1.2 Post-Spike Lock)
+# OpenDive - Complete Engineering Specification (v1.2 Post-Spike Lock)
 
-**Status:** Research & Design Lock v1.2 (Gate S Passed — all S1–S5 empirical spike findings baked in)  
+**Status:** Research & Design Lock v1.2 (Gate S Passed - all S1–S5 empirical spike findings baked in)  
 **Target Repository:** `~/opendive` (standalone open-source monorepo)  
 **License:** Apache-2.0 (strict permissive core dependencies: MIT / BSD / Apache-2.0 only)  
 **Target Platforms:** macOS (14–26+) and Windows (10/11) first-class; Linux (Wayland-first + X11 fallback) cleanly supported  
@@ -25,7 +25,7 @@ OpenDive is an event-driven, near-zero-cost ($0–$6/mo) open-source desktop voi
 | **Screen-aware Q&A overlay** (*"what's on my screen?"*) | Reads active AX/DOM first (falls back to single window crop) → floating answer card + optional Kokoro TTS | **1.0–2.5 s** | No slow full-voice readout required |
 | **Visual overlay (target highlights, status pill)** | Two-window Tauri v2 shell: always-click-through `overlay-canvas` + compact interactive `hud-pill` | **<16 ms frame** | HiDPI/Retina-aware; coordinates with `ocu` cursor |
 | **Barge-in, mid-task steering & kill switches** | Physical mouse delta (>40 px), Double-Escape, Global Hotkey (`Ctrl+Space`), Double-Clap, or spoken interrupt | **<150 ms abort** | Code-owned task cancellation; supports *"stop, click the second one"* steering |
-| **Real-time continuous video tasks** (live games, mid-stroke drawing) | **Explicit Non-Goal** | — | Deliberately traded away to eliminate continuous cloud video cost |
+| **Real-time continuous video tasks** (live games, mid-stroke drawing) | **Explicit Non-Goal** | - | Deliberately traded away to eliminate continuous cloud video cost |
 
 ---
 
@@ -35,7 +35,7 @@ OpenDive is an event-driven, near-zero-cost ($0–$6/mo) open-source desktop voi
 
 ```mermaid
 flowchart TD
-    MIC["Mic + Speaker Full-Duplex (sounddevice 16kHz mono 10ms, pinned built-in/wired mic + 2s zero-buffer watchdog)"] --> AEC["AEC3 + HP Filter ONLY (pywebrtc-audio EchoCanceller — NO NS/AGC before fork!)"]
+    MIC["Mic + Speaker Full-Duplex (sounddevice 16kHz mono 10ms, pinned built-in/wired mic + 2s zero-buffer watchdog)"] --> AEC["AEC3 + HP Filter ONLY (pywebrtc-audio EchoCanceller - NO NS/AGC before fork!)"]
     AEC --> CLAP_DSP["Branch A: 20ms DSP Impulse Filter"]
     CLAP_DSP -->|"peak +12dB, decay <150ms"| YAMNET["15,600-sample Pre-Trigger Ring -> YAMNet ONNX [15600] (classes 56/57/58)"]
     YAMNET --> CLAP_FSM["Double-Clap FSM (150-450ms pair + 250ms quiet)"]
@@ -91,31 +91,31 @@ stateDiagram-v2
 *Supersedes Plan 1/2's Pipecat + PyAudio design with a leaner, higher-precision native engine hardened for macOS 26 & Windows.*
 
 - **Audio I/O & macOS 26 CoreAudio Stability (`duplex_stream.py`):**
-  - Single `sounddevice.Stream(samplerate=16000, channels=1, dtype="int16", blocksize=160)` (10 ms frames). `sounddevice 0.5.6` bundles PortAudio wheels for macOS ARM64 and Windows x64—zero system `portaudio` install friction.
+  - Single `sounddevice.Stream(samplerate=16000, channels=1, dtype="int16", blocksize=160)` (10 ms frames). `sounddevice 0.5.6` bundles PortAudio wheels for macOS ARM64 and Windows x64 - zero system `portaudio` install friction.
   - **Bluetooth HFP Protection (macOS):** Never blindly follow macOS default input onto a Bluetooth headset mic (which drops stereo A2DP headphones into phone-call HFP quality). Query CoreAudio `kAudioDevicePropertyTransportType` (`'tran'`) to reject `'blue'` / `'blea'` directly alongside headset name tokens, pinning the built-in (`'bltn'`) or wired USB mic.
   - **macOS 26 Zero-Buffer / Rate-Change Watchdog:** Monitor incoming frames with a **2-second zero-buffer / stalled-callback watchdog** (`2.34 s` verified recovery) plus CoreAudio `AudioObjectAddPropertyListener` for `kAudioDevicePropertyNominalSampleRate` (`'nsrt'`) and `kAudioHardwarePropertyDefaultInputDevice`. **Thread-safety invariant:** the CoreAudio C listener MUST only set a `threading.Event` and NEVER close/reopen PortAudio on the CoreAudio dispatch thread.
 - **Split Echo Cancellation & Noise Suppression (`aec_bridge.py`):**
-  - **CRITICAL:** Never run WebRTC Noise Suppression (NS) or AGC2 before the Branch A / Branch B fork—NS kills percussive hand claps (`-7.8` to `-20.1 dB`) and AGC2 clips loud post-silence claps!
-  - **Before the fork (Stage 1):** Use `pywebrtc-audio==0.2.0` **`AudioProcessor(sample_rate=16000, num_channels=1, echo_cancellation=True, high_pass_filter=True, noise_suppression=False, auto_gain_control=False, stream_delay_ms=75)`** (verified `25.52 dB` live ERLE / `32.01 dB` synthetic). **1-D array invariant:** `pywebrtc_audio` strictly requires 1-D `(160,)` arrays — always slice `indata[:, 0]` from `sounddevice`'s `(160, 1)` buffer. Do **not** calibrate `stream_delay_ms` from PortAudio's raw `st.latency` sum (`206–270 ms`); empirical M1 acoustic delay is `~73 ms`.
+  - **CRITICAL:** Never run WebRTC Noise Suppression (NS) or AGC2 before the Branch A / Branch B fork - NS kills percussive hand claps (`-7.8` to `-20.1 dB`) and AGC2 clips loud post-silence claps!
+  - **Before the fork (Stage 1):** Use `pywebrtc-audio==0.2.0` **`AudioProcessor(sample_rate=16000, num_channels=1, echo_cancellation=True, high_pass_filter=True, noise_suppression=False, auto_gain_control=False, stream_delay_ms=75)`** (verified `25.52 dB` live ERLE / `32.01 dB` synthetic). **1-D array invariant:** `pywebrtc_audio` strictly requires 1-D `(160,)` arrays - always slice `indata[:, 0]` from `sounddevice`'s `(160, 1)` buffer. Do **not** calibrate `stream_delay_ms` from PortAudio's raw `st.latency` sum (`206–270 ms`); empirical M1 acoustic delay is `~73 ms`.
   - **Branch A (`clap_detector.py`):** Receives the AEC+HPF-only signal directly. Note S1 empirical double-talk finding: during active TTS playback, AEC3 attenuates claps `-27.5` to `-30.6 dB` while leaving `+17..22 dB` SNR above the local post-AEC3 noise floor, so Stage 1 MUST use adaptive local-floor SNR (not a fixed amplitude floor).
   - **Branch B (`speech_branch.py`):** Applies `AudioProcessor(echo_cancellation=False, high_pass_filter=False, noise_suppression=True, auto_gain_control=True, ns_level=1)` ONLY inside the speech branch.
   - Config supports `aec_mode = "webrtc" | "chime_mute" | "off"` (auto-detecting residual echo to recommend `chime_mute` on split USB-mic + Bluetooth-speaker clocks).
-- **Threading, Pure-NumPy & RSS Budget (`<= 750 MiB` — Verified `~597 MiB` steady):**
+- **Threading, Pure-NumPy & RSS Budget (`<= 750 MiB` - Verified `~597 MiB` steady):**
   - **Zero `scipy` in the production audio daemon:** Spike S1 measured `scipy` adds `~82 MB` RSS (`44.16 MB` clean vs `126.25 MB`). All DSP, log-mel, and audio math in the daemon MUST be pure `numpy` + `pywebrtc_audio` + `onnxruntime`.
   - The PortAudio `int16` C callback uses a pre-allocated ring buffer + inline `< 0.002 ms` Stage-1 DSP (verified `max 0.051 ms` callback, `0` xruns across `6,039` callbacks, `~0.55–1.0%` live idle CPU); heavy ONNX sessions run on a bounded `ThreadPoolExecutor(max_workers=2)`.
   - **Mandatory ORT SessionOptions:** `intra_op_num_threads=1`, `inter_op_num_threads=1`, `execution_mode=ORT_SEQUENTIAL`, and **`enable_cpu_mem_arena=False`** (required to reclaim `-159.6 MiB` on Kokoro unload; `arena=True` reclaimed `0 MiB` in Spike S3).
   - **Lazy-Loaded Zero-GPL Kokoro-82M TTS:** Earcon chimes stay resident in RAM (`< 1 MB`). **CRITICAL S3 LICENSE CATCH:** Do **NOT** depend on PyPI `kokoro-onnx` (it unconditionally imports GPLv3+ `phonemizer` + GPL-3.0 `espeakng-loader`). Load Apache-2.0 **`kokoro-v1.0.int8.onnx`** (`88.08 MiB`, NEVER `310 MiB` fp32!) + `voices-v1.0.bin` (`26.91 MiB`) directly via `onnxruntime` (3 inputs: `tokens`, `style`, `speed`) paired with a permissive G2P (or OS native TTS fallback), unloading after 60 s idle (optionally in a short-lived worker subprocess for 100% deterministic macOS `libmalloc` reclamation).
-- **Clap Detection (`clap_detector.py` — Verified `10/10` TP, `0` FP, `305 ms` p50):**
+- **Clap Detection (`clap_detector.py` - Verified `10/10` TP, `0` FP, `305 ms` p50):**
   - **Stage 1 (DSP Pre-Filter, `< 0.002 ms` inline pure NumPy):** 20 ms rolling RMS exceeding adaptive ambient floor by `dsp_db_threshold` (`+12 dB`) **AND a `+5 dB` rising-edge guard over 30 ms prior RMS** (prevents quiet-room reverb tails from falsely aborting `QUIET_CONFIRM`), fast decay `< 150 ms`, and high-frequency ratio check.
   - **Stage 2 (Pinned 1D `[15600]` YAMNet ONNX, `3.41 ms` p50, `+37.28 MiB` RSS):** Continuous `16,000`-sample (`1.0 s`) circular `float32` ring buffer. On DSP peak at `t`, wait `80 ms`, slice `15,600` samples (`[t - 895ms : t + 80ms]`), apply mild double-talk peak AGC (`peak < 0.25 -> 0.45`, capped `10×` / `+20 dB`), and run pinned Apache-2.0 `bragigmbh/yamnet-onnx` (`yamnet_wave15600.onnx`, `sha256=eeb6971b...`, asserted 1D `[15600]` input). **Always query `sess.run(["scores"], ...)` by name** (`outputs[2]` is `scores [1, 521]`; `outputs[0]` is `embeddings`). Include **2-phase (`0 ms` / `-10 ms`) stride-2 recovery** inside the `16,000`-sample ring buffer on Clap #2 fallback (`8/10 -> 10/10` TP, `6.84 ms` max).
   - **Asymmetric Contrastive Veto:** Gate Clap #1 on Stage-1 DSP + Silero VAD `<= 0.50` + steady non-clap veto (`Speech/Typing/Applause <= 0.35`); enforce strict `max(idx 56, 58) >= 0.35` + `contrastive_margin >= 0.15` on Clap #2 (when both claps sit inside `[t2 - 895ms : t2 + 80ms]`). **Exclude co-activating `461` (`Slap, smack`)** from the competing veto list!
   - **Stage 3 (Double-Clap FSM):** Two verified claps separated by `150–450 ms`, followed by **`220 ms` quiet confirmation** (`308.5 ms` max end-to-end latency = `+41.5 ms` safety margin under `< 350 ms`; rejects triple-claps & applause with `0` FP), then `600 ms` cooldown.
   - **Stage 4 (Optional Cloud Verifier):** Borderline scores (`0.35–0.60`) may optionally query Cloudflare `clef-omni` with the 1 s WAV clip when enabled.
-- **Speech Branch (`speech_branch.py` — Verified `553.2 MiB` steady RSS, zero `torch`/`transformers`):**
+- **Speech Branch (`speech_branch.py` - Verified `553.2 MiB` steady RSS, zero `torch`/`transformers`):**
   - Activation-gated (NEVER routes raw ambient speech directly to actions).
   - **`FrameRechunker(160 → 512)` → `silero_vad.onnx` v6.3 (MIT, `0.095 ms` p50):** Prepend a **64-sample rolling `_context` buffer** to each 512-sample chunk (`input` shape `[1, 576]`, `state [2, 1, 128]`, 0-D scalar `sr = int64(16000)`).
-  - **Standalone `Smart Turn v3.2` int8 ONNX (`smart-turn-v3.2-cpu.onnx`, 8.28 MiB BSD-2-Clause, `48.2 ms` p50):** Pure-NumPy 80-bin Slaney Whisper log-mel extractor over **128,000 samples (8.0 s) strictly RIGHT-ALIGNED (left-padded with zeros)** + `zero_mean_unit_var_norm` → `input_features [1, 80, 800]`. **IMPORTANT:** output tensor `logits` is **already sigmoid-activated (`[0, 1]`)** — do NOT apply sigmoid twice!
-  - **`moonshine-voice==0.1.6` (MIT streaming `.ort` flatbuffer models ONLY — rejects `.onnx`):** Explicitly pin **`ModelArch.SMALL_STREAMING`** (`135.87 MiB`, `49.7 ms` p50, `553.2 MiB` steady RSS; `ModelArch.TINY_STREAMING` `43.30 MiB` / `259.9 MiB` steady as low-RAM fallback) — **NEVER** call `get_model_for_language("en")` without `wanted_model_arch` (defaults to `MEDIUM_STREAMING`, blowing the cap at `898 MiB`!). Use low-level `Transcriber` + `add_audio(chunk, 16000)` (NEVER `MicTranscriber`) with `options={"keyterm_boost": "2.0"}` (sweet spot; `>= 5.0` distorts words) and dynamic `set_keyterms(apps + macros)` between phrases.
+  - **Standalone `Smart Turn v3.2` int8 ONNX (`smart-turn-v3.2-cpu.onnx`, 8.28 MiB BSD-2-Clause, `48.2 ms` p50):** Pure-NumPy 80-bin Slaney Whisper log-mel extractor over **128,000 samples (8.0 s) strictly RIGHT-ALIGNED (left-padded with zeros)** + `zero_mean_unit_var_norm` → `input_features [1, 80, 800]`. **IMPORTANT:** output tensor `logits` is **already sigmoid-activated (`[0, 1]`)** - do NOT apply sigmoid twice!
+  - **`moonshine-voice==0.1.6` (MIT streaming `.ort` flatbuffer models ONLY - rejects `.onnx`):** Explicitly pin **`ModelArch.SMALL_STREAMING`** (`135.87 MiB`, `49.7 ms` p50, `553.2 MiB` steady RSS; `ModelArch.TINY_STREAMING` `43.30 MiB` / `259.9 MiB` steady as low-RAM fallback) - **NEVER** call `get_model_for_language("en")` without `wanted_model_arch` (defaults to `MEDIUM_STREAMING`, blowing the cap at `898 MiB`!). Use low-level `Transcriber` + `add_audio(chunk, 16000)` (NEVER `MicTranscriber`) with `options={"keyterm_boost": "2.0"}` (sweet spot; `>= 5.0` distorts words) and dynamic `set_keyterms(apps + macros)` between phrases.
   - **Optional Wake Word:** Supports loading a user-trained `openWakeWord` `.onnx` path from config; NEVER bundles CC BY-NC-SA default wake-word weights.
 
 ### 3.2 Tier 0 Offline Fast-Path & Tier 1.5 Parametric Extractor
@@ -144,7 +144,7 @@ Runs synchronously in `<5 ms` with zero network calls whenever the daemon is in 
     "os": "darwin",
     "session_type": "aqua",
     "active_app": "Brave Browser",
-    "active_window_title": "Pull Requests — GitHub",
+    "active_window_title": "Pull Requests - GitHub",
     "recent_actions": []
   },
   "questions": {
@@ -187,10 +187,10 @@ Runs synchronously in `<5 ms` with zero network calls whenever the daemon is in 
 }
 ```
 
-**Response Normalization (`systemone_client.py` — Verified Live in Spike S4/S4b):**
+**Response Normalization (`systemone_client.py` - Verified Live in Spike S4/S4b):**
 - Canonical internal model parses `answers[q]`:
   - `noul` → `float` (`0.0–1.0`, normalizing both `{"type": "noul", "noul": float}` and scalar floats)
-  - `choice` → `choice: str`, `confidence: float`, `probabilities: dict[str, float]`, `top1_prob: float`, `top2_prob: float`, `margin: float` (**CRITICAL S4 CATCH:** `llama-server` returns chance-adjusted `confidence = (top1 - 1/K)/(1 - 1/K)`, NOT `top1_prob` — ALWAYS gate on parser-derived `top1_prob` and `margin`!)
+  - `choice` → `choice: str`, `confidence: float`, `probabilities: dict[str, float]`, `top1_prob: float`, `top2_prob: float`, `margin: float` (**CRITICAL S4 CATCH:** `llama-server` returns chance-adjusted `confidence = (top1 - 1/K)/(1 - 1/K)`, NOT `top1_prob` - ALWAYS gate on parser-derived `top1_prob` and `margin`!)
   - `score` → `score: float` (expected ordinal value `[0, N-1]`), `level_index: int` (`argmax`), `probabilities: list[float]` (**MUST normalize BOTH string-keyed `dict[str, float]` `{"0": ..., "1": ...}` and `list[float]`!**)
 - Provider adapters:
   - **Cloudflare Workers AI:** `POST https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/cloudflare/clef-flash` (unwrap top-level `{"success": true, "result": {...}}` envelope; support `@cf/cloudflare/clef-omni` for multimodal/audio).
@@ -203,7 +203,7 @@ Runs synchronously in `<5 ms` with zero network calls whenever the daemon is in 
 
 1. **Confidence & Margin Gate (Fail Closed):**
    - Accept routed action ONLY if `is_directed_command >= cfg.directed_min` (default `0.75`), `top1_prob >= cfg.choice_min` (default `0.80`), AND `(top1_prob - top2_prob) >= cfg.margin_min` (default `0.25`), AND `choice != "other_or_unclear"`.
-   - Otherwise play soft "unclear" chime + show brief pill hint (`"Didn't catch that — try again?"`) and take ZERO action.
+   - Otherwise play soft "unclear" chime + show brief pill hint (`"Didn't catch that - try again?"`) and take ZERO action.
 2. **Deterministic Three-Tier Risk Gate (Code > Model):**
    - Hard deterministic rules ALWAYS override a low model `risk_level` score (e.g., any MCP action touching Submit/Send/Delete/Pay/Publish buttons, shell execution, or OS settings forces **Red**).
    - **Green:** Execute immediately + 15 ms earcon chime.
@@ -231,13 +231,13 @@ Runs synchronously in `<5 ms` with zero network calls whenever the daemon is in 
 
 ### 3.5 Tier 2 & Tier 3 Execution (`packages/mcp_agents/`)
 
-- **Persistent Supervised MCP Subprocesses (`supervisor.py` — Verified in Spike S5):**
-  - Keeps `open-computer-use mcp` (`ocu mcp`, `open-computer-use@1.1.7` MIT bundles darwin-arm64 `.app` via npm — no brew needed) and `@playwright/mcp@0.0.87` (Apache-2.0) alive across steps via Python `mcp>=2.3.0` (snake_case Pydantic fields: `server_info`, `input_schema`, `is_error`, `mime_type`), with `start_new_session=True`, exponential-backoff auto-restart, health pings, and **stdin-EOF parent-death `os.killpg` teardown** (verified `16.9 ms` `ocu` / `118.6 ms` Playwright+Chromium, `0` orphans).
-  - **`ocu` Mandatory Safety & Hygiene Env:** Explicitly strip **`OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS`**, set **`OPEN_COMPUTER_USE_DISABLE_APP_AGENT_PROXY=1`** (mandatory — prevents detached `ppid=1` `__open-computer-use-app-agent` orphan daemon!), set **`OPEN_COMPUTER_USE_VISUAL_CURSOR=0`** when OpenDive renders its own overlay (or emit `notifications/turn-ended`), and **NEVER** enable `ocu`'s macOS "Locked Use" unlock feature. Prefer `ocu`'s bounded `query` and `get_app_state(..., include_screenshot=False, max_tree_nodes=...)` tools.
+- **Persistent Supervised MCP Subprocesses (`supervisor.py` - Verified in Spike S5):**
+  - Keeps `open-computer-use mcp` (`ocu mcp`, `open-computer-use@1.1.7` MIT bundles darwin-arm64 `.app` via npm - no brew needed) and `@playwright/mcp@0.0.87` (Apache-2.0) alive across steps via Python `mcp>=2.3.0` (snake_case Pydantic fields: `server_info`, `input_schema`, `is_error`, `mime_type`), with `start_new_session=True`, exponential-backoff auto-restart, health pings, and **stdin-EOF parent-death `os.killpg` teardown** (verified `16.9 ms` `ocu` / `118.6 ms` Playwright+Chromium, `0` orphans).
+  - **`ocu` Mandatory Safety & Hygiene Env:** Explicitly strip **`OPEN_COMPUTER_USE_ALLOW_GLOBAL_POINTER_FALLBACKS`**, set **`OPEN_COMPUTER_USE_DISABLE_APP_AGENT_PROXY=1`** (mandatory - prevents detached `ppid=1` `__open-computer-use-app-agent` orphan daemon!), set **`OPEN_COMPUTER_USE_VISUAL_CURSOR=0`** when OpenDive renders its own overlay (or emit `notifications/turn-ended`), and **NEVER** enable `ocu`'s macOS "Locked Use" unlock feature. Prefer `ocu`'s bounded `query` and `get_app_state(..., include_screenshot=False, max_tree_nodes=...)` tools.
   - **Playwright Browser Modes (Config `browser.mode`) & Tool Allowlist:**
     1. `managed` (**Zero-friction default on hosts without Chrome or on Brave:** `--no-webmcp --isolated` + bundled Playwright Chromium; verified live 3-step HN extraction with `11,042 -> 1,408` token pruning).
-    2. `extension` (Chrome / Edge ONLY — `--extension --no-webmcp`; note Playwright's `channelSessions.js` hardcodes `chrome*`/`msedge*` and does NOT map Brave).
-    3. `cdp` (opt-in Brave/Chrome attach; note Chromium 136+ / Brave 159 returns `HTTP 404` on `/json/version` — read WS endpoint from `DevToolsActivePort` or launch a dedicated `--remote-debugging-port` profile).
+    2. `extension` (Chrome / Edge ONLY - `--extension --no-webmcp`; note Playwright's `channelSessions.js` hardcodes `chrome*`/`msedge*` and does NOT map Brave).
+    3. `cdp` (opt-in Brave/Chrome attach; note Chromium 136+ / Brave 159 returns `HTTP 404` on `/json/version` - read WS endpoint from `DevToolsActivePort` or launch a dedicated `--remote-debugging-port` profile).
     - **Security Hardening:** Explicitly **deny `browser_run_code_unsafe`** in OpenDive's MCP tool allowlist.
 - **AX Snapshot Pruning:** Prune `ocu` and Playwright snapshots to `<= 1,500` tokens (keeping interactive roles, labels, bounds, refs, and focused region) before sending to cloud free tiers (respecting Groq's 8,000 TPM limit).
 - **Tier-3A On-Demand Visual Grounding (`vision_tier3.py`):**
@@ -252,9 +252,9 @@ Runs synchronously in `<5 ms` with zero network calls whenever the daemon is in 
 ### 3.6 Two-Window Tauri v2 Shell (`apps/overlay-tauri/`, Phase 5)
 *Upgraded from Plan 1/2's single-window design AND hardened with `tauri-nspanel` for macOS Fullscreen Spaces.*
 
-- **macOS Fullscreen Spaces (`tauri-nspanel` v2.1):** Convert both windows into `NonactivatingPanel`s (`NSWindowStyleMaskNonactivatingPanel`, `CollectionBehavior::CanJoinAllSpaces | CollectionBehavior::FullScreenAuxiliary | Stationary`, `Status` window level — NEVER combine `CanJoinAllSpaces` with `MoveToActiveSpace`). Because `tauri-nspanel` bypasses Tauri's default `onFocusChanged`, bind a native panel delegate listening to `windowResignKeyNotification` to emit clean dismiss events.
-- **Window 1 — `overlay-canvas`:** Full active-monitor transparent borderless panel, **`set_ignore_cursor_events(true)` ALWAYS**. Draws animated SVG target rings, arrows, and active-step callouts over screen bounds received from daemon.
-- **Window 2 — `hud-pill`:** Compact floating top-center transparent interactive panel. Displays state dot/waveform, live partial Moonshine transcript, `Cmd+D`/`Ctrl+D` inline text input (scoped to pill focus/ARMED, not OS-global), Q&A answer card, Yellow 2 s countdown veto bar, and Red Approve-or-Cancel modal.
+- **macOS Fullscreen Spaces (`tauri-nspanel` v2.1):** Convert both windows into `NonactivatingPanel`s (`NSWindowStyleMaskNonactivatingPanel`, `CollectionBehavior::CanJoinAllSpaces | CollectionBehavior::FullScreenAuxiliary | Stationary`, `Status` window level - NEVER combine `CanJoinAllSpaces` with `MoveToActiveSpace`). Because `tauri-nspanel` bypasses Tauri's default `onFocusChanged`, bind a native panel delegate listening to `windowResignKeyNotification` to emit clean dismiss events.
+- **Window 1 - `overlay-canvas`:** Full active-monitor transparent borderless panel, **`set_ignore_cursor_events(true)` ALWAYS**. Draws animated SVG target rings, arrows, and active-step callouts over screen bounds received from daemon.
+- **Window 2 - `hud-pill`:** Compact floating top-center transparent interactive panel. Displays state dot/waveform, live partial Moonshine transcript, `Cmd+D`/`Ctrl+D` inline text input (scoped to pill focus/ARMED, not OS-global), Q&A answer card, Yellow 2 s countdown veto bar, and Red Approve-or-Cancel modal.
 - **Process Lifecycle (Zero Orphan Leak):** Tauri launches the Python daemon with an open **stdin pipe**; daemon monitors stdin EOF and tears down audio + kills MCP subprocesses within **`< 500 ms`** if Tauri crashes or is force-quit.
 - **Local WebSocket IPC & Zero-Drift Schema Handoff:**
   - Strict loopback bind (`ws://127.0.0.1:<port>/events`) authenticated with a 256-bit random per-launch bearer token.
@@ -270,7 +270,7 @@ Runs synchronously in `<5 ms` with zero network calls whenever the daemon is in 
 |---|---|---|---|---|---|---|
 | **`free_hybrid` (Profile A)** | **8 GB+** (Default on 8 GB M1) | Local CPU (~500 MB) | Cloudflare Workers Free (`clef-flash`, ~5.7k/day) | Groq Free → OpenRouter `:free` ($10 one-time deposit optional) | OpenRouter `:free` VLM or on-demand local `Qwen3-VL-2B` | **$0/mo** |
 | **`paid_hybrid` (Profile B)** | **8 GB+** (Best 8 GB daily driver) | Local CPU (~500 MB) | Cloudflare `clef-flash` ($0) or TypeSafe `jev-1.14` ($0.13) | Paid Gemini Flash-Lite or DeepSeek V4.1 Flash (no-training) | Paid Flash-Lite or on-demand local `Qwen3-VL-4B` | **~$4–$6/mo** |
-| **`local_8gb` (Profile C-Lite)** | **8 GB** (Air-gapped) | Local CPU (~597 MiB steady, lazy Kokoro `int8`) | On-demand local `Kev-4B` Q4 (`3.03 GB`, `-np 5 -c 2048 -cram 0`, `3530 MiB` RSS) | On-demand local `Qwen3.5-4B` Q4 (3.4 GB, `keep_alive=0`) — strictly 1 LLM resident | On-demand **`Qwen3-VL-2B` (1.9 GB)** (never 4B–7B on 8 GB!) | **$0/mo** |
+| **`local_8gb` (Profile C-Lite)** | **8 GB** (Air-gapped) | Local CPU (~597 MiB steady, lazy Kokoro `int8`) | On-demand local `Kev-4B` Q4 (`3.03 GB`, `-np 5 -c 2048 -cram 0`, `3530 MiB` RSS) | On-demand local `Qwen3.5-4B` Q4 (3.4 GB, `keep_alive=0`) - strictly 1 LLM resident | On-demand **`Qwen3-VL-2B` (1.9 GB)** (never 4B–7B on 8 GB!) | **$0/mo** |
 | **`local_16gb` (Profile C-Full)** | **16–32 GB** (Air-gapped) | Local CPU (~500 MB) | Local `Kev-4B` Q4 or `clef-flash` Q8_0 | Local `Gemma 4 E4B` Q5_K_P (6.3 GB) or `Qwen3.5-9B` via `llama-server` GBNF | On-demand `Qwen3-VL-4B` / `UI-TARS-1.5-7B` | **$0/mo** |
 
 ---
@@ -319,10 +319,10 @@ opendive/
 ## 6. Phase-Gated Implementation Roadmap (Post-Spikes)
 
 - **Pre-Phase (Spikes S1–S6):** Run the 6 deep technical spikes in [SPIKE_PLAN.md](file:///Users/charley/.gemini-gemini-pro-2/antigravity-cli/brain/0380c68e-3516-4a5b-9923-4a5226adc09a/SPIKE_PLAN.md) to eliminate all hardware/API unknowns before committing production code.
-- **Phase 0 — Bootstrap & Frozen Contracts:** `~/opendive` uv workspace, `shared_protocol`, `config.example.toml`, `download_models.py` (SHA256-pinned), `make check`. **Gate 0:** 100% schema/config/license checks pass.
-- **Phase 1 — OS Adapters + App Index + Tier 0/1.5 Fast-Path:** macOS + Windows + Linux adapters, startup app scanner (`rapidfuzz`), TOML macros, `opendive exec`. **Gate 1:** `"open Twitter"`, `"search YouTube for lo-fi"`, `"mute"` execute in `<100 ms` offline; all 3 OS adapters unit-tested.
-- **Phase 2 — System-1 Router + Safety Gate + Eval Harness:** `systemone_client.py` (Cloudflare / Jev / OpenRouter / local Ollama+llama-server), confidence+margin gate, Green/Yellow/Red policy, sensitive-app blindfold, 40+ case eval harness. **Gate 2:** Offline + live eval reports accuracy, OOS rejection `>= 95%`, and Red actions NEVER fire without confirmation.
-- **Phase 3 — Local Full-Duplex Audio Engine (Voice + Double-Clap + Dictation):** `sounddevice` duplex stream, `pywebrtc-audio` AEC3, `15,600`-sample YAMNet double-clap FSM, Silero VAD + standalone Smart Turn v3 + Moonshine streaming STT, earcons + Kokoro TTS. **Gate 3:** Live headless smoke test (`opendive run --headless`) arms on double-clap `<350 ms`, executes Tier-0 voice command `<350 ms` and Tier-1 `<800 ms`, logs per-stage latencies & peak RAM `<750 MB`.
-- **Phase 4 — Tier-2 MCP Agents + Tier-3 Vision + Q&A + Steering:** Persistent `ocu mcp` & `@playwright/mcp` (`extension`/`cdp`/`managed`), pruned AX snapshots (`<=1,500` tok), planner LLM failover chain, screen-aware Q&A, Tier-3 cropped VLM fallback, 30 Hz physical mouse override (`<150 ms` abort), mid-task steering, `opendive doctor`. **Gate 4:** Multi-step browser + native desktop tasks succeed deterministically; mouse nudge aborts in `<150 ms`; sensitive-app blindfold blocks reads.
-- **Phase 5 — Two-Window Tauri v2 Shell, Tray & Packaging:** `overlay-canvas` (click-through highlights) + `hud-pill` (transcript, `Cmd+D`/`Ctrl+D` typing, Q&A card, Yellow/Red controls), global hotkeys, system tray, autostart, `macos_self_sign.sh` + Windows packaging docs. **Gate 5:** Retina/HiDPI highlights land on exact targets, zero click blocking outside pill, kill switch aborts active runs immediately.
-- **Phase 6 — Calibration Wizards & Open-Source Polish:** `opendive calibrate-clap`, `opendive calibrate-router`, full README/docs for Profiles A/B/C, macOS & Windows quickstart guides, release checklist.
+- **Phase 0 - Bootstrap & Frozen Contracts:** `~/opendive` uv workspace, `shared_protocol`, `config.example.toml`, `download_models.py` (SHA256-pinned), `make check`. **Gate 0:** 100% schema/config/license checks pass.
+- **Phase 1 - OS Adapters + App Index + Tier 0/1.5 Fast-Path:** macOS + Windows + Linux adapters, startup app scanner (`rapidfuzz`), TOML macros, `opendive exec`. **Gate 1:** `"open Twitter"`, `"search YouTube for lo-fi"`, `"mute"` execute in `<100 ms` offline; all 3 OS adapters unit-tested.
+- **Phase 2 - System-1 Router + Safety Gate + Eval Harness:** `systemone_client.py` (Cloudflare / Jev / OpenRouter / local Ollama+llama-server), confidence+margin gate, Green/Yellow/Red policy, sensitive-app blindfold, 40+ case eval harness. **Gate 2:** Offline + live eval reports accuracy, OOS rejection `>= 95%`, and Red actions NEVER fire without confirmation.
+- **Phase 3 - Local Full-Duplex Audio Engine (Voice + Double-Clap + Dictation):** `sounddevice` duplex stream, `pywebrtc-audio` AEC3, `15,600`-sample YAMNet double-clap FSM, Silero VAD + standalone Smart Turn v3 + Moonshine streaming STT, earcons + Kokoro TTS. **Gate 3:** Live headless smoke test (`opendive run --headless`) arms on double-clap `<350 ms`, executes Tier-0 voice command `<350 ms` and Tier-1 `<800 ms`, logs per-stage latencies & peak RAM `<750 MB`.
+- **Phase 4 - Tier-2 MCP Agents + Tier-3 Vision + Q&A + Steering:** Persistent `ocu mcp` & `@playwright/mcp` (`extension`/`cdp`/`managed`), pruned AX snapshots (`<=1,500` tok), planner LLM failover chain, screen-aware Q&A, Tier-3 cropped VLM fallback, 30 Hz physical mouse override (`<150 ms` abort), mid-task steering, `opendive doctor`. **Gate 4:** Multi-step browser + native desktop tasks succeed deterministically; mouse nudge aborts in `<150 ms`; sensitive-app blindfold blocks reads.
+- **Phase 5 - Two-Window Tauri v2 Shell, Tray & Packaging:** `overlay-canvas` (click-through highlights) + `hud-pill` (transcript, `Cmd+D`/`Ctrl+D` typing, Q&A card, Yellow/Red controls), global hotkeys, system tray, autostart, `macos_self_sign.sh` + Windows packaging docs. **Gate 5:** Retina/HiDPI highlights land on exact targets, zero click blocking outside pill, kill switch aborts active runs immediately.
+- **Phase 6 - Calibration Wizards & Open-Source Polish:** `opendive calibrate-clap`, `opendive calibrate-router`, full README/docs for Profiles A/B/C, macOS & Windows quickstart guides, release checklist.

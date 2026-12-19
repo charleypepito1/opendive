@@ -359,12 +359,11 @@ pub fn request_macos_permissions(open_settings: bool) {
     }
 }
 
-/// Capture the macOS main display directly from OpenDive.app so macOS TCC attributes Screen Recording properly.
+/// 100% RAM-only macOS ScreenCaptureKit display capture via the bundled signed helper.
 #[cfg(target_os = "macos")]
-pub fn capture_display_macos() -> Result<crate::capture_win::WindowCaptureResponse, String> {
-    use std::os::unix::fs::PermissionsExt;
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
-    use crate::capture_win::{CaptureBounds, WindowCaptureResponse};
+pub fn capture_display_macos_ram(max_dim: Option<u32>, jpeg_quality: Option<f32>) -> Result<crate::capture_win::WindowCaptureResponse, String> {
+    use std::time::Instant;
+    use crate::capture_win::{CaptureBounds, WindowCaptureResponse, DEFAULT_JPEG_QUALITY, DEFAULT_MAX_DIM};
     use crate::native_rpc_win::base64_encode;
 
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -380,21 +379,39 @@ pub fn capture_display_macos() -> Result<crate::capture_win::WindowCaptureRespon
         (CGPreflightScreenCaptureAccess(), CGDisplayPixelsWide(id) as i32, CGDisplayPixelsHigh(id) as i32)
     };
     if !has_access {
-        return Err("macos_screen_recording_permission_off".to_string());
+        return Ok(WindowCaptureResponse {
+            ok: false, reason_code: Some("macos_screen_recording_permission_off".into()),
+            error: Some("macos_screen_recording_permission_off".into()), dpi_scale: 1.0,
+            elapsed_ms: t0.elapsed().as_millis() as u64, ..Default::default()
+        });
     }
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!("od_cap_{}_{}.jpg", std::process::id(), stamp));
-    let status = std::process::Command::new("/usr/sbin/screencapture").args(["-x", "-t", "jpg"]).arg(&tmp).status().map_err(|e| format!("screencapture_spawn_failed: {}", e))?;
-    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    let jpeg = std::fs::read(&tmp);
-    let _ = std::fs::remove_file(&tmp);
-    if !status.success() { return Err("macos_screencapture_failed".to_string()); }
-    let bytes = jpeg.map_err(|e| format!("screencapture_read_failed: {}", e))?;
-    if bytes.is_empty() { return Err("macos_screencapture_empty".to_string()); }
+    let helper = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("opendive-macos-capture")))
+        .filter(|p| p.is_file());
+    let Some(helper_path) = helper else {
+        return Ok(WindowCaptureResponse {
+            ok: false, reason_code: Some("ram_only_required".into()),
+            error: Some("opendive-macos-capture helper missing from app bundle".into()), dpi_scale: 1.0,
+            elapsed_ms: t0.elapsed().as_millis() as u64, ..Default::default()
+        });
+    };
+    let dim_arg = max_dim.unwrap_or(DEFAULT_MAX_DIM).clamp(256, 2048).to_string();
+    let qual_arg = format!("{:.2}", jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY).clamp(0.2, 1.0));
+    let out = std::process::Command::new(&helper_path).args([&dim_arg, &qual_arg]).output()
+        .map_err(|e| format!("macos_ram_capture_spawn_failed: {e}"))?;
+    if !out.status.success() || out.stdout.is_empty() {
+        let err_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if err_msg.contains("macos_screen_recording_permission_off") {
+            return Ok(WindowCaptureResponse {
+                ok: false, reason_code: Some("macos_screen_recording_permission_off".into()),
+                error: Some(err_msg), dpi_scale: 1.0, elapsed_ms: t0.elapsed().as_millis() as u64, ..Default::default()
+            });
+        }
+        return Err(if err_msg.is_empty() { "macos_ram_capture_failed".into() } else { err_msg });
+    }
     Ok(WindowCaptureResponse {
-        ok: true, jpeg_b64: Some(base64_encode(&bytes)), width: w.max(1) as u32, height: h.max(1) as u32,
+        ok: true, jpeg_b64: Some(base64_encode(&out.stdout)), width: w.max(1) as u32, height: h.max(1) as u32,
         bounds: Some(CaptureBounds { x: 0, y: 0, width: w.max(1), height: h.max(1) }), dpi_scale: 1.0,
-        backend: "macos_app_screencapture".to_string(), hdr_tone_mapped: false,
+        backend: "macos_sck_ram".to_string(), hdr_tone_mapped: false,
         elapsed_ms: t0.elapsed().as_millis() as u64, reason_code: None, error: None,
     })
 }

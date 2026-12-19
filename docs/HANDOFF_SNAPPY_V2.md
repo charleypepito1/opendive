@@ -1,8 +1,8 @@
-# OpenDive Snappy v2 — Session Handoff (Ready for Windows 11 Live Test)
+# OpenDive Snappy v2 - Session Handoff (Ready for Windows 11 Live Test)
 
 > **Date:** 2026-12-16  
 > **Repo:** `/Users/charley/opendive` (`main`)  
-> **Gate:** `make check` green — `ruff` 0, `pyright` 0, **318 passed**, sizes/licenses/schema OK.
+> **Gate:** `make check` green - `ruff` 0, `pyright` 0, **318 passed**, sizes/licenses/schema OK.
 
 ---
 
@@ -12,7 +12,7 @@
   1. **Default ($0 API cost on ChatGPT sub):** Persistent warm-started `codex app-server --listen stdio://` (`gpt-6.1-terra`, inline JPEG data URLs, zero temp files, fixed to work natively on Windows 11).
   2. **Direct HTTP/2 Fast Lane (when API key set):** Persistent keep-alive HTTP/2 (`gpt-6.1-terra` with `reasoning_effort="none"`, Gemini, Claude, OpenRouter) + 1–4 step compound action batching.
   3. **Realtime Live Mode (`gemini-4-live`):** Bidirectional WebSocket client (`thinkingLevel=MINIMAL`, `NON_BLOCKING` tools, `contextWindowCompression`, `sessionResumption`, `<=1 fps` JPEG).
-- **Voice Trigger Feel:** **Both equally (auto-detect Tap vs Hold on `Ctrl+Space`)** — short tap (`<250 ms`) toggles hands-free listening with live Moonshine captions + instant `"thank you"` early cutoff; holding (`>=250 ms`) acts as Push-to-Talk firing immediately on key release.
+- **Voice Trigger Feel:** **Both equally (auto-detect Tap vs Hold on `Ctrl+Space`)** - short tap (`<250 ms`) toggles hands-free listening with live Moonshine captions + instant `"thank you"` early cutoff; holding (`>=250 ms`) acts as Push-to-Talk firing immediately on key release.
 - **Browser Control:** **Turbo Browser Mode (local MV3 extension over `ws://127.0.0.1:18766/browser`) + Vision fallback.**
 
 ---
@@ -34,10 +34,10 @@
 1. **High-leverage differentiators extracted from Charley's ChatGPT Space critique (next sprint after Win11 live test):**
    - **Execution Epochs + Latched Hold + In-Place Voice Correction:** Assign monotonic `(task_id, epoch)` checked at the single final actuator gate (zero stale clicks after Stop/correction); latch `HOLD` on user mouse/keyboard takeover (never quietly auto-resume); support in-place local revision (`"no, the one below it"`, `"the other tab"`) keeping prior verified steps.
    - **Observe → Propose → Authorize → Apply → Verify contract:** Verify real postconditions (active tab/URL change, DOM/AX field readback) instead of assuming click/type succeeded; prefer direct DOM input / UIA `ValuePattern` / settable AX value so user's clipboard (images/text) is never clobbered.
-   - **Strict Pinned Browser Tab & Document Identity:** Upgrade `apps/browser-extension/background.js` + `browser_bridge.py` from `activeTab` to explicit pinned `(windowId, tabId, origin, documentId, domRevision)` — refuse/re-ask on cross-origin navigation, discarded/frozen tabs, or DOM reorder instead of silently acting on the wrong tab.
+   - **Strict Pinned Browser Tab & Document Identity:** Upgrade `apps/browser-extension/background.js` + `browser_bridge.py` from `activeTab` to explicit pinned `(windowId, tabId, origin, documentId, domRevision)` - refuse/re-ask on cross-origin navigation, discarded/frozen tabs, or DOM reorder instead of silently acting on the wrong tab.
    - **Bilingual EN / Québec French (`fr-CA`) + Code-Switched Tier-0:** Add deterministic offline EN/FR-CA commands (`"va à l'onglet d'avant"`, `"descends d'une page"`, `"switch à l'autre tab"`, `"ferme l'onglet"`), plus multilingual `whisper` model support (not `.en`-only) when French is enabled.
    - **Explicit Mic Privacy State:** Distinguish hardware mic-open vs command-gated state and allow optional mic-only-on-hold mode.
-   - **License Catch from Page 2:** `nvidia/parakeet-tdt-0.6b-v3` weights are **CC BY 4.0** (outside OpenDive's Apache-2.0/MIT/BSD allowlist) — keep our default local STT on **MIT Moonshine `.ort` + MIT `whisper-server`** (no CC-BY-4.0 weights without an explicit license policy decision).
+   - **License Catch from Page 2:** `nvidia/parakeet-tdt-0.6b-v3` weights are **CC BY 4.0** (outside OpenDive's Apache-2.0/MIT/BSD allowlist) - keep our default local STT on **MIT Moonshine `.ort` + MIT `whisper-server`** (no CC-BY-4.0 weights without an explicit license policy decision).
    - **UX & Trust Polish from Page 2:**
      - *Edit-the-Plan Card (OBS / Blender style):* Compact inspectable card (`scope` / `target` / `pending change` / `verified evidence`) where `"no, the one below"` edits one slot and invalidates dependent approvals without restarting the job.
      - *Soft Takeover & Reacquisition (Ableton Pick-Up style):* On user mouse/keyboard takeover, latch `HOLD`; on explicit resume, re-read target state and skip steps the user already completed instead of re-firing stale actions.

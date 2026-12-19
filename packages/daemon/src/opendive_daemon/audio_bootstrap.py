@@ -1,4 +1,4 @@
-"""Local audio component assembly — Whisper large-v3-turbo first (resident whisper-server -> whisper-cli -> Moonshine)."""
+"""Local audio component assembly - Whisper large-v3-turbo first (resident whisper-server -> whisper-cli -> Moonshine)."""
 
 from __future__ import annotations
 

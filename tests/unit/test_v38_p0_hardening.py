@@ -77,6 +77,8 @@ def test_ocr_crop_requires_validated_hwnd_and_uipi_before_bitblt() -> None:
     assert (region.index("resolve_target_hwnd(explicit_hwnd)?") < region.index("check_uipi_capture_access(")
             < region.index("= crop_rect {") < region.index("capture_dc_bgra(None, x, y"))
     assert "panel_macos::capture_display_macos(" not in src
+    panel_src = (Path(__file__).resolve().parents[2] / "apps/overlay-tauri/src-tauri/src/panel_macos.rs").read_text(encoding="utf-8")
+    assert "screencapture" not in panel_src and "capture_display_macos_ram" in panel_src
 
 
 def test_only_diagnostic_metadata_reaches_the_log(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -77,7 +77,7 @@ async def test_verify_and_record_appends_rich_notes_to_planner_history(
     )
     assert res.status == "ok"
     assert len(planner.histories) == 4
-    assert any("[NO visual change — click may have missed]" in h for h in planner.histories[1])
+    assert any("[NO visual change - click may have missed]" in h for h in planner.histories[1])
     assert any("[LOCAL UI CHANGE (roi_mad=" in h for h in planner.histories[2])
     assert any("[VERIFIED: major screen/page transition (mad=" in h for h in planner.histories[3])
     assert any("NOTE: Click on 'ChapterLink' already caused a major page jump" in h for h in planner.histories[3])

@@ -260,7 +260,7 @@ def test_doctor_dashboard_voice_states_and_recommended_pc_summary(tmp_path: Path
     }
     v_ready = describe_whisper_voice_status(ready_info)
     assert v_ready["ok"] is True
-    assert "Whisper ggml-large-v3-turbo-q5_0.bin (resident whisper-server — already ready on your PC!)" in v_ready["summary"]
+    assert "Whisper ggml-large-v3-turbo-q5_0.bin (resident whisper-server - already ready on your PC!)" in v_ready["summary"]
 
     # Case 2: whisper-server found, model missing
     bin_only_info: dict[str, Any] = {

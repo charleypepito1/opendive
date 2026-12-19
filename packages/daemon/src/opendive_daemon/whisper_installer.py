@@ -174,13 +174,13 @@ def probe_whisper_installation(
     model_label = model_path.name if model_path is not None else None
 
     if ready:
-        status_text = f"Already installed ({bin_label} + {model_label}) — zero download"
+        status_text = f"Already installed ({bin_label} + {model_label}) - zero download"
     elif needs_cuda_upgrade and model_found:
-        status_text = f"Found CPU {bin_label} — 1-click upgrade to CUDA 12.4 GPU (~38 MB, ~6x faster)"
+        status_text = f"Found CPU {bin_label} - 1-click upgrade to CUDA 12.4 GPU (~38 MB, ~6x faster)"
     elif binary_found:
-        status_text = f"Found {bin_label} on your PC — just downloads the {WHISPER_MODEL_DOWNLOAD_MB} MB model"
+        status_text = f"Found {bin_label} on your PC - just downloads the {WHISPER_MODEL_DOWNLOAD_MB} MB model"
     elif model_found:
-        status_text = f"Found {model_label} — 1-click installs whisper-server"
+        status_text = f"Found {model_label} - 1-click installs whisper-server"
     else:
         status_text = f"1-click download (~{WHISPER_FULL_DOWNLOAD_MB} MB) for accurate bilingual EN/FR voice"
 
@@ -359,7 +359,7 @@ def install_whisper_cpp(
         existing_bin = None
 
     if existing_bin is not None and existing_model is not None:
-        log(f"Whisper already installed ({existing_bin.name} + {existing_model.name}) — zero download")
+        log(f"Whisper already installed ({existing_bin.name} + {existing_model.name}) - zero download")
         if on_progress is not None:
             size = existing_model.stat().st_size
             on_progress(size, size, "cached")

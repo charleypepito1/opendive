@@ -1,4 +1,4 @@
-# OpenDive `v3.6` — Full Project Context, Deep Research Brief & Overnight Orchestrator Plan Request
+# OpenDive `v3.6` - Full Project Context, Deep Research Brief & Overnight Orchestrator Plan Request
 
 **Prepared:** 2026-12-18  
 **Repository:** `opendive` (`https://github.com/charleypepito1/opendive.git`, `main` @ `9f8c987`, tag `v3.5.0`)  
@@ -11,7 +11,7 @@
 ## 1. Complete Project Context (Assume Zero Prior Memory)
 
 ### What OpenDive Is
-**OpenDive** is an open-source, cross-platform (**Windows 11 + macOS Apple Silicon + Linux**) voice, gesture (double-clap), and typed desktop/browser computer-use agent built to rival and beat **OpenAI Skydive** and **Freefall** — faster, local-first, private, bilingual (**English + Québec French `fr-CA` / Franglais**), and BYOM (zero vendor lock-in).
+**OpenDive** is an open-source, cross-platform (**Windows 11 + macOS Apple Silicon + Linux**) voice, gesture (double-clap), and typed desktop/browser computer-use agent built to rival and beat **OpenAI Skydive** and **Freefall** - faster, local-first, private, bilingual (**English + Québec French `fr-CA` / Franglais**), and BYOM (zero vendor lock-in).
 
 ### Exact Target Hardware (Charley's Real Machines)
 | Machine | Specs | Constraints & Runtime Reality |
@@ -19,13 +19,13 @@
 | **Rig A (macOS)** | **Apple M1, 8 GB Unified RAM**, macOS 26 Tahoe | Tight `8 GB` unified RAM (`<= 750 MiB` audio RSS ceiling), battery-sensitive when unplugged. Uses native Apple Speech (`20–55 ms`) + local `1.7B–2B` text router (`Qwen3-1.7B`), cloud Vision fallback (`gemini-2.5-flash-lite` / `gemini-3-flash` / Codex `gpt-6.1-terra`). |
 | **Rig B (Windows 11)** | **NVIDIA RTX 2060 (6 GB VRAM, Turing `sm_75`)** + **64 GB DDR4 RAM** (models on `E:\OpenDive\models`; `C:` drive has only ~5 GB free) | Keeps `whisper-server.exe` CUDA 12.4 (`large-v3-turbo-q5_0`, ~1.1 GB VRAM, `385–508 ms`, Flash Attention ON) + local `Qwen3-4B` (`-ctk q8_0 -ctv q8_0`, ~2.5 GB VRAM) resident in 6 GB VRAM; 64 GB DDR4 supports idle CPU `Qwen3-30B-A3B` (`--n-gpu-layers 0`). |
 
-### Hard Non-Negotiable Engineering Invariants (Gate S — Enforced by CI)
+### Hard Non-Negotiable Engineering Invariants (Gate S - Enforced by CI)
 1. **Permissive Licenses ONLY:** MIT / Apache-2.0 / BSD strictly enforced by `scripts/check_licenses.py`. **BANNED:** `torch`, `transformers`, `scipy`, `kokoro-onnx` (pulls GPLv3 `phonemizer`/`espeakng-loader`), GPL, AGPL (e.g., Ultralytics YOLOv8), CPML, CC-BY-NC, CC-BY-4.0 weights. (`onnxruntime` MIT + Microsoft July 2026 `icon_detect_v3` YOLOv9-E MIT are explicitly ALLOWED; proprietary models like `Blink-4.3M` are strictly BYO user-supplied plugins, never bundled!)
 2. **File Modularity Ratchet:** Every source file MUST stay `<= 450` lines soft target (`<= 700` hard fail; `apps/browser-extension/background.js <= 380` and `dom_pin.js <= 380`).
 3. **Zero Anthropic / Claude Dependency:** Must work 100% with local open-weights models (`Qwen3` Apache-2.0), Google Gemini (`gemini-2.5-flash-lite` / `gemini-3-flash`), and/or OpenAI Codex CLI (`gpt-6.1-terra`).
 4. **Zero Disk Persistence of Raw Screenshots & Strict Privacy:** Screenshots live strictly in RAM (`BytesIO` / `PIL.Image`), never written to disk unless explicit debug flag. `Blindfold` (password managers, Incognito/InPrivate, banking/auth URLs, password inputs) must purge/block capture immediately (unless user explicitly opted into BYO local ONNX pixel redaction and weights are loaded & verified).
-5. **Zero Keylogging:** Any passive OS keyboard hook MUST inspect ONLY non-sensitive navigation/modifier chords (`F`, `Esc`, `Cmd+Tab`, `Alt+Tab`, `Ctrl+K`, etc.) — NEVER record or log alphanumeric typing!
-6. **Zero-Blue Bone Plate Aesthetic (GPT-6.3 Astra):** Any UI/HUD surface must follow Braun / Teenage Engineering `01 — Bone Plate` (`#0c0c0c`, `#111111`, `#e8e6e3`, `#e0a33b`, `#f0705a`, `0px` corners, `Geist` + `Geist Mono`, **STRICTLY ZERO BLUE OR CYAN**).
+5. **Zero Keylogging:** Any passive OS keyboard hook MUST inspect ONLY non-sensitive navigation/modifier chords (`F`, `Esc`, `Cmd+Tab`, `Alt+Tab`, `Ctrl+K`, etc.) - NEVER record or log alphanumeric typing!
+6. **Zero-Blue Bone Plate Aesthetic (GPT-6.3 Astra):** Any UI/HUD surface must follow Braun / Teenage Engineering `01 - Bone Plate` (`#0c0c0c`, `#111111`, `#e8e6e3`, `#e0a33b`, `#f0705a`, `0px` corners, `Geist` + `Geist Mono`, **STRICTLY ZERO BLUE OR CYAN**).
 
 ### Complete Shipped Repository Map (`v3.5.0` GA @ `9f8c987`)
 | Package / App | Key Shipped Modules & Capabilities |
@@ -44,13 +44,13 @@
 ## 2. The `v3.6` Vision: Event-Driven Visual Memory + Pre-Grounded Spatial Awareness (Without 1 FPS Cloud Streaming)
 
 ### Charley's Core Insight
-We want OpenDive to feel like it has **instant, continuous visual awareness** (like OpenAI Skydive / Gemini Live "watching your screen") — **without** the terrible cost, battery drain, and privacy leak of streaming 1 FPS video to a cloud VLM while you passively watch YouTube!
+We want OpenDive to feel like it has **instant, continuous visual awareness** (like OpenAI Skydive / Gemini Live "watching your screen") - **without** the terrible cost, battery drain, and privacy leak of streaming 1 FPS video to a cloud VLM while you passively watch YouTube!
 
 **The Hypothesis to Research & Architect:**
 Instead of constant timer-based 1 FPS capture, use an **Event-Driven RAM-Only Keyframe Ring Buffer + Local Pre-Grounding Engine**:
 1. **Event-Triggered Capture (Zero Waste During Passive Video Playback):**
    - While watching a YouTube video or reading passively: **0 user actions -> 0 captures -> 0% CPU/GPU/cloud cost**.
-   - The moment a meaningful **state-change event** occurs — e.g., user presses a non-typing UI key (`F` exiting fullscreen, `Esc`, `Enter`, `Tab`, `Cmd/Alt+Tab`, `Cmd/Ctrl+L/T/W`), clicks the mouse, switches foreground window/app, or navigates/mutates a browser tab — wait a short **settle debounce** (~180–250 ms) and snap **1 lightweight frame into RAM** (strictly deduplicated via fast perceptual hash / low-res MAD so unchanged screens are dropped immediately!).
+   - The moment a meaningful **state-change event** occurs - e.g., user presses a non-typing UI key (`F` exiting fullscreen, `Esc`, `Enter`, `Tab`, `Cmd/Alt+Tab`, `Cmd/Ctrl+L/T/W`), clicks the mouse, switches foreground window/app, or navigates/mutates a browser tab - wait a short **settle debounce** (~180–250 ms) and snap **1 lightweight frame into RAM** (strictly deduplicated via fast perceptual hash / low-res MAD so unchanged screens are dropped immediately!).
 2. **Tiny RAM-Only Temporal Ring Buffer (e.g., 5–8 Keyframes, `<= 1.5–2.5 MB` RAM):**
    - Stores `{timestamp, trigger_event, app_id, window_title, etld_plus_1, jpeg_or_pil_img, optional_mog_marks, optional_dom_summary}` strictly in RAM (NEVER disk!).
    - Immediately **purged/zeroed in RAM** if `Blindfold` triggers (password manager, Incognito/InPrivate, password input, banking URL) unless user explicitly opted into BYO local ONNX pixel redaction (`visual_redactor.py`, already shipped!).
@@ -85,7 +85,7 @@ Instead of constant timer-based 1 FPS capture, use an **Event-Driven RAM-Only Ke
    - What exact Gemini (`gemini-2.5-flash-lite` / `gemini-3-flash` with `mediaResolution: "LOW"` for historical frames `[T-2, T-1]` and `"MEDIUM"` for `NOW`!) and OpenAI Codex multi-image wire formatting maximizes temporal comprehension while keeping latency `< 1.2 s` and token cost minimal?
 
 5. **Comparing Event-Driven Keyframes vs. Continuous Video / Gemini Live / OpenAI Realtime:**
-   - Give an honest architectural comparison: when should OpenDive stay in **Event-Driven Keyframe Mode (default)** vs. an optional **Live Watch Mode** (`1 FPS` WebSocket stream to Gemini Live API — note we ALREADY have `packages/mcp_agents/src/opendive_mcp/gemini_live_client.py`!)?
+   - Give an honest architectural comparison: when should OpenDive stay in **Event-Driven Keyframe Mode (default)** vs. an optional **Live Watch Mode** (`1 FPS` WebSocket stream to Gemini Live API - note we ALREADY have `packages/mcp_agents/src/opendive_mcp/gemini_live_client.py`!)?
    - Can the Event-Driven Keyframe Ring Buffer also serve as the **smart frame-gating front-end** for `gemini_live_client.py` (only pushing frames to Gemini Live when visual MAD/dHash changes > threshold, cutting Live video token burn by 70–90% during static screens)?
 
 6. **End-to-End Live Wiring of `v3.5.0` Self-Improvement + `v3.6` Keyframe Ring (Zero File-Bloat Design):**
@@ -93,7 +93,7 @@ Instead of constant timer-based 1 FPS capture, use an **Event-Driven RAM-Only Ke
 
 ---
 
-## 4. Required Output Format — Overnight Autonomous Orchestrator Blueprint
+## 4. Required Output Format - Overnight Autonomous Orchestrator Blueprint
 
 **CRITICAL:** Your report will be handed directly to our **Antigravity Orchestrator** to execute **autonomously overnight** while Charley sleeps. Please format the final section as a crisp, unambiguous **Overnight Execution Handoff Spec** containing:
 

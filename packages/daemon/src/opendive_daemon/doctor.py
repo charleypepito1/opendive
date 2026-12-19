@@ -111,7 +111,7 @@ def recommend_profile_with_rationale(total_ram_gb: float, *, offline: bool = Fal
             return "local_16gb", f"{ram:.1f} GB RAM supports fully local routing plus 4B VLM ('local_16gb')."
         return "local_8gb", f"{ram:.1f} GB RAM fits offline 4B Q4_K_M routing + 2B VLM ('local_8gb')."
     if ram >= 16.0:
-        return "local_16gb", f"{ram:.1f} GB RAM (>= 16 GB) has headroom for 100% offline local AI ('local_16gb' — free, zero quota; or 'paid_hybrid' for optional BYO-key cloud fast lane)."
+        return "local_16gb", f"{ram:.1f} GB RAM (>= 16 GB) has headroom for 100% offline local AI ('local_16gb' - free, zero quota; or 'paid_hybrid' for optional BYO-key cloud fast lane)."
     if ram < 12.0:
         return "free_hybrid", f"{ram:.1f} GB RAM (< 12 GB) fits local-first voice + commands with optional cloud fallback ('free_hybrid'; or 'local_8gb' for 100% offline local AI)."
     return "free_hybrid", f"{ram:.1f} GB RAM (12-16 GB) fits local-first + optional cloud fallback ('free_hybrid'; or 'local_8gb' for 100% offline local AI)."
@@ -336,9 +336,9 @@ def describe_whisper_voice_status(whisper_info: Mapping[str, Any] | None = None)
     model_name = info.get("model_name") or (Path(str(model_path)).name if model_path else None)
     fix_cmd = "Run: uv run opendive doctor --fix"
     if srv_bin and model_path:
-        return {"ok": True, "summary": f"Whisper {model_name} (resident whisper-server — already ready on your PC!)", "fix": "", "ready": True, "model_name": model_name, "binary_path": str(srv_bin)}
+        return {"ok": True, "summary": f"Whisper {model_name} (resident whisper-server - already ready on your PC!)", "fix": "", "ready": True, "model_name": model_name, "binary_path": str(srv_bin)}
     if cli_bin and model_path:
-        return {"ok": True, "summary": f"Whisper {model_name} (whisper-cli — already ready on your PC!)", "fix": "", "ready": True, "model_name": model_name, "binary_path": str(cli_bin)}
+        return {"ok": True, "summary": f"Whisper {model_name} (whisper-cli - already ready on your PC!)", "fix": "", "ready": True, "model_name": model_name, "binary_path": str(cli_bin)}
     if srv_bin or cli_bin:
         bin_label, bin_path = ("whisper-server", srv_bin) if srv_bin else ("whisper-cli", cli_bin)
         return {"ok": False, "summary": f"Found {bin_label} on your PC ({bin_path}), just needs the ggml-large-v3-turbo-q5_0 model (~574 MB)", "fix": fix_cmd, "ready": False, "model_name": None, "binary_path": str(bin_path)}
@@ -354,7 +354,7 @@ def build_recommended_setup_summary(snap: Mapping[str, Any], report: DoctorRepor
     local_ai = (
         "Local Ollama (100% Free · Zero Quota)" if (ld.get("ollama_reachable") or ld.get("ollama_bin"))
         else "Local llama-server (100% Free · Zero Quota)" if (ld.get("llama_server_reachable") or ld.get("llama_server_bin"))
-        else "Local AI (Ollama / llama-server — 100% Free, Zero Quota)"
+        else "Local AI (Ollama / llama-server - 100% Free, Zero Quota)"
     )
     vision = snap.get("vision_brain", {})
     fallback = f"Optional fallback: {vision.get('summary')}" if bool(vision.get("ok")) else "Optional cloud fallback (Gemini / Claude / OpenRouter / paid ChatGPT Codex) for hard visual tasks"
@@ -381,7 +381,7 @@ def build_doctor_dashboard(
     snap["voice_stt"] = describe_whisper_voice_status(whisper_info)
     vb = dict(snap.get("vision_brain") or {})
     if vb.get("ok") and "codex" in str(vb.get("summary", "")).lower():
-        vb["summary"] = f"{vb['summary']} (uses paid ChatGPT subscription quota — 5-hr limit)"
+        vb["summary"] = f"{vb['summary']} (uses paid ChatGPT subscription quota - 5-hr limit)"
         vb["fix"] = "Counts against your paid ChatGPT Plus/Pro 5-hour window; best used as an optional fallback after local commands & Local AI."
     elif not vb.get("ok"):
         vb["summary"] = "Optional (everyday commands & Whisper voice already run 100% locally for free)"
@@ -408,7 +408,7 @@ def format_doctor_dashboard(
     lines.extend([sep, f"  {rec['title']}", sep, f"  Best stack    : {rec['best_stack']}", f"  Why           : {rec['why']}", f"  Already ready : {ready_str}"])
     lines.extend(
         [f"{'  1-click setup : ' if i == 0 else '                  '}{s}" for i, s in enumerate(rec["one_click_setup"])]
-        or ["  1-click setup : None — everything is already ready on your PC!"]
+        or ["  1-click setup : None - everything is already ready on your PC!"]
     )
     lines.append(bar)
     return "\n".join(lines)

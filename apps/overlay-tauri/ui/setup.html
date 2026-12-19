@@ -46,10 +46,10 @@
 
         <div class="why-box" id="why-hardware-box" hidden>
           <div class="hw-grid">
-            <div class="hw-card"><span class="hw-label">System</span><strong id="hw-os">—</strong><small id="hw-cpu" class="muted">—</small></div>
-            <div class="hw-card"><span class="hw-label">Memory</span><strong id="hw-ram">—</strong><small id="hw-ram-avail" class="muted">—</small></div>
-            <div class="hw-card"><span class="hw-label">GPU</span><strong id="hw-gpu">—</strong><small id="hw-vram" class="muted">—</small></div>
-            <div class="hw-card"><span class="hw-label">Storage</span><strong id="hw-disk">—</strong><small id="hw-cache" class="muted">—</small></div>
+            <div class="hw-card"><span class="hw-label">System</span><strong id="hw-os">-</strong><small id="hw-cpu" class="muted">-</small></div>
+            <div class="hw-card"><span class="hw-label">Memory</span><strong id="hw-ram">-</strong><small id="hw-ram-avail" class="muted">-</small></div>
+            <div class="hw-card"><span class="hw-label">GPU</span><strong id="hw-gpu">-</strong><small id="hw-vram" class="muted">-</small></div>
+            <div class="hw-card"><span class="hw-label">Storage</span><strong id="hw-disk">-</strong><small id="hw-cache" class="muted">-</small></div>
           </div>
           <div id="already-ready-wrap" hidden>
             <span class="hw-label">Already ready on your PC</span>
@@ -158,7 +158,7 @@
               </div>
               <div class="mic-test-box" id="mic-test-box" hidden>
                 <div class="mic-test-top">
-                  <strong id="mic-test-status">Recording 3 seconds — speak or clap twice…</strong>
+                  <strong id="mic-test-status">Recording 3 seconds - speak or clap twice…</strong>
                   <code id="mic-test-db"></code>
                 </div>
                 <div class="meter-track"><div class="meter-fill" id="mic-meter-fill"></div></div>
@@ -180,7 +180,7 @@
 
             <div class="drive-box">
               <div class="panel-head">
-                <span class="field-label">Step 1 — Pick Your Complex-Screen Vision Brain (Everyday Commands Always Stay 100% Local)</span>
+                <span class="field-label">Step 1 - Pick Your Complex-Screen Vision Brain (Everyday Commands Always Stay 100% Local)</span>
                 <span class="badge ok" id="vision-choice-badge">Auto</span>
               </div>
               <div class="speed-note" id="system1-speed-note">
@@ -201,15 +201,15 @@
                   </label>
                   <label class="field">
                     <span class="field-label" id="byom-key-label">Gemini API Key (GEMINI_API_KEY)</span>
-                    <input id="byom-key" type="password" placeholder="Paste key (e.g. AIza…) — saved locally in .env" autocomplete="off">
+                    <input id="byom-key" type="password" placeholder="Paste key (e.g. AIza…) - saved locally in .env" autocomplete="off">
                   </label>
                 </div>
                 <div class="note-banner" id="gemini-credits-note" hidden>
                   <strong>Already have Google AI Pro or Ultra?</strong><br>
                   Unlike Codex CLI, OpenDive can’t use your Google AI subscription to sign in. Google requires a Gemini API key here.<br>
-                  <strong>Monthly API credits</strong> — Pro $10 · Ultra $40–$100 (USD).
+                  <strong>Monthly API credits</strong> - Pro $10 · Ultra $40–$100 (USD).
                   Sign in with your Pro/Ultra Gmail at Google AI Studio → Claim monthly credits, enable Auto-apply (first-time Prepay billing needs a one-time $5 deposit; Google spends monthly credits first), then copy your Paid API key.<br>
-                  <strong>Screenshot privacy</strong> — Google doesn’t train on screenshots sent through a Paid project. Free-tier screenshots may be used for training.
+                  <strong>Screenshot privacy</strong> - Google doesn’t train on screenshots sent through a Paid project. Free-tier screenshots may be used for training.
                   <div class="footer-actions mt-8 wrap-actions">
                     <button id="btn-open-gemini-credits" class="btn-secondary" type="button">Get credits here (AI Studio) ↗</button>
                     <button id="btn-open-gemini-apikey" class="btn-secondary" type="button">Get API key ↗</button>
@@ -219,7 +219,7 @@
             </div>
 
             <p class="muted">
-              Step 2 — Everyday Text Router (optional; stays local if Ollama/LM Studio is running, or pick another provider key):
+              Step 2 - Everyday Text Router (optional; stays local if Ollama/LM Studio is running, or pick another provider key):
             </p>
             <div class="router-grid" id="router-grid"></div>
 
@@ -247,7 +247,7 @@
               <span class="badge ok" id="bridge-pair-badge">Already on your PC</span>
             </div>
             <p class="muted">
-              No Chrome Web Store download needed — bundled locally in your OpenDive folder for ~50 ms DOM clicks. Follow these 3 quick steps:
+              No Chrome Web Store download needed - bundled locally in your OpenDive folder for ~50 ms DOM clicks. Follow these 3 quick steps:
             </p>
             <div class="drive-box micro-guide" id="browser-install-steps">
               <div class="guide-step" data-guide-step="1">
@@ -297,7 +297,7 @@
           <section class="wb-pane" id="tab-storage" hidden aria-labelledby="h-storage">
             <div class="panel-head">
               <h2 class="pane-h2" id="h-storage">Storage &amp; Optional Add-ons</h2>
-              <span class="badge" id="storage-free-badge">—</span>
+              <span class="badge" id="storage-free-badge">-</span>
             </div>
             <div class="profile-grid" id="profile-grid"></div>
             <div class="drive-box">
@@ -322,7 +322,7 @@
                 <label class="field">
                   <span class="field-label">Monthly Backup Safety-Net Cap</span>
                   <select id="frontier-cap">
-                    <option value="0">Off ($0 / mo — Recommended with Helium/Astra)</option>
+                    <option value="0">Off ($0 / mo - Recommended with Helium/Astra)</option>
                     <option value="2">Light Safety Net (Cap at $2 / mo)</option>
                     <option value="5">Standard Fallback (Cap at $5 / mo)</option>
                     <option value="10">Power User (Cap at $10 / mo)</option>
@@ -347,7 +347,7 @@
               <div id="redactor-box">
                 <label class="check-row" id="redactor-row">
                   <input type="checkbox" id="chk-redactor">
-                  <span class="check-row-label">Enable BYO Local Visual Privacy Redactor (e.g. Blink-4.3M ONNX — optional, advanced)</span>
+                  <span class="check-row-label">Enable BYO Local Visual Privacy Redactor (e.g. Blink-4.3M ONNX - optional, advanced)</span>
                   <span class="badge" id="redactor-badge">Off</span>
                 </label>
                 <div id="redactor-options" hidden>

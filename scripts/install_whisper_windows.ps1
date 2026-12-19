@@ -75,7 +75,7 @@ $whisperCliExe = Join-Path $whisperDir "whisper-cli.exe"
 $hasCudaDll = ($null -ne (Get-ChildItem -Path $whisperDir -Filter "*cuda*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1))
 $needsCudaUpgrade = ($gpuBackend -like "cuda*") -and (-not $hasCudaDll)
 if ($needsCudaUpgrade -and (Test-Path $whisperServerExe)) {
-    Write-Host "CPU-only whisper-server.exe detected on CUDA GPU — upgrading to CUDA 12.4 GPU binary (~6x faster)..." -ForegroundColor Yellow
+    Write-Host "CPU-only whisper-server.exe detected on CUDA GPU - upgrading to CUDA 12.4 GPU binary (~6x faster)..." -ForegroundColor Yellow
 }
 if ($Force -or $needsCudaUpgrade -or (-not ((Test-Path $whisperServerExe) -and (Test-Path $whisperCliExe)))) {
     Get-Process -Name "whisper-server","opendive-overlay" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue

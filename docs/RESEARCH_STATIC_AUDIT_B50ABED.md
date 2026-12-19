@@ -1,4 +1,4 @@
-# OpenDive — Static Code Audit (`b50abed`) & Snappy v2 Working-Tree Cross-Check
+# OpenDive - Static Code Audit (`b50abed`) & Snappy v2 Working-Tree Cross-Check
 
 > **Status:** Researched engineering findings & disposition baseline (**not** implementation authorization).
 > **Origin:** Independent static code & pinned-interface audit of `main` (`b50abed`), cross-checked line-by-line against the current unpushed Snappy v2 working tree in `/Users/charley/opendive`.
@@ -14,7 +14,7 @@
 3. **Trigger-Time Context Binding (Pursue Narrowly):** Capture a short-lived target identity reference at trigger onset (not after transcription), propagate observed owner identity on `ObservationSnapshot`, and fix the `ScreenQaEngine` positional argument inversion bug (`query`/`context`/`source` vs `system_p`/`ui_ctx`/`query`).
 4. **Offline Practice & Honest Capability Readiness (Pursue):** Never report "Ready" on failed sidecar restart or mere file existence; add a zero-download, network-independent typed rehearsal on an app-owned fixture; separate mic-signal-detected from full-duplex live readiness; fix polite-prefix normalization for numeric volume (`"please set volume to 40%"`).
 5. **Literal Transport & Scoped App-Name Disambiguation (Conditional):** Stop stripping `"thank you"` from typed/CLI literal payloads (`"search YouTube for Dido Thank You"`), reject 2-char fuzzy matches (`"open AI"` → `"mail"`) and surface fuzzy ties (`"open studio"` → Android Studio vs VS Code) explicitly as clarification instead of silently picking alphabetically first; only consider an explicit user-approved app alias glossary afterward.
-6. **Second Vision Model (Defer):** Fix deterministic pointer/reticle bugs first — Guide pulsing `obs.bounds[0]` unconditionally, `unmap_normalized_point()` clamping out-of-content letterbox padding onto real window edges, and `ChangeGate` 96×60 averaging hiding small meaningful transitions — then test same-model native recrop before adding any second vision model.
+6. **Second Vision Model (Defer):** Fix deterministic pointer/reticle bugs first - Guide pulsing `obs.bounds[0]` unconditionally, `unmap_normalized_point()` clamping out-of-content letterbox padding onto real window edges, and `ChangeGate` 96×60 averaging hiding small meaningful transitions - then test same-model native recrop before adding any second vision model.
 
 ---
 
@@ -34,7 +34,7 @@ Every static finding from `b50abed` was checked directly against the current unc
 | **2c** | Pressing `Enter` outside a button while `hud-pill` is focused approves a `RED` confirmation | `apps/overlay-tauri/ui/js/hud_pill.js:428-432` | **STILL LIVE** |
 | **2d** | Global hotkey `Ctrl+Space` hardcoded in Rust, ignoring `config.overlay.global_hotkey` (macOS bilingual input-source collision risk) | `apps/overlay-tauri/src-tauri/src/lib.rs:190` | **STILL LIVE** |
 | **3a** | Context probe is read *after* transcription (`_build_probe` in `on_utterance`), `ActiveWindowInfo` lacks durable window/tab ID, and OCU fallback picks first non-OpenDive app without propagating owner to `dispatch_mcp_step` | `packages/daemon/src/opendive_daemon/headless.py:134-153,484` + `agent_loop.py:203-231` | **STILL LIVE** |
-| **3b** | **CRITICAL BUG:** `ScreenQaEngine._answer_from_text` calls `text_llm(query, wrapped, source)` while `agent_backends.py` defines `_text_llm(system_p, ui_ctx, query)` — **inverting `query` into system prompt and `"dom"`/`"ax"` into user query!** Plus `capture_provider` is omitted so Q&A vision fallback is dead. | `packages/mcp_agents/src/opendive_mcp/qa_steer.py:169,215` + `packages/daemon/src/opendive_daemon/agent_backends.py:106-141` | **STILL LIVE** |
+| **3b** | **CRITICAL BUG:** `ScreenQaEngine._answer_from_text` calls `text_llm(query, wrapped, source)` while `agent_backends.py` defines `_text_llm(system_p, ui_ctx, query)` - **inverting `query` into system prompt and `"dom"`/`"ax"` into user query!** Plus `capture_provider` is omitted so Q&A vision fallback is dead. | `packages/mcp_agents/src/opendive_mcp/qa_steer.py:169,215` + `packages/daemon/src/opendive_daemon/agent_backends.py:106-141` | **STILL LIVE** |
 | **4a** | `finish_setup_and_launch` logs sidecar restart error, then still emits `sidecar-restarted`, closes wizard, and shows HUD | `apps/overlay-tauri/src-tauri/src/lib.rs:127-143` | **STILL LIVE** |
 | **4b** | `SET_VOLUME_RE` matches `cleaned` instead of polite-prefix `normalized`, so `"please set volume to 40%"` misses Tier-1.5 | `packages/router_safety/src/opendive_router/parametric_fastpath.py:264,366` | **STILL LIVE** |
 | **4c** | Setup mic test runs sequential record/playback (ignoring playback errors) instead of testing simultaneous duplex pair; legacy `whisper-cli` writes temp WAV (mitigated when `warm_whisper` server is active, still true on CLI fallback) | `packages/daemon/src/opendive_daemon/setup_wizard.py` + `whisper_stt.py` | **PARTIALLY MITIGATED** (`warm_whisper` uses in-memory WAV; CLI fallback still writes disk; mic test still sequential) |
@@ -49,22 +49,22 @@ Every static finding from `b50abed` was checked directly against the current unc
 ## Independent Test & Telemetry Reality Check
 
 - **Existing tests prove wiring, not real outcomes:**
-  - The visual E2E test uses a fake screenshot, canned planner steps, and mocked native input — it does not prove which real control fired or real latency.
+  - The visual E2E test uses a fake screenshot, canned planner steps, and mocked native input - it does not prove which real control fired or real latency.
   - The Guide test asserts only that *a* highlight pulse was emitted, not that it pointed at the queried target.
-  - The sidecar contract test launches dry-run in a controlled environment — it does not verify packaged signing, live macOS/Win11 permissions, or VoiceOver / Switch Control operability in WKWebView/WebView2.
+  - The sidecar contract test launches dry-run in a controlled environment - it does not verify packaged signing, live macOS/Win11 permissions, or VoiceOver / Switch Control operability in WKWebView/WebView2.
 - **Telemetry zero-default ambiguity:**
   - `LatencyRecord` defaults missing stage timings (`app_response_ms`, `feedback_ms`) to `0.0`, making "not observed" indistinguishable from "instantaneous."
-  - Future telemetry should carry `(attempt_id, target_id, epoch)` with explicit `measured | missing` markers and separate provider latency from verified app-state lag — **never** logging raw text, audio, or screenshots to collect clocks.
+  - Future telemetry should carry `(attempt_id, target_id, epoch)` with explicit `measured | missing` markers and separate provider latency from verified app-state lag - **never** logging raw text, audio, or screenshots to collect clocks.
 - **Separate Correctness Ledgers Required:** Track `already_true`, `tool_error`, `verified_transition`, `readback_missing`, `target_stale`, `no_permission`, and `unknown` separately before optimizing latency.
 
 ---
 
 ## Key Quantitative / External Priors Recorded by the Audit
 
-- **Playwright MCP `v0.0.87`:** Already provides per-tab snapshot revisions and compact after-action diffs (or `"None"`) — evaluate reusing supported replies as bounded observations before building a custom event bus.
-- **CB-Whisper Table 5:** Naïve decoder prompting improved named-entity recall (`83.4% → 93.3%`) while degrading general mixed WER (`4.9% → 5.8%`) — supports isolating slot-level entity resolution from global transcript rewriting.
+- **Playwright MCP `v0.0.87`:** Already provides per-tab snapshot revisions and compact after-action diffs (or `"None"`) - evaluate reusing supported replies as bounded observations before building a custom event bus.
+- **CB-Whisper Table 5:** Naïve decoder prompting improved named-entity recall (`83.4% → 93.3%`) while degrading general mixed WER (`4.9% → 5.8%`) - supports isolating slot-level entity resolution from global transcript rewriting.
 - **Moonshine 0.1.6 `set_keyterms`:** 500-utterance Small sample (100 terms): `boost=2` reduced listed-word error (`9.69% → 7.06%`) with slight non-listed increase (`4.70% → 4.85%`); `boost=4` degraded non-listed to `5.47%`.
 - **Visual Recrop vs Second Model:**
-  - *ScreenSpot-Pro* (OS-Atlas-7B): `18.9% → 40.2%` with tailored recrop (`4.0% → 15.1%` on icons) — supports wiring bounded native recrop + content-rect rejection *before* adding a second vision model.
+  - *ScreenSpot-Pro* (OS-Atlas-7B): `18.9% → 40.2%` with tailored recrop (`4.0% → 15.1%` on icons) - supports wiring bounded native recrop + content-rect rejection *before* adding a second vision model.
   - *GUI-Actor 2B* verifier reranking: `36.7% → 41.8%` on ScreenSpot-Pro, `88.6% → 89.3%` on V2, at ~8.87 GB safetensors on disk with heavy ML deps conflicting with OpenDive's dependency policy.
   - Prefer deterministic hit-testing (`AXUIElementCopyElementAtPosition`, `document.elementFromPoint`, UIA `ElementFromPoint`) + exact content rectangles (`ScreenCaptureKit` / WGC) as first-line verification before considering an abstain-only local verifier.

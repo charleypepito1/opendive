@@ -40,11 +40,11 @@ uv run opendive calibrate-clap --self-test --dry-run --json
 
 ### What the Wizard Measures (~25 seconds total)
 
-1. **10 seconds — Room Noise Floor:**
+1. **10 seconds - Room Noise Floor:**
    Sit quietly with your normal HVAC/fan/desk ambient audio running. OpenDive measures your baseline RMS floor and ambient variance so Stage-1 DSP SNR stays clean without triggering on background hum.
-2. **5 Double-Claps — Natural Gesture Capture:**
+2. **5 Double-Claps - Natural Gesture Capture:**
    Clap naturally at your normal desk distance (five double-clap pairs). OpenDive records your peak SNR, rising-edge jump, inter-clap spacing (`min_pair_gap_ms` / `max_pair_gap_ms`), and YAMNet 1D `[15600]` `Hands`/`Clapping` scores (`idx 56, 58`) across both `0 ms` and `-10 ms` recovery phases.
-3. **5 seconds — Typing & Desk Negatives:**
+3. **5 seconds - Typing & Desk Negatives:**
    Type vigorously on your actual keyboard (and optionally tap the desk) for 5 seconds. OpenDive measures competing non-clap scores (`Speech`, `Applause`, `Typing/Keyboard`) to compute a safe `dsp_db_threshold`, `min_clap_prob`, and `contrastive_margin` with zero false triggers.
 
 ### Tuned `[clap]` Parameters Explained
@@ -134,7 +134,7 @@ Confirm that:
 
 ## 3. Optional Personal `openWakeWord` `.onnx` Model
 
-By default, OpenDive arms via **`Ctrl+Space`**, **Double-Clap**, or **`Cmd+D` / `Ctrl+D`** (when `hud-pill` is focused)—no wake word is required.
+By default, OpenDive arms via **`Ctrl+Space`**, **Double-Clap**, or **`Cmd+D` / `Ctrl+D`** (when `hud-pill` is focused) - no wake word is required.
 
 If you want hands-free spoken activation (e.g., *"Hey Dive"*), OpenDive supports loading a user-supplied `.onnx` wake-word model via `OptionalWakeWordDetector` (`packages/audio_engine/src/opendive_audio/moonshine_stt.py`).
 
@@ -145,7 +145,7 @@ Many pre-trained community `openWakeWord` weights carry **CC-BY-NC-SA** (non-com
 ### Step-by-Step Setup (~30–45 minutes, one-time)
 
 1. **Train your custom phrase `.onnx` model:**
-   - Use the official `openWakeWord` automatic synthetic training notebook (Apache-2.0 training code) to generate synthetic TTS positive examples for your chosen 2–3 syllable wake phrase (for example, `"hey dive"` or `"open dive"`—avoid 1-syllable words that trigger on ambient speech).
+   - Use the official `openWakeWord` automatic synthetic training notebook (Apache-2.0 training code) to generate synthetic TTS positive examples for your chosen 2–3 syllable wake phrase (for example, `"hey dive"` or `"open dive"` - avoid 1-syllable words that trigger on ambient speech).
    - Export the resulting single-file `.onnx` classifier (expecting `16 kHz` `float32` input frames and emitting a scalar activation probability in `[0, 1]`).
 2. **Store the model in your local OpenDive cache (never inside the git repo):**
    ```bash
@@ -239,6 +239,6 @@ uv run opendive exec "search mdn for AbortController" \
 
 When the daemon starts (and whenever your app index or `macros.toml` updates), OpenDive collects installed application names, aliases, and macro trigger vocabulary, sanitizes/deduplicates them (`sanitize_keyterms()`), and passes them to Moonshine's low-level streaming `Transcriber` via `set_keyterms(...)` between phrases:
 
-- **Default boost (`[audio].keyterm_boost = 2.0`):** Gate-S verified sweet spot—significantly improves recognition of proper nouns, product names, and dev tools (e.g., *Linear*, *Figma*, *MDN*, *Obsidian*, *GitHub*) without hallucinating keyterms during normal prose.
+- **Default boost (`[audio].keyterm_boost = 2.0`):** Gate-S verified sweet spot - significantly improves recognition of proper nouns, product names, and dev tools (e.g., *Linear*, *Figma*, *MDN*, *Obsidian*, *GitHub*) without hallucinating keyterms during normal prose.
 - **Avoid over-boosting:** Keep `keyterm_boost <= 4.5` (enforced by `AudioConfig`). Values `>= 5.0` distort ordinary words toward boosted app names.
 - **Tip:** Keep macro triggers short and phonetically distinct (2–4 words) so both Moonshine keyterm boosting and Tier-0 matching stay crisp.

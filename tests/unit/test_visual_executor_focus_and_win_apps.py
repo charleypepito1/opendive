@@ -99,7 +99,7 @@ async def test_visual_executor_still_pauses_when_user_switches_app_during_scroll
     )
     res = await executor.run("scroll down", ContextProbe(utterance="scroll down", active_app="brave.exe"), max_steps=4)
     assert res.status == "ok"
-    assert res.message == "Paused — you switched to notepad.exe"
+    assert res.message == "Paused - you switched to notepad.exe"
 
 
 def test_windows_discovers_discord_in_localappdata_and_desktop(tmp_path: Path) -> None:

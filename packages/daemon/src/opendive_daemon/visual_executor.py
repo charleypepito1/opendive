@@ -215,7 +215,7 @@ class VisualActionExecutor:
         self.outcome_ledger.record(verif.outcome, task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", detail=verif.reason)
         self.whyline_log.record(task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", outcome=verif.outcome, reason_code=_ver.WhylineReasonCode.UNKNOWN if verif.changed else _ver.WhylineReasonCode.READBACK_MISMATCH, evidence_fields={"verify_reason": verif.reason, "gate_reason": gate_dec.reason, "global_mad": verif.global_mad, "roi_mad": verif.roi_mad, "roi_max_delta": verif.roi_max_delta, "roi_changed_pixels": verif.roi_changed_pixels, "recrop_attempt": recrop_attempt})
         major_jump = bool(verif.changed and (verif.global_mad >= 8.0 or verif.reason == "global_change"))
-        note = f"[VERIFIED: major screen/page transition (mad={verif.global_mad:.1f})]" if major_jump else (f"[LOCAL UI CHANGE (roi_mad={verif.roi_mad:.1f}) — verify goal on current screenshot before done]" if verif.changed else "[NO visual change — click may have missed]")
+        note = f"[VERIFIED: major screen/page transition (mad={verif.global_mad:.1f})]" if major_jump else (f"[LOCAL UI CHANGE (roi_mad={verif.roi_mad:.1f}) - verify goal on current screenshot before done]" if verif.changed else "[NO visual change - click may have missed]")
         return (verif.changed, major_jump, note)
 
     @staticmethod
@@ -283,7 +283,7 @@ class VisualActionExecutor:
                 if (veto := self._check_control_gates(step=None, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
                     return veto
                 if step_idx >= 2 and expected_app and not prev_nav_action and (cur_app := self._active_app_name()) and cur_app.lower() != expected_app.lower() and "opendive" not in cur_app.lower():
-                    return AgentRunResult(status="ok", message=f"Paused — you switched to {cur_app}", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
+                    return AgentRunResult(status="ok", message=f"Paused - you switched to {cur_app}", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 prev_nav_action, step_pre_app, step_may_shift = False, "", False
                 t_step = time.perf_counter()
                 self._emit(_ev.StatusUpdateEvent(phase="seeing", detail=f"Seeing {probe.active_app or 'screen'}…", step_index=step_idx, total_steps=max_steps))
@@ -370,7 +370,7 @@ class VisualActionExecutor:
                             return early
 
                     if logical_xy is not None and (sv := _v37.verify_visual_click_stencil(cur_img, logical_xy, action=step.action, window_bounds=cur_bounds, config=self.config, win_native_rpc=self.win_native_rpc, capture_fn=self._stencil_capture_fn)) is not None and not sv.passed:
-                        history.append(f"[STENCIL DRIFT (l1={sv.l1_drift:.2f}): target shifted before click — re-planning]")
+                        history.append(f"[STENCIL DRIFT (l1={sv.l1_drift:.2f}): target shifted before click - re-planning]")
                         break
                     self._emit(_ev.StatusUpdateEvent(phase="acting", detail=f"{step.action.replace('_', ' ').title()} {step.label or step.text or ''}".strip(), step_index=step_idx, total_steps=max_steps))
                     if step.action in _FOCUS_SHIFT_ACTIONS and not step_may_shift:

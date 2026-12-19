@@ -56,8 +56,8 @@ from opendive_protocol.config import OpenDiveConfig, load_config
 
 _PROFILE_META: dict[str, dict[str, str]] = {
     "free_hybrid": {"title": "Local-First + Optional Cloud Fallback (Recommended)", "tagline": "Free local Whisper voice + instant local commands (zero quota). Uses local AI first and only escalates to a cloud model for hard visual tasks.", "cost": "Free locally · Optional cloud", "privacy": "Voice & everyday commands stay 100% on-device; optional cloud fallback is used only for hard visual tasks"},
-    "local_8gb": {"title": "100% Offline Local (8 GB+ RAM)", "tagline": "Downloads a local AI model (~3.3 GB) so everything runs on your PC with zero cloud calls and zero quota limits.", "cost": "100% Free · Zero Quota", "privacy": "100% offline on your PC — zero cloud calls, zero quota"},
-    "local_16gb": {"title": "100% Offline Local Pro (16 GB+ RAM)", "tagline": "Full local AI stack on your PC with extra RAM headroom — zero cloud calls, zero quota limits.", "cost": "100% Free · Zero Quota", "privacy": "100% offline on your PC — zero cloud calls, zero quota"},
+    "local_8gb": {"title": "100% Offline Local (8 GB+ RAM)", "tagline": "Downloads a local AI model (~3.3 GB) so everything runs on your PC with zero cloud calls and zero quota limits.", "cost": "100% Free · Zero Quota", "privacy": "100% offline on your PC - zero cloud calls, zero quota"},
+    "local_16gb": {"title": "100% Offline Local Pro (16 GB+ RAM)", "tagline": "Full local AI stack on your PC with extra RAM headroom - zero cloud calls, zero quota limits.", "cost": "100% Free · Zero Quota", "privacy": "100% offline on your PC - zero cloud calls, zero quota"},
     "paid_hybrid": {"title": "Cloud API Fast Lane (BYO Key)", "tagline": "Local Whisper voice + your own pay-as-you-go API key (Gemini, Claude, OpenAI, or OpenRouter) for fast complex screen tasks.", "cost": "Pay-as-you-go API", "privacy": "Voice stays 100% on-device; complex screen turns use your chosen API key"},
 }
 
@@ -130,7 +130,7 @@ def _detect_best_brain(backends: Mapping[str, Any]) -> tuple[str, bool]:
     cloud_label, cloud_ready = _detect_cloud_fallback(backends)
     if cloud_ready and cloud_label:
         return f"Free Local Commands + Optional {cloud_label}", True
-    return "Local AI (Ollama / llama-server — 100% Free, Zero Quota) + Optional Cloud Fallback", False
+    return "Local AI (Ollama / llama-server - 100% Free, Zero Quota) + Optional Cloud Fallback", False
 
 
 def _build_best_for_pc(
@@ -171,12 +171,12 @@ def _build_best_for_pc(
 
     prefix = "All Ready" if not needs_action else "Best for your PC"
     fallback_note = (
-        "ChatGPT Codex counts against your paid ChatGPT Plus/Pro 5-hour usage window — heavy screen tasks can burn quota quickly, so it is best kept as an optional fallback after local commands and Local AI."
+        "ChatGPT Codex counts against your paid ChatGPT Plus/Pro 5-hour usage window - heavy screen tasks can burn quota quickly, so it is best kept as an optional fallback after local commands and Local AI."
         if backends.get("codex_logged_in")
-        else "Use Local AI (Ollama / llama-server — 100% Free, Zero Quota) first, and add an optional cloud fallback (Gemini, Claude, OpenRouter, or paid ChatGPT Codex) only for hard multi-step visual screen tasks."
+        else "Use Local AI (Ollama / llama-server - 100% Free, Zero Quota) first, and add an optional cloud fallback (Gemini, Claude, OpenRouter, or paid ChatGPT Codex) only for hard multi-step visual screen tasks."
     )
     return {
-        "headline": f"{prefix}: Local First — Whisper large-v3-turbo + {brain_label}",
+        "headline": f"{prefix}: Local First - Whisper large-v3-turbo + {brain_label}",
         "rationale": f"Local-first setup for your {round(ram_total_gb)} GB PC: Whisper large-v3-turbo and everyday commands (open apps, scroll, tabs, volume) run 100% locally for free with zero quota. {fallback_note}",
         "already_ready": already_ready, "needs_action": needs_action,
     }

@@ -35,7 +35,7 @@ function createHud(stage, client, timers = window) {
       <div id="runtime-strip" class="hud-row runtime-strip">
         <button type="button" id="btn-mic-privacy" class="rt-pill" data-active="false" title="Toggle microphone privacy mode">Mic: Trigger</button>
         <button type="button" id="btn-live-mode" class="rt-pill" data-active="false" title="Toggle realtime Gemini Live mode">Live: Off</button>
-        <span id="mem-indicator" role="status" aria-live="polite" aria-atomic="true" aria-label="Visual memory unavailable" data-status="unknown">MEM —</span>
+        <span id="mem-indicator" role="status" aria-live="polite" aria-atomic="true" aria-label="Visual memory unavailable" data-status="unknown">MEM -</span>
         <span id="bridge-dot" class="bridge-dot" data-connected="false" title="Chrome Bridge: Offline">Bridge</span>
       </div>
     </form>
@@ -428,7 +428,7 @@ function createHud(stage, client, timers = window) {
     event.preventDefault();
     const value = input.value.trim(); if (!value) return;
     if (client.sendTypedCommand(value, "hud_pill")) { text = value; partial = false; phaseLabel = "Thinking"; state = "ROUTING"; finished = false; setCommand(false, { clear: true }); }
-    else { setCommand(false); feedback = true; $("result-message").textContent = "Daemon not connected — open Tray → Setup & Doctor"; $("result-meta").textContent = "offline"; render(); timers.clearTimeout(resultTimer); resultTimer = timers.setTimeout(() => { feedback = false; render(); }, 3500); }
+    else { setCommand(false); feedback = true; $("result-message").textContent = "Daemon not connected - open Tray → Setup & Doctor"; $("result-meta").textContent = "offline"; render(); timers.clearTimeout(resultTimer); resultTimer = timers.setTimeout(() => { feedback = false; render(); }, 3500); }
   };
   function focus() { focused = true; }
   window.addEventListener("focus", focus); window.addEventListener("blur", resignKey);

@@ -114,13 +114,13 @@ def handle_discourse_precheck(
     if daemon.fsm.state == DaemonState.EXECUTING:
         if match.intent == DiscourseIntent.SOFT_STOP_DONE:
             daemon.on_abort("user_done")
-            daemon._emit(_ev.ActionResultEvent(action_id=f"disc-{uuid4().hex[:8]}", status="ok", message="All good — stopped", tier=ExecutionTier.TIER0, latency_ms=max(0.0, stt_ms)))
-            return (DispatchOutcome(status="executed", state=daemon.fsm.state, tier="discourse", message="All good — stopped"), "", False)
+            daemon._emit(_ev.ActionResultEvent(action_id=f"disc-{uuid4().hex[:8]}", status="ok", message="All good - stopped", tier=ExecutionTier.TIER0, latency_ms=max(0.0, stt_ms)))
+            return (DispatchOutcome(status="executed", state=daemon.fsm.state, tier="discourse", message="All good - stopped"), "", False)
         if match.intent == DiscourseIntent.INTERRUPT_AND_LISTEN:
             daemon.on_abort("voice_wait")
             daemon._emit(daemon.fsm.arm(trigger_source, reason="voice_wait"))
-            daemon._emit(_ev.StatusUpdateEvent(phase="listening", detail="Paused — listening…"))
-            return (DispatchOutcome(status="aborted", state=daemon.fsm.state, tier="discourse", message="Paused — listening"), "", False)
+            daemon._emit(_ev.StatusUpdateEvent(phase="listening", detail="Paused - listening…"))
+            return (DispatchOutcome(status="aborted", state=daemon.fsm.state, tier="discourse", message="Paused - listening"), "", False)
         if match.intent == DiscourseIntent.INTERRUPT_AND_REDIRECT:
             daemon.on_abort("voice_redirect")
             return (None, match.cleaned_text, False)
@@ -133,7 +133,7 @@ def handle_discourse_precheck(
             chosen = pq.options[match.option_index]
             daemon._pending_question = None
             log_diag(f"discourse_pick: idx={match.option_index} chosen={chosen!r} raw={text!r}")
-            clarified = f"{pq.original_goal} (Clarification — Assistant asked: {pq.question} | User answered: {chosen})"
+            clarified = f"{pq.original_goal} (Clarification - Assistant asked: {pq.question} | User answered: {chosen})"
             return (None, clarified, True)
         if match.intent == DiscourseIntent.CONFIRM_NO:
             daemon._pending_question = None
@@ -179,7 +179,7 @@ async def _exec_browser_action(
         keep_query = str(form.params.get("keep_query") or form.target).strip()
         res = await browser_bridge.call("close_other_tabs", {"keep_query": keep_query}, safety=safety, probe=probe)
         if res.get("ok") is False:
-            return (False, f"No tab matched '{keep_query}' — kept all tabs open")
+            return (False, f"No tab matched '{keep_query}' - kept all tabs open")
         await _maybe_surface_browser(form.must_be_visible)
         return (True, f"Closed {res.get('closed', 0)} other tab(s), kept {res.get('kept') or form.target or 'active tab'}")
 

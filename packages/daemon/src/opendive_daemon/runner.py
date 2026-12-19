@@ -405,13 +405,13 @@ async def run_ws_server_loop(
             except Exception as exc:
                 log_diag(f"audio_start_failed: {exc!r}")
                 audio_runner = audio_runner_ref[0] = None
-                _on_daemon_event(ev.ActionResultEvent(action_id="startup-audio-err", status="rejected", message=f"Mic failed to open ({exc}) — typing still works; run `opendive doctor`", tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
+                _on_daemon_event(ev.ActionResultEvent(action_id="startup-audio-err", status="rejected", message=f"Mic failed to open ({exc}) - typing still works; run `opendive doctor`", tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
         _on_daemon_event(ev.ModeChangedEvent(mode=daemon.execution_mode, scoped_app=daemon.config.safety.scoped_app, allow_drive_mode=daemon.config.safety.allow_drive_mode, reason="startup"))
         _on_ws_connect()
         if not dry_run:
             _ = loop.create_task(agent_loop.warm_start_vision())
         if not readiness.ready and not dry_run:
-            _on_daemon_event(ev.ActionResultEvent(action_id="startup-readiness", status="rejected", message=f"{readiness.title} — {readiness.action_hint}".strip(" —"), tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
+            _on_daemon_event(ev.ActionResultEvent(action_id="startup-readiness", status="rejected", message=f"{readiness.title} - {readiness.action_hint}".strip(" -"), tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
         def _idle_hook(idle_s: float, **kw: Any) -> Any:
             return run_idle_housekeeping(bundle.learning_runtime, idle_seconds=idle_s, battery_guard=bundle.battery_guard, emit=_on_daemon_event, **kw)
         daemon._run_idle_housekeeping = _idle_hook  # type: ignore[attr-defined]

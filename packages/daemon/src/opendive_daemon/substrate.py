@@ -359,7 +359,7 @@ def export_capsule_markdown(capsule: ProjectCapsule) -> str:
     ]
     if capsule.ruled_out_evidence:
         lines.append("\n## Ruled-Out Evidence")
-        lines.extend(f'- "{ev.quote}" — {ev.reason}{f" ({ev.source_ref.href})" if ev.source_ref else ""} [saved_at_ms={ev.saved_at_ms}]' for ev in capsule.ruled_out_evidence)
+        lines.extend(f'- "{ev.quote}" - {ev.reason}{f" ({ev.source_ref.href})" if ev.source_ref else ""} [saved_at_ms={ev.saved_at_ms}]' for ev in capsule.ruled_out_evidence)
     if capsule.redacted_draft is not None:
         lines.append(f"\n## Redacted Draft\n{capsule.redacted_draft}")
     return "\n".join(lines) + "\n"
@@ -398,7 +398,7 @@ def build_whyline_response(
         rows: list[SourcedRecord | dict[str, Any]] = [{"field": "reason_code", "value": None, "status": "unavailable", "note": "no logged failure receipt found"}]
     else:
         ev_parts = [f"{k}={v}" for k, v in clean_ev.items()]
-        answer = f"{reason_code} ({component})" + (f" — {', '.join(ev_parts)}" if ev_parts else "")
+        answer = f"{reason_code} ({component})" + (f" - {', '.join(ev_parts)}" if ev_parts else "")
         citations = [f"{component}:{reason_code}"]
         rows = [
             {"field": "reason_code", "value": _safe_card_text(reason_code), "status": "verified"},

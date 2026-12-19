@@ -411,7 +411,7 @@ class HeadlessDaemon:
                 cancel_plan = _rtr.match_tier0(cleaned, trigger_source=effective_source)
                 self._pending_question = None
                 if not (cancel_plan is not None and cancel_plan.steps and all(s.kind == ActionKind.CANCEL for s in cancel_plan.steps)):
-                    cleaned = f"{pq.original_goal} (Clarification — Assistant asked: {pq.question} | User answered: {cleaned})"
+                    cleaned = f"{pq.original_goal} (Clarification - Assistant asked: {pq.question} | User answered: {cleaned})"
                     skip_fastpath = True
 
         probe = self._build_probe(cleaned, effective_source)

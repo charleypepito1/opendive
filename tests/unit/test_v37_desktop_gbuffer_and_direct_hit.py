@@ -297,5 +297,5 @@ def test_direct_hit_video_request_misses_and_blindfold_blocks() -> None:
     )
     assert miss.status == "miss" and miss.intent is None
 
-    blocked = resolver.resolve("click Cancel", snap, probe=_probe("1Password", "1Password — Vault"), safety=SafetyConfig())
+    blocked = resolver.resolve("click Cancel", snap, probe=_probe("1Password", "1Password - Vault"), safety=SafetyConfig())
     assert blocked.status == "blindfold_blocked" and blocked.element is None

@@ -1,4 +1,4 @@
-// Copyright OpenDive Contributors — SPDX-License-Identifier: Apache-2.0
+// Copyright OpenDive Contributors - SPDX-License-Identifier: Apache-2.0
 // Persistent Apple Neural Engine on-device streaming speech helper (SFSpeechRecognizer).
 // Protocol: newline-delimited JSON on stdin/stdout; exits 0 immediately on stdin EOF.
 

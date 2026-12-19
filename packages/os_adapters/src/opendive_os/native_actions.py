@@ -26,7 +26,7 @@ _CORE_GRAPHICS_PATH = "/System/Library/Frameworks/CoreGraphics.framework/CoreGra
 _CORE_FOUNDATION_PATH = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 _CG_MOUSE_EVENT_CLICK_STATE_FIELD = 1
 _HUD_TITLE_MARKERS: tuple[str, ...] = ("opendive hud", "opendive overlay", "opendive setup")
-_MACOS_AX_MSG = "macOS Accessibility permission is off — enable OpenDive in System Settings → Privacy & Security → Accessibility, then reopen OpenDive."
+_MACOS_AX_MSG = "macOS Accessibility permission is off - enable OpenDive in System Settings → Privacy & Security → Accessibility, then reopen OpenDive."
 
 _WIN_VK_MAP: dict[str, int] = {
     "ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "option": 0x12, "win": 0x5B, "meta": 0x5B, "super": 0x5B, "cmd": 0x11, "command": 0x11, "enter": 0x0D, "return": 0x0D, "tab": 0x09, "space": 0x20, "esc": 0x1B, "escape": 0x1B,

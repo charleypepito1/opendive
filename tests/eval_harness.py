@@ -395,7 +395,7 @@ def format_report(summary: EvalSummary) -> str:
     """Format a concise human-readable benchmark summary."""
     status = "PASS" if summary.passed else "FAIL"
     return "\n".join([
-        f"OpenDive Routing Eval [{summary.mode}] — {status}",
+        f"OpenDive Routing Eval [{summary.mode}] - {status}",
         f"  Total cases:                {summary.total_cases}",
         f"  Tier-0/1.5 fast-path hits:  {summary.fastpath_hits}/{summary.total_cases} ({summary.fastpath_hit_rate * 100:.1f}%, max {summary.fastpath_max_ms:.3f} ms)",
         f"  Overall intent accuracy:    {summary.overall_intent_accuracy * 100:.1f}% (tier accuracy: {summary.tier_accuracy * 100:.1f}%)",
