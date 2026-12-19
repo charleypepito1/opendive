@@ -264,17 +264,38 @@ function createOverlay(root, timers) {
     register(id, { group, tag, rect, isPreview: true, cx, cy, tagW: isDryRun ? 60 : 46 }, ttl_ms);
   }
 
+  function toCssBounds(b) {
+    if (isMac || !b || b._css) return b;
+    const rawScale = Number(b.display_scale || 0);
+    const dpr = rawScale > 1.01 ? rawScale : Number(host?.devicePixelRatio || 1);
+    const sx = Number(host?.screenX || 0), sy = Number(host?.screenY || 0);
+    if (dpr <= 1.01 && sx === 0 && sy === 0) return b;
+    const div = dpr > 1.01 ? dpr : 1;
+    return { ...b, x: (b.x / div) - sx, y: (b.y / div) - sy, width: b.width / div, height: b.height / div, display_scale: 1 };
+  }
+  function toCssPoint(pt, b) {
+    if (isMac || !pt) return pt;
+    const rawScale = Number(b?.display_scale || 0);
+    const dpr = rawScale > 1.01 ? rawScale : Number(host?.devicePixelRatio || 1);
+    const sx = Number(host?.screenX || 0), sy = Number(host?.screenY || 0);
+    if (dpr <= 1.01 && sx === 0 && sy === 0) return pt;
+    const div = dpr > 1.01 ? dpr : 1;
+    return { ...pt, x: (pt.x / div) - sx, y: (pt.y / div) - sy };
+  }
+
   function highlight(event, id = event.target_id) {
-    const { bounds, style = "box" } = event;
-    if (blindfold || !id || !bounds) return;
+    const rawBounds = event.bounds, style = event.style ?? "box";
+    if (blindfold || !id || !rawBounds) return;
+    const bounds = toCssBounds(rawBounds);
+    const cssEvent = bounds === rawBounds && !event.arrow_from ? event : { ...event, bounds, arrow_from: toCssPoint(event.arrow_from, rawBounds) };
     const action = actions.has(style);
-    const ttl = action ? actionTtl(style, event.ttl_ms) : (event.ttl_ms ?? 3000);
+    const ttl = action ? actionTtl(style, cssEvent.ttl_ms) : (cssEvent.ttl_ms ?? 3000);
     const { x, y, width, height } = bounds;
     const current = targets.get(id);
     const renewal = style === "slow_scroll" || style === "seeing"
-      ? JSON.stringify([style, x, y, width, height, event.label]) : null;
+      ? JSON.stringify([style, x, y, width, height, cssEvent.label]) : null;
     if (renewal && current?.renewal === renewal) {
-      if (id !== perceptionId) cursor?.highlight(event, current, ttl);
+      if (id !== perceptionId) cursor?.highlight(cssEvent, current, ttl);
       arm(id, current, ttl);
       void syncOverlayVisible();
       return;
@@ -282,8 +303,8 @@ function createOverlay(root, timers) {
     // Replace in one visibility transaction, even when this is the last live target.
     if (id !== perceptionId) remove(perceptionId);
     remove(id);
-    const cue = action && anims?.render(event, element, viewportW, viewportH, ttl);
-    if (id !== perceptionId) cursor?.highlight(event, cue, ttl);
+    const cue = action && anims?.render(cssEvent, element, viewportW, viewportH, ttl);
+    if (id !== perceptionId) cursor?.highlight(cssEvent, cue, ttl);
     if (cue) {
       svg.append(cue.group);
       root.append(cue.tag);
@@ -291,7 +312,7 @@ function createOverlay(root, timers) {
       return;
     }
     if (style === "preview") {
-      highlightPreview(event, id, bounds, ttl);
+      highlightPreview(cssEvent, id, bounds, ttl);
       return;
     }
     const rect = {
@@ -300,11 +321,11 @@ function createOverlay(root, timers) {
     };
     const group = element("g", { "data-target-id": id, class: "style-" + style });
     const tick = element("g");
-    if (event.arrow_from) connect(group, event.arrow_from, rect);
+    if (cssEvent.arrow_from) connect(group, cssEvent.arrow_from, rect);
     group.append(tick);
     drawFrame(group, rect, action ? "box" : style);
     svg.append(group);
-    const tag = makeTag(event);
+    const tag = makeTag(cssEvent);
     register(id, { group, tag, tick, rect, style, renewal }, ttl);
   }
 
@@ -328,7 +349,7 @@ function createOverlay(root, timers) {
           }
           highlight({
             target_id: "od-status-seeing", style: "seeing", label: "",
-            bounds: { x: 0, y: 0, width: viewportW, height: viewportH },
+            bounds: { x: 0, y: 0, width: viewportW, height: viewportH, _css: true },
           }, perceptionId);
         } else if (targets.has(perceptionId)) {
           remove(perceptionId);

@@ -432,11 +432,11 @@ def _dispatch_via_systemone_client(
         return daemon._finish_routing(status="rejected", reason=str(exc), utterance=cleaned, tier="system1", stt_ms=stt_ms, router_ms=router_ms, started=started, stage="error")
     router_ms = (time.perf_counter() - t_route) * 1000.0
     decision = _rtr.evaluate_systemone(outcome.result, probe, outcome.thresholds, daemon.config.safety)
-    if decision.risk == RiskTier.RED and (decision.accepted or decision.forced_red_override):
+    if decision.risk == RiskTier.RED:
         red_plan = _dh.build_escalated_plan(cleaned, tier=decision.escalation_tier or ExecutionTier.TIER2, risk=RiskTier.RED, trigger_source=trigger_source, summary=f"Destructive action: {cleaned}", requires_confirmation=True)
         return daemon._pause_for_confirmation(red_plan, decision, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
     if not decision.accepted:
-        if explicit_trigger and daemon.agent_loop is not None and not decision.blocked_by_blindfold and not blindfolded and decision.reason in {"low_choice_prob", "low_margin", "other_or_unclear", "low_directed_prob"}:
+        if explicit_trigger and daemon.agent_loop is not None and not decision.blocked_by_blindfold and not blindfolded and decision.risk != RiskTier.RED and decision.reason in {"low_choice_prob", "low_margin", "other_or_unclear", "low_directed_prob"}:
             return daemon._run_live_agent(cleaned, probe, tier=decision.escalation_tier or ExecutionTier.TIER2, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
         return daemon._finish_routing(status="rejected", reason=decision.reason, utterance=cleaned, tier="system1", stt_ms=stt_ms, router_ms=router_ms, started=started, stage="rejected", decision=decision)
     tier = decision.escalation_tier or ExecutionTier.TIER2

@@ -150,7 +150,7 @@ class VisualActionExecutor:
     def _check_safety(self, step: VisualPlanStep, *, step_idx: int, mode: ExecutionMode, human_approved: bool, history: list[str], target_bounds: ScreenRect | None) -> AgentRunResult | None:
         if step.text and _sg.is_denied_shell_text(step.text):
             return AgentRunResult(status="blocked", message=f"Blocked by DENY_TEXT safety rule: {step.text[:60]}", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
-        needs_red = step.is_destructive_ui or _sg.check_name_floor_override(step.label or step.target_ref) or (self.config.safety.confirm_clipboard_paste and _sg.is_clipboard_paste_action(step.action, step.text))
+        needs_red = step.is_destructive_ui or _sg.is_destructive_target(step.label, step.target_ref, action=step.action, submit=step.submit) or (self.config.safety.confirm_clipboard_paste and _sg.is_clipboard_paste_action(step.action, step.text))
         if needs_red and not human_approved:
             return AgentRunResult(status="needs_confirmation", message=f"Confirm irreversible action: {step.action} {step.label or step.text or ''}".strip(), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history, target_bounds=target_bounds)
         if mode == ExecutionMode.DRY_RUN:
@@ -284,6 +284,8 @@ class VisualActionExecutor:
             for step_idx in range(1, max_steps + 1):
                 if (veto := self._check_control_gates(step=None, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
                     return veto
+                if (bf_msg := _v38.check_live_blindfold_and_purge(probe, config=self.config, adapter=self.adapter, keyframe_ring=self.keyframe_ring, desktop_gbuffer=self.desktop_gbuffer, visual_redactor=self.visual_redactor)[0]) is not None:
+                    return AgentRunResult(status="blocked", message=bf_msg, tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 if step_idx >= 2 and expected_app and not prev_nav_action and (cur_app := self._active_app_name()) and cur_app.lower() != expected_app.lower() and "opendive" not in cur_app.lower():
                     return AgentRunResult(status="ok", message=f"Paused - you switched to {cur_app}", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 prev_nav_action, step_pre_app, step_may_shift = False, "", False

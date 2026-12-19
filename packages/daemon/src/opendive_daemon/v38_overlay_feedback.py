@@ -161,7 +161,37 @@ def realign_recrop_transform(
     return (full_nx, full_ny, full_tx)
 
 
+def check_live_blindfold_and_purge(
+    probe: ContextProbe, *, config: OpenDiveConfig, adapter: Any | None = None,
+    keyframe_ring: Any | None = None, desktop_gbuffer: Any | None = None,
+    visual_redactor: Any | None = None,
+) -> tuple[str | None, ContextProbe]:
+    """Re-probe live foreground window (app, title, URL), check Blindfold, and purge caches if blocked."""
+    live = probe
+    if adapter is not None:
+        with contextlib.suppress(Exception):
+            win = adapter.get_active_window()
+            live = probe.model_copy(update={
+                "active_app": str(getattr(win, "app_name", "") or probe.active_app),
+                "active_window_title": str(getattr(win, "window_title", "") or probe.active_window_title),
+                "active_url": getattr(win, "url", probe.active_url),
+            })
+    bf = _sg.check_blindfold(
+        live,
+        _sg.blindfold_config_from_config(
+            config, redactor_ready=bool(visual_redactor is not None and getattr(visual_redactor, "ready", False))
+        ),
+    )
+    if not bf.blocked:
+        return (None, live)
+    if keyframe_ring is not None:
+        keyframe_ring.purge_blindfold()
+    if desktop_gbuffer is not None:
+        desktop_gbuffer.purge_blindfold()
+    return (f"sensitive_app_blindfold: {bf.reason}", live)
+
+
 __all__ = [
-    "HighlightStyle", "emit_action_animation", "realign_recrop_transform",
-    "resolve_action_animation_style", "start_speculative_gbuffer_refresh",
+    "HighlightStyle", "check_live_blindfold_and_purge", "emit_action_animation",
+    "realign_recrop_transform", "resolve_action_animation_style", "start_speculative_gbuffer_refresh",
 ]

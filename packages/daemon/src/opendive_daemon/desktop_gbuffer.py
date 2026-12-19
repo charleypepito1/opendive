@@ -298,7 +298,13 @@ class DesktopGBuffer:
         self.churn_governor = churn_governor if churn_governor is not None else TileChurnGovernor()
         self._history: deque[GBufferSnapshot] = deque(maxlen=max(2, int(max_history)))
         self._epoch = 0
+        self._purge_gen = 0
         self._current = GBufferSnapshot(0, 0.0, "", "", (), (), 1.0, (), True)
+
+    @property
+    def purge_generation(self) -> int:
+        with self._lock:
+            return self._purge_gen
 
     def snapshot(self) -> GBufferSnapshot:
         with self._lock:
@@ -308,6 +314,7 @@ class DesktopGBuffer:
         self, *, app_id: str = "", window_title: str = "", open_windows: Sequence[str] = (),
         uia_nodes: Sequence[Any] = (), ax_elements: Sequence[Any] = (), ocr_elements: Sequence[Any] = (),
         dom_elements: Sequence[Any] = (), mog_marks: Sequence[Any] = (), quiescent: bool = True, now: float | None = None,
+        expected_purge_gen: int | None = None,
     ) -> GBufferSnapshot:
         ts = time.monotonic() if now is None else float(now)
         source_inputs: tuple[tuple[ElementSource, Sequence[Any]], ...] = (("uia", uia_nodes), ("ax", ax_elements), ("dom", dom_elements), ("ocr", ocr_elements), ("mog", mog_marks))
@@ -339,6 +346,8 @@ class DesktopGBuffer:
                     kept.append(cand)
         safe_windows = tuple(w_s for w in open_windows if (w_s := str(w).strip()) and not _is_private_window_title(w_s))
         with self._lock:
+            if expected_purge_gen is not None and self._purge_gen != expected_purge_gen:
+                return self._current
             self._epoch += 1
             snap = GBufferSnapshot(self._epoch, ts, app_id, window_title, safe_windows, tuple(kept), ax_coverage, sources_used, quiescent)
             self._current = snap
@@ -384,6 +393,7 @@ class DesktopGBuffer:
 
     def purge_blindfold(self) -> int:
         with self._lock:
+            self._purge_gen += 1
             elem_count, snap_count = sum(len(s.elements) for s in self._history), len(self._history)
             self._history.clear()
             self.churn_governor.reset()

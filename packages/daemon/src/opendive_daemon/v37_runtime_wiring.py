@@ -79,6 +79,7 @@ def refresh_desktop_gbuffer(
     if _sg.check_blindfold(probe, _sg.blindfold_config_from_config(config, redactor_ready=visual_redactor_ready)).blocked:
         gbuffer.purge_blindfold()
         return gbuffer.snapshot()
+    start_gen = gbuffer.purge_generation
     open_windows = _get_open_windows(adapter)
     want_uia = win_native_rpc is not None and os.environ.get("OPENDIVE_TEST_MODE") != "1"
     want_ocr = win_native_rpc is not None or image is not None
@@ -109,7 +110,7 @@ def refresh_desktop_gbuffer(
         uia_nodes, ocr_elements = (_fetch_uia() if want_uia else ()), (_fetch_ocr() if want_ocr else ())
     return gbuffer.update_from_sources(
         app_id=probe.active_app or "", window_title=probe.active_window_title or "", open_windows=open_windows,
-        uia_nodes=uia_nodes, ocr_elements=ocr_elements, mog_marks=mog_marks, quiescent=quiescent,
+        uia_nodes=uia_nodes, ocr_elements=ocr_elements, mog_marks=mog_marks, quiescent=quiescent, expected_purge_gen=start_gen,
     )
 
 
@@ -267,11 +268,9 @@ async def try_direct_hit_stage(
             return (None, None)
         _v38.emit_action_animation(emit, "focus", label=target_app, target_id="direct-focus")
         await asyncio.sleep(0.12)
-        new_app, new_title = target_app, ""
-        with contextlib.suppress(Exception):
-            win = await asyncio.to_thread(adapter.get_active_window)
-            new_app, new_title = str(getattr(win, "app_name", "") or target_app), str(getattr(win, "window_title", "") or "")
-        active_probe = probe.model_copy(update={"active_app": new_app, "active_window_title": new_title})
+        bf_reason, active_probe = _v38.check_live_blindfold_and_purge(probe.model_copy(update={"active_app": target_app, "active_window_title": "", "active_url": None}), config=config, adapter=adapter, desktop_gbuffer=gbuffer)
+        if bf_reason is not None:
+            return (AgentRunResult(status="blocked", message=bf_reason, tier=ExecutionTier.TIER1_5), None)
         snap = await asyncio.to_thread(_refresh, active_probe)
         decision = resolver.resolve(utterance, snap, probe=active_probe, safety=config.safety)
     elif can_refresh and not _snapshot_is_fresh(snap, active_probe.active_app or "", now, window_title=active_probe.active_window_title or ""):
@@ -327,10 +326,12 @@ async def try_system1_grounded_stage(
     else:
         return (None, None)
 
-    started = time.perf_counter() if t0 is None else t0
+    started, start_gen = time.perf_counter() if t0 is None else t0, gbuffer.purge_generation
     dec = await planner.plan(utterance, snap, active_app=probe.active_app or "", open_windows=snap.open_windows, probe=probe)
-    if dec is None:
+    if dec is None or gbuffer.purge_generation != start_gen or gbuffer.snapshot().epoch != snap.epoch or not gbuffer.snapshot().elements:
         return (None, None)
+    if (bf_msg := _v38.check_live_blindfold_and_purge(probe, config=config, adapter=adapter, desktop_gbuffer=gbuffer)[0]) is not None:
+        return (AgentRunResult(status="blocked", message=bf_msg, tier=ExecutionTier.TIER1_5), None)
     tb = ScreenRect(x=dec.bounds[0], y=dec.bounds[1], width=max(1.0, dec.bounds[2]), height=max(1.0, dec.bounds[3])) if dec.bounds else None
     if dec.is_destructive_ui and not human_approved:
         return (AgentRunResult(status="needs_confirmation", message=f"Confirm irreversible action: {dec.decision} {dec.label or dec.action_arg}".strip(), tier=ExecutionTier.TIER1_5, steps_taken=0, target_bounds=tb), None)
