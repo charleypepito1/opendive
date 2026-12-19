@@ -331,10 +331,12 @@ class CommandFormFiller:
     def __init__(
         self, *, transport: httpx.AsyncBaseTransport | None = None, env: Mapping[str, str] | None = None,
         local_timeout_s: float = 1.5, cloud_timeout_s: float = 2.0, cache_ttl_s: float = 30.0,
+        allow_cloud_fallback: bool = True,
     ) -> None:
         self._transport, self._env = transport, (dict(env) if env is not None else os.environ)
         self._local_timeout_s, self._cloud_timeout_s = max(0.1, float(local_timeout_s)), max(0.1, float(cloud_timeout_s))
         self._cache_ttl_s = max(0.0, float(cache_ttl_s))
+        self._allow_cloud_fallback = bool(allow_cloud_fallback)
         self._cached_local: tuple[float, _LocalBackend | None] | None = None
 
     async def _discover_local(self) -> _LocalBackend | None:
@@ -429,6 +431,8 @@ class CommandFormFiller:
             if (content := await self._post_chat(local.kind, local.url, local.model, user_prompt, timeout_s=self._local_timeout_s)) is not None:
                 return self._validate(content, utterance, "tier1_local_llm", **val_kw)
             self._cached_local = None
+        if not self._allow_cloud_fallback:
+            return None
         for key_env, url, model in _CLOUD_PROVIDERS:
             if (api_key := self._env.get(key_env, "").strip()) and (content := await self._post_chat("openai_compat", url, model, user_prompt, timeout_s=self._cloud_timeout_s, api_key=api_key)) is not None:
                 return self._validate(content, utterance, "tier1_cloud_llm", **val_kw)

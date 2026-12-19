@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -38,6 +39,30 @@ if TYPE_CHECKING:
 _BROWSER_APP_HINTS = ("chrome", "chromium", "brave", "edge", "safari", "firefox", "arc", "opera")
 _BROWSER_QUERY_HINTS = ("tab", "onglet", "browser", "brave", "chrome", "edge", "firefox", "safari", "youtube")
 _DOM_QUERY_HINTS = ("click", "clique", "press", "tap", "youtube", "home", "button", "link", "open", "ouvre")
+_FOREIGN_APP_CLAUSE_RE = re.compile(r"\b(?:on|in|dans|sur)\s+(?:the\s+)?([a-z0-9][a-z0-9\s._-]{1,36})[.!?]*$", re.I)
+_GENERIC_LOC_NOUNS = frozenset({"screen", "page", "browser", "tab", "window", "my screen", "the screen", "the page", "this page", "youtube", "brave", "chrome", "edge", "firefox", "safari"})
+_WORD_RE = re.compile(r"[a-z0-9]{2,}", re.I)
+_STOP_WORDS = frozenset({"the", "can", "you", "please", "click", "press", "tap", "button", "link", "open", "for", "me", "now", "this", "that", "on", "in"})
+
+
+def _utterance_targets_other_app(utterance: str, probe: ContextProbe) -> bool:
+    """Return True when the utterance explicitly targets another app/window (e.g. '... on OBS')."""
+    if (m := _FOREIGN_APP_CLAUSE_RE.search(utterance.strip())) is None:
+        return False
+    target = " ".join(m.group(1).strip().lower().split())
+    if not target or target in _GENERIC_LOC_NOUNS:
+        return False
+    active_ctx = f"{probe.active_app or ''} {probe.active_window_title or ''} {probe.active_url or ''}".lower()
+    return target not in active_ctx and target.replace(" ", "") not in active_ctx.replace(" ", "")
+
+
+def _dom_target_grounded(utterance: str, target: str) -> bool:
+    """Reject blind LLM CLICK_DOM hallucinations whose target shares zero meaningful words with the utterance."""
+    t_words = {w.lower() for w in _WORD_RE.findall(target) if w.lower() not in _STOP_WORDS}
+    if not t_words:
+        return False
+    u_words = {w.lower() for w in _WORD_RE.findall(utterance) if w.lower() not in _STOP_WORDS}
+    return bool(t_words & u_words) or any(any(tw in uw or uw in tw for uw in u_words if len(uw) >= 3) for tw in t_words if len(tw) >= 3)
 _PASSTHROUGH_STATES = frozenset({DaemonState.DICTATING, DaemonState.HELD, DaemonState.AWAITING_CONFIRM})
 _HANDOFF_ACTIONS = frozenset({CommandAction.VISION_TASK, CommandAction.QA_SCREEN, CommandAction.ASK_USER, CommandAction.NOOP})
 _BROWSER_ACTIONS = frozenset({
@@ -286,6 +311,9 @@ async def try_resolve_command_form(
     utt_low = utterance.lower()
     active_is_browser = _is_browser_probe(probe)
     explicit_browser = any(tok in utt_low for tok in _BROWSER_QUERY_HINTS)
+    if active_is_browser and _utterance_targets_other_app(utterance, probe):
+        log_diag(f"command_form_skip_foreign_app: utt={utterance!r} active={probe.active_app!r} -> Vision")
+        return (None, None)
 
     if bridge_ok and (active_is_browser or explicit_browser):
         assert browser_bridge is not None
@@ -314,6 +342,9 @@ async def try_resolve_command_form(
             installed_apps=[a.name for a in apps] if apps else probe.installed_apps_sample,
         )
     if form is None:
+        return (None, None)
+    if form.filled_by in {"tier1_local_llm", "tier1_cloud_llm"} and form.action == CommandAction.CLICK_DOM and not _dom_target_grounded(utterance, form.target or str(form.params.get("query") or "")):
+        log_diag(f"command_form_reject_ungrounded_dom: utt={utterance!r} target={form.target!r} -> Vision")
         return (None, None)
 
     log_diag(f"command_form: filled_by={form.filled_by} action={form.action.value} method={form.method.value} window={form.window!r} target={form.target!r}")

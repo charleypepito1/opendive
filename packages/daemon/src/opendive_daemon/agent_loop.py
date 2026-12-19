@@ -86,7 +86,8 @@ class LiveAgentLoop:
         self.config = config or OpenDiveConfig()
         self._planner, self._planner_explicit = planner, planner is not None
         self._visual_planner, self._visual_planner_explicit, self._adapter = visual_planner, visual_planner is not None, adapter
-        self._form_filler, self._form_filler_explicit = (form_filler if form_filler is not None else CommandFormFiller()), form_filler is not None
+        has_cloud_vision = visual_planner is not None or resolve_vision_planner_endpoint(self.config, probe_local=False) is not None
+        self._form_filler, self._form_filler_explicit = (form_filler if form_filler is not None else CommandFormFiller(allow_cloud_fallback=not has_cloud_vision)), form_filler is not None
         self._ocu, self._playwright, self.browser_bridge = ocu_client, playwright_client, browser_bridge
         self._qa_engine, self.win_native_rpc = qa_engine, win_native_rpc
         self.steerer = steerer or MidTaskSteerer()

@@ -333,3 +333,73 @@ def test_windows_open_app_focuses_already_running_obs_instead_of_spawning_duplic
     assert res.ok is True and res.data.get("reused") is True
     assert focused_hwnds == [4242]
     assert launched == []  # Never spawns a second OBS instance!
+
+
+@pytest.mark.asyncio
+async def test_click_launch_anyway_on_obs_skips_brave_dom_and_rejects_hallucinated_open() -> None:
+    import httpx
+
+    from opendive_daemon.form_executor import _dom_target_grounded, run_command_form_stage
+    from opendive_protocol.command_form import CommandAction, CommandForm, ExecutionMethod
+    from opendive_protocol.config import SafetyConfig
+    from opendive_router.command_form_filler import CommandFormFiller
+
+    class _FailIfCalledBridge:
+        is_connected = True
+
+        async def call(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
+            raise AssertionError("Browser bridge must NOT be called for foreign app OBS")
+
+        async def dom_snapshot(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
+            raise AssertionError("DOM snapshot must NOT be fetched for foreign app OBS")
+
+    class _HallucinateOpenFiller:
+        async def fill(self, *_a: Any, **_kw: Any) -> CommandForm:
+            return CommandForm(
+                utterance="can you click launch anyway", window="brave.exe",
+                action=CommandAction.CLICK_DOM, target="Open",
+                method=ExecutionMethod.BROWSER_BRIDGE, filled_by="tier1_cloud_llm",
+            )
+
+    brave_probe = ContextProbe(utterance="can you click launch anyway on OBS", active_app="brave.exe", active_url="http://localhost:8765")
+    res_foreign, _ = await run_command_form_stage(
+        "can you click launch anyway on OBS", "can you click launch anyway on OBS",
+        probe=brave_probe, browser_bridge=_FailIfCalledBridge(), adapter=None,  # type: ignore[arg-type]
+        form_filler=_HallucinateOpenFiller(), safety=SafetyConfig(),  # type: ignore[arg-type]
+    )
+    assert res_foreign is None
+
+    assert _dom_target_grounded("can you click launch anyway", "Open") is False
+    assert _dom_target_grounded("can you click launch anyway", "Launch Anyway") is True
+
+    # Even without "on OBS", hallucinated CLICK_DOM("Open") for "click launch anyway" is rejected -> Vision!
+    class _QuietBridge:
+        is_connected = True
+
+        async def call(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
+            return {"tabs": []}
+
+        async def dom_snapshot(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
+            return {"elements": [{"ref": 1, "label": "Open"}]}
+
+    res_halluc, _ = await run_command_form_stage(
+        "can you click launch anyway", "can you click launch anyway",
+        probe=brave_probe, browser_bridge=_QuietBridge(), adapter=None,  # type: ignore[arg-type]
+        form_filler=_HallucinateOpenFiller(), safety=SafetyConfig(),  # type: ignore[arg-type]
+    )
+    assert res_halluc is None
+
+    # CommandFormFiller(allow_cloud_fallback=False) skips redundant cloud text calls when local LLM is offline.
+    cloud_called = False
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        nonlocal cloud_called
+        if "googleapis.com" in str(req.url):
+            cloud_called = True
+        return httpx.Response(503, request=req)
+
+    filler = CommandFormFiller(
+        transport=httpx.MockTransport(_handler), env={"GEMINI_API_KEY": "gm-key"}, allow_cloud_fallback=False
+    )
+    assert await filler.fill("click launch anyway", probe=brave_probe) is None
+    assert cloud_called is False
