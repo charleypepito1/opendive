@@ -12,10 +12,10 @@
     { id: "cloudflare", title: "Cloudflare Workers AI", badge: "Free Cloud Tier", cls: "ok", desc: "Optional fast cloud routing on Cloudflare Workers AI's free tier (10k requests/day with a free Cloudflare account key).", left: "Optional cloud fallback", right: "Free Cloud Tier" },
   ];
   const VISION_OPTIONS = [
-    { id: "gemini:gemini-helium", label: "Gemini Helium", badge: "Fastest", cls: "ok", desc: "251 tok/s · Native Computer Use · Minimal thinking (~4.5k–5.8k clicks / $10 Pro credit)" },
-    { id: "codex:gpt-6.3-astra", label: "Codex · GPT-6.3 Astra", badge: "Top Accuracy", cls: "ok", desc: "Highest desktop precision via ChatGPT Codex CLI login (low reasoning effort)" },
-    { id: "codex:gpt-6.1-terra", label: "Codex · GPT-6.1 Terra", badge: "Fast Codex", cls: "", desc: "~3.0 s warm steady-state turns via ChatGPT Codex CLI login (none reasoning)" },
-    { id: "", label: "Auto / Local First", badge: "Auto", cls: "", desc: "Uses available local vision or configured provider automatically" },
+    { id: "gemini:gemini-helium", label: "Gemini Helium", badge: "Best · Fastest", cls: "ok", desc: "251 tok/s · Native Computer Use · Uses $10/mo Google AI Pro credits (~4.5k–5.8k clicks/mo)" },
+    { id: "codex:gpt-6.3-astra", label: "Codex · GPT-6.3 Astra", badge: "ChatGPT Sub · Top Accuracy", cls: "ok", desc: "No per-click bill — uses your ChatGPT Plus/Pro 5-hr quota via Codex CLI (low reasoning)" },
+    { id: "codex:gpt-6.1-terra", label: "Codex · GPT-6.1 Terra", badge: "ChatGPT Sub · Lighter", cls: "", desc: "No per-click bill · ~3.0 s turns · Uses less of your ChatGPT 5-hr quota than Astra" },
+    { id: "", label: "Auto / Local First", badge: "Auto", cls: "", desc: "Uses local vision if running, or auto-picks from your configured keys / Codex login" },
   ];
   const BYOM_LABELS = { gemini: "Gemini API Key (GEMINI_API_KEY)", anthropic: "Anthropic API Key (ANTHROPIC_API_KEY)", openai: "OpenAI API Key (OPENAI_API_KEY)", openrouter: "OpenRouter API Key (OPENROUTER_API_KEY)" };
   const BYOM_ENV_KEYS = { gemini: "GEMINI_API_KEY", anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY" };

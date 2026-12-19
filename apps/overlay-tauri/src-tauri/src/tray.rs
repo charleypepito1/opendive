@@ -16,6 +16,7 @@ const MENU_SHOW_HUD: &str = "show-hud";
 const MENU_HIDE_HUD: &str = "hide-hud";
 const MENU_ABORT_TASK: &str = "abort-task";
 const MENU_OPEN_SETUP: &str = "open-setup";
+#[cfg(target_os = "macos")]
 const MENU_GRANT_PERMS: &str = "grant-macos-perms";
 const MENU_TOGGLE_AUTOSTART: &str = "toggle-autostart";
 const MENU_QUIT: &str = "quit";
@@ -35,10 +36,11 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let setup_item = MenuItem::with_id(
         app,
         MENU_OPEN_SETUP,
-        "Setup & Models…",
+        "Setup & Doctor…",
         true,
         None::<&str>,
     )?;
+    #[cfg(target_os = "macos")]
     let perms_item = MenuItem::with_id(
         app,
         MENU_GRANT_PERMS,
@@ -56,6 +58,7 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let separator = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, MENU_QUIT, "Quit OpenDive", true, None::<&str>)?;
 
+    #[cfg(target_os = "macos")]
     let menu = Menu::with_items(
         app,
         &[
@@ -64,6 +67,19 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             &abort_item,
             &setup_item,
             &perms_item,
+            &autostart_item,
+            &separator,
+            &quit_item,
+        ],
+    )?;
+    #[cfg(not(target_os = "macos"))]
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show_item,
+            &hide_item,
+            &abort_item,
+            &setup_item,
             &autostart_item,
             &separator,
             &quit_item,
@@ -111,6 +127,7 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
         MENU_OPEN_SETUP => {
             let _ = crate::setup::open_setup_window(app);
         }
+        #[cfg(target_os = "macos")]
         MENU_GRANT_PERMS => {
             crate::panel_macos::request_macos_permissions(true);
         }
