@@ -63,7 +63,8 @@ pub const HUD_ESCAPE_EVENT: &str = "hud-escape";
 const PTT_HOLD_THRESHOLD_MS: u128 = 250;
 const HUD_PILL_WIDTH: f64 = 160.0;
 const HUD_PILL_HEIGHT: f64 = 28.0;
-const HUD_PILL_TOP_MARGIN: f64 = 0.0;
+#[cfg(not(target_os = "macos"))]
+const HUD_PILL_BOTTOM_MARGIN: f64 = 56.0;
 
 /// Managed state storing any startup global hotkey registration conflict payload.
 #[derive(Default)]
@@ -200,19 +201,17 @@ pub mod commands {
 }
 
 pub(crate) fn position_hud_pill(app: &AppHandle, width: f64, height: f64) -> Result<(), String> {
-    let hud = app
-        .get_webview_window(HUD_PILL_LABEL)
-        .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
-    let clamped_w = width.clamp(140.0, 600.0);
-    let clamped_h = height.clamp(24.0, 360.0);
+    let hud = app.get_webview_window(HUD_PILL_LABEL).ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+    let (clamped_w, clamped_h) = (width.clamp(140.0, 600.0), height.clamp(24.0, 360.0));
     let _ = hud.set_size(LogicalSize::new(clamped_w, clamped_h));
     if let Ok(Some(monitor)) = app.primary_monitor() {
-        let size = *monitor.size();
-        let pos = *monitor.position();
-        let scale = monitor.scale_factor();
+        let (size, pos, scale) = (*monitor.size(), *monitor.position(), monitor.scale_factor());
         let logical_w = (size.width as f64) / scale;
         let logical_x = ((pos.x as f64) / scale) + ((logical_w - clamped_w) / 2.0).max(0.0);
-        let logical_y = ((pos.y as f64) / scale) + HUD_PILL_TOP_MARGIN;
+        #[cfg(target_os = "macos")]
+        let logical_y = (pos.y as f64) / scale;
+        #[cfg(not(target_os = "macos"))]
+        let logical_y = ((pos.y as f64) / scale) + (((size.height as f64) / scale) - clamped_h - HUD_PILL_BOTTOM_MARGIN).max(0.0);
         let _ = hud.set_position(LogicalPosition::new(logical_x, logical_y));
     }
     Ok(())
