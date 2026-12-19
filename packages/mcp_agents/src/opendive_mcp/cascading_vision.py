@@ -172,7 +172,7 @@ def build_visual_planner_client(
     *,
     env: Mapping[str, str] | None = None,
     probe_local: bool = True,
-    local_timeout_s: float = 6.0,
+    local_timeout_s: float = 3.5,
     cloud_timeout_s: float = 35.0,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> VisualPlannerClient | CascadingVisualPlannerClient | None:

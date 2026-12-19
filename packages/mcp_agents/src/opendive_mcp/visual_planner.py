@@ -311,26 +311,24 @@ class VisualPlannerClient:
             attempts.append((ep.escalation_model, _fv.gemini_native_url(ep.escalation_model)))
         last_err: Exception | None = None
         for active_model, active_url in attempts:
-            if temporal_frames is not None and len(temporal_frames) >= 2:
-                payload = _tv.build_multiframe_request(
-                    temporal_frames, user_prompt, model=active_model, provider="gemini",
-                    system_prompt=VISUAL_PLANNER_SYSTEM_PROMPT, max_output_tokens=450,
-                    high_res_now=(media_resolution.lower() == "high"), now_som_overlay_fn=lambda _raw: screenshot_bytes,
-                )
-            else:
-                payload = _fv.build_gemini_vision_payload(
-                    active_model, VISUAL_PLANNER_SYSTEM_PROMPT, user_prompt, screenshot_bytes,
-                    image_mime=image_mime, max_output_tokens=450, media_resolution=media_resolution, compact_dialog=compact_dialog,
-                )
-            try:
-                resp = await client.post(active_url, json=payload, headers=headers)
-                if resp.status_code >= 400:
-                    raise RuntimeError(scrub_secrets(f"Vision planner HTTP {resp.status_code}: {resp.text[:240]}"))
-                raw_text = _fv.parse_gemini_native_text(resp.json())
-                steps = _parse_visual_steps_json(raw_text, som_markers=som_markers)
-                return VisualPlanOutcome(step=steps[0], steps=steps, provider=ep.provider, model=active_model, latency_ms=(time.perf_counter() - t0) * 1000.0)
-            except Exception as exc:
-                last_err = exc
+            for out_tokens in (1024, 2048):
+                if temporal_frames is not None and len(temporal_frames) >= 2:
+                    payload = _tv.build_multiframe_request(temporal_frames, user_prompt, model=active_model, provider="gemini", system_prompt=VISUAL_PLANNER_SYSTEM_PROMPT, max_output_tokens=out_tokens, high_res_now=(media_resolution.lower() == "high"), now_som_overlay_fn=lambda _raw: screenshot_bytes)
+                else:
+                    payload = _fv.build_gemini_vision_payload(active_model, VISUAL_PLANNER_SYSTEM_PROMPT, user_prompt, screenshot_bytes, image_mime=image_mime, max_output_tokens=out_tokens, media_resolution=media_resolution, compact_dialog=compact_dialog, json_mode=True)
+                try:
+                    resp = await client.post(active_url, json=payload, headers=headers)
+                    if resp.status_code >= 400:
+                        raise RuntimeError(scrub_secrets(f"Vision planner HTTP {resp.status_code}: {resp.text[:240]}"))
+                    body = resp.json()
+                    if not (raw_text := _fv.parse_gemini_native_text(body)):
+                        last_err = ValueError(f"Empty Gemini response from {active_model} (finishReason={_fv.gemini_finish_reason(body)})")
+                        continue
+                    steps = _parse_visual_steps_json(raw_text, som_markers=som_markers)
+                    return VisualPlanOutcome(step=steps[0], steps=steps, provider=ep.provider, model=active_model, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                except Exception as exc:
+                    last_err = exc
+                    break
         raise last_err or RuntimeError("Gemini native vision planner failed")
 
     async def plan_visual_step(
@@ -362,11 +360,7 @@ class VisualPlannerClient:
         ep, t0 = self.endpoint, time.perf_counter()
         has_temporal = temporal_frames is not None and len(temporal_frames) >= 2
         if ep.wire_format == "gemini_native":
-            return await self._post_gemini_native(
-                user_prompt=user_prompt, screenshot_bytes=screenshot_png, image_mime=image_mime,
-                som_markers=som_markers, media_resolution=media_resolution, compact_dialog=compact_dialog, t0=t0,
-                temporal_frames=temporal_frames if has_temporal else None,
-            )
+            return await self._post_gemini_native(user_prompt=user_prompt, screenshot_bytes=screenshot_png, image_mime=image_mime, som_markers=som_markers, media_resolution=media_resolution, compact_dialog=compact_dialog, t0=t0, temporal_frames=temporal_frames if has_temporal else None)
         if ep.wire_format == "codex_cli":
             raw_text = ""
             if self._use_app_server:
@@ -433,7 +427,10 @@ class VisualPlannerClient:
             blocks = body.get("content", [])
             raw_text = "\n".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text")
         else:
-            raw_text = str(body["choices"][0]["message"]["content"])
+            msg = body["choices"][0]["message"]
+            raw_text = str(msg.get("content") or "").strip()
+            if not raw_text:
+                raise ValueError(f"Empty response from {ep.provider}/{ep.model} (finish={body['choices'][0].get('finish_reason')})")
         steps = _parse_visual_steps_json(raw_text, som_markers=som_markers)
         return VisualPlanOutcome(step=steps[0], steps=steps, provider=ep.provider, model=ep.model, latency_ms=elapsed_ms)
 

@@ -299,3 +299,35 @@ def test_visual_executor_uses_foveated_escalation_and_gbuffer_context() -> None:
     )
     assert res.status == "ok" and len(planner.calls) == 1
     assert "Launch Anyway" in planner.calls[0]["ax_text"]
+
+
+def test_spatial_icon_click_skips_direct_hit_and_gemini_empty_thought_retries() -> None:
+    import json as _json
+
+    import httpx
+
+    from opendive_daemon.direct_hit_resolver import parse_direct_click_intent
+    from opendive_mcp.visual_planner import VisionEndpoint, VisualPlannerClient
+
+    assert parse_direct_click_intent("Can you click the dots next to play?") is None
+    assert parse_direct_click_intent("Can you click operator?") is not None
+
+    seen_budgets: list[int] = []
+    seen_mimes: list[str | None] = []
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        body = _json.loads(req.content.decode("utf-8"))
+        gen = body["generationConfig"]
+        seen_budgets.append(int(gen["maxOutputTokens"]))
+        seen_mimes.append(gen.get("responseMimeType"))
+        if len(seen_budgets) == 1:
+            return httpx.Response(200, json={"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "thinking...", "thought": True}]}}]})
+        return httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"action": "click", "x": 640, "y": 510, "label": "three dots"}'}]}}]})
+
+    ep = VisionEndpoint("gemini", "gemini-helium", "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent", "test-key", "gemini_native")
+    client = VisualPlannerClient(ep, transport=httpx.MockTransport(_handler))
+    out = asyncio.run(client.plan_visual_step("Can you click the dots next to play?", screenshot_png=b"\xff\xd8\xff", image_mime="image/jpeg"))
+    assert seen_budgets == [1024, 2048]
+    assert seen_mimes == ["application/json", "application/json"]
+    assert out.step.action == "click" and out.step.x == 640.0 and out.step.y == 510.0
+

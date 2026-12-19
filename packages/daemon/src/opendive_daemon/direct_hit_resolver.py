@@ -60,6 +60,7 @@ _GENERIC_LOCATIONS: frozenset[str] = frozenset({
 })
 _GENERIC_PRONOUNS: frozenset[str] = frozenset({"it", "that", "this", "there", "here", "ça", "ca", "la", "là"})
 _EXTRA_RED_UI_RE = re.compile(r"(?i)\b(?:uninstall|format|transfer)\b")
+_SPATIAL_ICON_RE = re.compile(r"(?i)\b(?:next\s+to|beside|above|below|under|underneath|left\s+of|right\s+of|near|three\s+dots|dots|ellipsis|hamburger|kebab)\b")
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +116,7 @@ def _split_app_qualifier(body: str) -> tuple[str, str | None]:
 def parse_direct_click_intent(utterance: str) -> DirectClickIntent | None:
     """Parse an English or French single-step click command; return ``None`` otherwise."""
     raw = " ".join((utterance or "").strip().split())
-    if not raw or any(tok in f" {raw.lower()} " for tok in _MULTI_STEP_TOKENS):
+    if not raw or any(tok in f" {raw.lower()} " for tok in _MULTI_STEP_TOKENS) or _SPATIAL_ICON_RE.search(raw):
         return None
     cleaned = _LEADING_POLITE_RE.sub("", raw.rstrip("?!.,; ").strip()).strip()
     cleaned = _TRAILING_POLITE_RE.sub("", cleaned).strip().rstrip("?!.,; ").strip()

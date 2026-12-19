@@ -317,7 +317,7 @@ class LiveAgentLoop:
         notes = self.app_notes.get_for_app(probe.active_app)
         goal = utterance if not notes else f"{utterance}\nApp notes: {'; '.join(notes)}"
 
-        eff_filler = self._form_filler if (self._form_filler_explicit or not (self._planner_explicit or self._visual_planner_explicit)) else None
+        eff_filler = self._form_filler if (self._form_filler_explicit or (not (self._planner_explicit or self._visual_planner_explicit) and self._is_browser_probe(probe))) else None
         form_res, goal = await run_command_form_stage(
             utterance, goal, probe=probe, browser_bridge=self.browser_bridge, adapter=self._adapter,
             form_filler=eff_filler, safety=self.config.safety, dry_run=(mode == ev.ExecutionMode.DRY_RUN),

@@ -83,6 +83,7 @@ def build_gemini_vision_payload(
     model: str, system_prompt: str, user_prompt: str, image_bytes: bytes,
     *, image_mime: str = "image/jpeg", max_output_tokens: int = 160,
     media_resolution: str = "medium", compact_dialog: bool = False,
+    json_mode: bool = False,
 ) -> dict[str, Any]:
     """Construct a native Gemini ``generateContent`` multimodal payload with family-safe thinkingConfig."""
     b64 = base64.b64encode(image_bytes).decode("ascii")
@@ -92,11 +93,14 @@ def build_gemini_vision_payload(
         gen_cfg["temperature"] = 0.0
         gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
     elif is_gemini_next_gen_model(model):
+        gen_cfg["maxOutputTokens"] = max(1024, int(max_output_tokens))
         gen_cfg["thinkingConfig"] = {"thinkingLevel": "minimal"}
         res_key = "low" if compact_dialog else media_resolution.strip().lower()
         gen_cfg["mediaResolution"] = _MEDIA_RES_MAP.get(res_key, "MEDIA_RESOLUTION_MEDIUM")
     else:
         gen_cfg["temperature"] = 0.0
+    if json_mode:
+        gen_cfg["responseMimeType"] = "application/json"
 
     validate_gemini_thinking_config(gen_cfg)
     payload: dict[str, Any] = {
@@ -109,6 +113,14 @@ def build_gemini_vision_payload(
     if system_prompt.strip():
         payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
     return payload
+
+
+def gemini_finish_reason(body: Mapping[str, Any]) -> str:
+    """Extract the first candidate finishReason from a native Gemini response (for diagnostics)."""
+    candidates = body.get("candidates")
+    if isinstance(candidates, list) and candidates and isinstance(candidates[0], Mapping):
+        return str(candidates[0].get("finishReason") or "UNKNOWN")
+    return "NO_CANDIDATES"
 
 
 def parse_gemini_native_text(body: Mapping[str, Any]) -> str:
@@ -394,7 +406,7 @@ __all__ = [
     "FAST_VISION_JPEG_QUALITY_MIN", "GEMINI_NATIVE_BASE_URL", "SOM_BORDER_AMBER_RGB",
     "SOM_PILL_OBSIDIAN_RGB", "SOM_TEXT_BONE_RGB", "SomMarker", "build_gemini_vision_payload",
     "build_multiframe_vision_payload", "call_fast_gemini_vision", "coerce_som_visual_step",
-    "create_pooled_async_client", "encode_fast_vision_jpeg", "gemini_native_url",
+    "create_pooled_async_client", "encode_fast_vision_jpeg", "gemini_finish_reason", "gemini_native_url",
     "is_gemini_next_gen_model", "parse_gemini_native_text",
     "parse_hybrid_som_point", "render_som_overlay", "resolve_hybrid_som_action",
     "validate_gemini_thinking_config",
