@@ -17,7 +17,7 @@
 
 .hud-stage button, .hud-sheet { pointer-events: auto; }
 .hud-stage button { white-space: nowrap; font-size: 12px; font-weight: 470; }
-.hud-stage button:hover { color: white; }
+.hud-stage button:hover { color: var(--tx); }
 .hud-stage button kbd { margin-left: 4px; font-size: 11px; font-weight: 400; }
 .hud-stage button:hover kbd { color: inherit; }
 
@@ -61,7 +61,7 @@
 .hud-stage[data-dock="bottom"] #btn-command { display: none; }
 .hud-stage[data-dock="bottom"] .hud-strip::before {
   inset: -16px 0 0;
-  background: linear-gradient(to top, rgba(10, 10, 10, 0.92) 0%, rgba(10, 10, 10, 0.62) 72%, transparent 100%);
+  background: linear-gradient(to top, rgba(12, 12, 12, 0.92) 0%, rgba(12, 12, 12, 0.62) 72%, transparent 100%);
 }
 
 .hud-strip {
@@ -84,8 +84,31 @@
   position: absolute;
   inset: 0 0 -20px;
   z-index: -1;
-  background: linear-gradient(to bottom, rgba(10, 10, 10, 0.90) 0%, rgba(10, 10, 10, 0.56) 72%, transparent 100%);
-  mask-image: linear-gradient(to right, transparent, black 5%, black 95%, transparent);
+  background: linear-gradient(to bottom, rgba(12, 12, 12, 0.90) 0%, rgba(12, 12, 12, 0.56) 72%, transparent 100%);
+  mask-image: linear-gradient(to right, transparent, var(--bg) 5%, var(--bg) 95%, transparent);
+}
+
+/* Seeing, thinking and acting share the routing/execution strip. */
+.hud-stage:is([data-state="ROUTING"], [data-state="EXECUTING"]) #hud-pill:not([hidden])::after {
+  content: "";
+  position: absolute;
+  left: 40%;
+  bottom: 0;
+  width: 20%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--amber) 65%, transparent);
+  pointer-events: none;
+  opacity: .6;
+  animation: od-hud-shimmer 1450ms ease-in-out infinite;
+}
+.hud-stage[data-dock="bottom"] #hud-pill::after { top: 0; bottom: auto; }
+@keyframes od-hud-shimmer {
+  0% { opacity: 0; transform: translateX(-165%); }
+  22%, 68% { opacity: .82; }
+  100% { opacity: 0; transform: translateX(165%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #hud-pill::after { animation: none !important; }
 }
 
 #voice-trace { width: 48px; height: 18px; }
@@ -112,7 +135,7 @@
 }
 
 .hud-strip code, .hud-strip time, .hud-strip kbd {
-  color: #cfcdc9;
+  color: var(--tx);
   font-size: 11.5px;
 }
 
@@ -148,7 +171,7 @@
 
 #confirm-card {
   --accent: var(--amber);
-  --divider: #2a2418;
+  --divider: var(--line);
   display: flex;
   flex-direction: column;
   background: var(--amber-bg);
@@ -156,8 +179,8 @@
 }
 
 #confirm-card[data-risk="red"] {
-  --accent: var(--coral);
-  --divider: #2b1917;
+  --accent: #ef4444;
+  --divider: var(--line);
   background: var(--red-bg);
   border-color: var(--red-line);
 }
@@ -167,7 +190,7 @@
 #confirm-risk, #countdown-label { color: var(--accent); white-space: nowrap; }
 #countdown-label { margin-left: auto; font-size: 12px; }
 #confirm-title { font: inherit; font-weight: 510; }
-#confirm-summary { color: #c9c5be; padding: 0 16px 11px; }
+#confirm-summary { color: var(--tx); padding: 0 16px 11px; }
 #confirm-details {
   padding: 10px 16px;
   color: var(--tx-2);
@@ -189,8 +212,8 @@
 #btn-veto { color: var(--amber); border-color: var(--amber-line); }
 #btn-veto kbd, #btn-approve kbd { color: inherit; }
 #btn-veto:hover { border-color: var(--amber); }
-#btn-approve { background: var(--coral); border-color: var(--coral); color: var(--bg); font-weight: 560; }
-#btn-approve:hover { background: #ff8974; }
+#btn-approve { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 560; }
+#btn-approve:hover { background: var(--tx); color: var(--bg); }
 #btn-approve:focus-visible { outline-color: var(--bg); }
 #countdown-track { flex: none; height: 2px; background: var(--divider); }
 #countdown-fill { height: 100%; background: var(--amber); transform-origin: left; }

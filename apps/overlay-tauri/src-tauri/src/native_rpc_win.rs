@@ -6,17 +6,13 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::Duration;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+use std::{thread, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use crate::capture_win::{capture_window, WindowCaptureRequest};
-use crate::ocr_win::{ocr_screen, OcrRequest};
-use crate::uia_win::{act_window_uia, snapshot_window_uia, UiaActRequest, UiaSnapshotRequest};
+use crate::{capture_win::capture_window, ocr_win::ocr_screen, uia_win::{act_window_uia, snapshot_window_uia}};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -207,54 +203,60 @@ fn handle_connection(mut stream: TcpStream, port: u16, expected_token: &str) {
     write_json(&mut stream, status, reason, &payload);
 }
 
-fn route_request(method: &str, path: &str, body: &[u8]) -> (u16, &'static str, String) {
+type RpcReply = (u16, &'static str, String);
+
+fn post<'a, T: Deserialize<'a>>(body: &'a [u8], handle: impl FnOnce(T) -> RpcReply) -> RpcReply {
+    match serde_json::from_slice(if body.is_empty() { b"{}" } else { body }) {
+        Ok(req) => handle(req),
+        Err(e) => (400, "Bad Request", serde_json::json!({"ok": false, "error": e.to_string()}).to_string()),
+    }
+}
+
+fn route_request(method: &str, path: &str, body: &[u8]) -> RpcReply {
     match (method, path) {
         ("GET", "/health") => (200, "OK", serde_json::json!({
             "ok": true, "os": std::env::consts::OS, "capture_supported": cfg!(target_os = "windows"),
             "uia_supported": cfg!(target_os = "windows"), "ocr_supported": cfg!(target_os = "windows"),
-            "protocol_version": "1.0",
+            "diff_supported": cfg!(target_os = "windows"), "protocol_version": "1.0",
         }).to_string()),
-        ("POST", "/capture") => {
-            let req: WindowCaptureRequest = if body.is_empty() { WindowCaptureRequest::default() }
-            else { match serde_json::from_slice(body) {
-                Ok(r) => r, Err(e) => return (400, "Bad Request", serde_json::json!({"ok": false, "error": e.to_string()}).to_string()),
-            }};
-            match capture_window(&req) {
-                Ok(res) => (200, "OK", serde_json::to_string(&res).unwrap_or_default()),
-                Err(err) if err == "windows_capture_unsupported_on_this_os" => (
-                    501, "Not Implemented", serde_json::json!({"ok": false, "reason_code": "unsupported_os", "error": err}).to_string(),
-                ),
-                Err(err) => (500, "Internal Server Error", serde_json::json!({"ok": false, "error": err}).to_string()),
-            }
-        }
-        ("POST", "/ocr") => {
-            let req: OcrRequest = if body.is_empty() { OcrRequest::default() }
-            else { match serde_json::from_slice(body) {
-                Ok(r) => r, Err(e) => return (400, "Bad Request", serde_json::json!({"ok": false, "error": e.to_string()}).to_string()),
-            }};
+        ("POST", "/capture") => post(body, |req| match capture_window(&req) {
+            Ok(res) => (200, "OK", serde_json::to_string(&res).unwrap_or_default()),
+            Err(err) if err == "windows_capture_unsupported_on_this_os" => (
+                501, "Not Implemented", serde_json::json!({"ok": false, "reason_code": "unsupported_os", "error": err}).to_string(),
+            ),
+            Err(err) => (500, "Internal Server Error", serde_json::json!({"ok": false, "error": err}).to_string()),
+        }),
+        ("POST", "/diff") => post(body, |req| {
+            let res = crate::dxgi_diff_win::diff_screen(&req);
+            let (code, text) = status_for_reason(res.ok, res.reason_code.as_deref());
+            (code, text, serde_json::to_string(&res).unwrap_or_default())
+        }),
+        ("POST", "/ocr") => post(body, |req| {
             let res = ocr_screen(&req);
             let (code, text) = status_for_reason(res.ok, res.reason_code.as_deref());
             (code, text, serde_json::to_string(&res).unwrap_or_default())
-        }
-        ("POST", "/uia/snapshot") => {
-            let req: UiaSnapshotRequest = if body.is_empty() { UiaSnapshotRequest::default() }
-            else { match serde_json::from_slice(body) {
-                Ok(r) => r, Err(e) => return (400, "Bad Request", serde_json::json!({"ok": false, "error": e.to_string()}).to_string()),
-            }};
+        }),
+        ("POST", "/uia/snapshot") => post(body, |req| {
             let res = snapshot_window_uia(req);
             let (code, text) = status_for_reason(res.ok, res.reason_code.as_deref());
             (code, text, serde_json::to_string(&res).unwrap_or_default())
-        }
-        ("POST", "/uia/act") => {
-            let req: UiaActRequest = match serde_json::from_slice(body) {
-                Ok(r) => r, Err(e) => return (400, "Bad Request", serde_json::json!({"ok": false, "error": e.to_string()}).to_string()),
-            };
+        }),
+        ("POST", "/uia/act") => post(body, |req| {
             let res = act_window_uia(req);
             let (code, text) = status_for_reason(res.ok, res.reason_code.as_deref());
             (code, text, serde_json::to_string(&res).unwrap_or_default())
-        }
+        }),
         _ => (404, "Not Found", r#"{"ok":false,"error":"route not found"}"#.to_string()),
     }
+}
+
+#[test]
+fn diff_route_contract() {
+    let health = route_request("GET", "/health", b"").2;
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&health).unwrap()["diff_supported"], cfg!(target_os = "windows"));
+    assert_eq!(route_request("POST", "/diff", br#"{"stencil_point":[1]}"#).0, 400);
+    #[cfg(not(target_os = "windows"))]
+    assert_eq!(route_request("POST", "/diff", b"").0, 501);
 }
 
 fn status_for_reason(ok: bool, reason: Option<&str>) -> (u16, &'static str) {

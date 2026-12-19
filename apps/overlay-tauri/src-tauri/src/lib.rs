@@ -11,6 +11,7 @@
 //!   stays scoped strictly to `hud-pill` frontend focus and is NEVER registered globally).
 
 pub mod capture_win;
+pub mod dxgi_diff_win;
 mod hotkey_util;
 pub mod native_rpc_win;
 pub mod ocr_win;

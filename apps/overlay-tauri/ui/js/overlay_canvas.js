@@ -1,17 +1,43 @@
 // Logical screen points already map to CSS pixels, including on HiDPI displays.
-function createOverlay(root, timers = window) {
+function createOverlay(root, timers) {
   const svg = root.querySelector("svg");
   const targets = new Map();
+  const host = typeof window !== "undefined" ? window : null;
+  const globals = typeof globalThis !== "undefined" ? globalThis : null;
+  timers ??= host ?? globals;
+  const anims = host?.OpenDiveOverlayAnims ?? globals?.OpenDiveOverlayAnims;
+  const perceptionId = Symbol("status-seeing");
+  let viewportW = root.clientWidth, viewportH = root.clientHeight;
+  const actions = new Set([
+    "click", "double_click", "right_click", "direct_hit", "scroll_down", "scroll_up",
+    "slow_scroll", "type", "focus", "window_manage", "seeing",
+  ]);
   const clamp = (x, min, max) => Math.max(min, Math.min(x, max));
   const isMac = /mac/i.test(typeof navigator !== "undefined" ? (navigator.platform || navigator.userAgent || "") : "");
-  let blindfold = false, lastOverlayVis = false;
-  function syncOverlayVisible() {
+  let blindfold = false, lastOverlayVis = false, hideTimer = null, visibilityRequest = 0;
+
+  async function syncOverlayVisible(debounce = false, retry = true) {
     if (isMac) return;
+    if (hideTimer != null) timers.clearTimeout(hideTimer);
+    hideTimer = null;
     const vis = targets.size > 0;
     if (vis === lastOverlayVis) return;
+    // Only expiry gets a grace period. Clear, disconnect and blindfold hide immediately.
+    if (!vis && debounce) {
+      hideTimer = timers.setTimeout(() => syncOverlayVisible(), 60);
+      return;
+    }
+    const inv = host?.__TAURI__?.core?.invoke ?? host?.__TAURI_INTERNALS__?.invoke;
+    if (typeof inv !== "function") return;
+    const request = ++visibilityRequest;
     lastOverlayVis = vis;
-    const inv = globalThis.window?.__TAURI__?.core?.invoke ?? globalThis.window?.__TAURI_INTERNALS__?.invoke;
-    if (typeof inv === "function") Promise.resolve(inv("set_overlay_visible", { visible: vis })).catch(() => {});
+    try {
+      await inv("set_overlay_visible", { visible: vis });
+    } catch {
+      if (request !== visibilityRequest) return;
+      lastOverlayVis = !vis;
+      if (retry) void syncOverlayVisible(false, false);
+    }
   }
 
   function element(name, attrs = {}) {
@@ -139,9 +165,12 @@ function createOverlay(root, timers = window) {
 
   function layout() {
     const w = root.clientWidth, h = root.clientHeight;
+    viewportW = w;
+    viewportH = h;
     const occupied = Array.from(targets.values(), target => target.rect);
     for (const target of targets.values()) {
-      if (target.isPreview) placePreviewTag(target, w, h);
+      if (target.place) target.place(w, h);
+      else if (target.isPreview) placePreviewTag(target, w, h);
       else placeTag(target, w, h, occupied);
     }
   }
@@ -149,19 +178,59 @@ function createOverlay(root, timers = window) {
   const observer = new ResizeObserver(layout);
   observer.observe(root);
 
-  function clear(id) {
-    if (id == null) {
-      for (const key of targets.keys()) clear(key);
-      return;
-    }
+  function remove(id) {
     const target = targets.get(id);
     if (!target) return;
     timers.clearTimeout(target.timer);
-    observer.unobserve(target.tag);
+    if (!target.place) observer.unobserve(target.tag);
     target.tag.remove();
     target.group.remove();
     targets.delete(id);
-    syncOverlayVisible();
+  }
+
+  function clear(id) {
+    if (id == null) {
+      for (const key of targets.keys()) remove(key);
+    } else remove(id);
+    void syncOverlayVisible();
+  }
+
+  function finishContinuous() {
+    let removed = false;
+    for (const [id, target] of targets) {
+      if (!target.renewal) continue;
+      remove(id);
+      removed = true;
+    }
+    if (removed) void syncOverlayVisible();
+  }
+
+  function arm(id, target, ttl) {
+    if (target.timer != null) timers.clearTimeout(target.timer);
+    target.timer = ttl > 0 ? timers.setTimeout(() => {
+      if (targets.get(id) !== target) return;
+      remove(id);
+      void syncOverlayVisible(true);
+    }, ttl) : null;
+  }
+
+  function register(id, target, ttl) {
+    targets.set(id, target);
+    arm(id, target, ttl);
+    if (!target.place) {
+      observer.observe(target.tag);
+      layout();
+    }
+    void syncOverlayVisible();
+  }
+
+  function actionTtl(style, ms) {
+    // Continuous cues renew on repeated events. A lost clear must never pin the WebView.
+    const slow = style === "slow_scroll", scroll = style === "scroll_down" || style === "scroll_up";
+    // Normal slow scrolling takes 12–14 beats of 450 ms, up to 40 with a longer explicit TTL.
+    const fallback = slow ? 7000 : scroll ? 460 : 420;
+    const limit = slow ? 20000 : style === "seeing" ? 5000 : 1000;
+    return Number.isFinite(ms) && ms > 0 ? Math.min(ms, limit) : fallback;
   }
 
   function highlightPreview(event, id, bounds, ttl_ms) {
@@ -189,22 +258,37 @@ function createOverlay(root, timers = window) {
     svg.append(group);
     const tag = makePreviewTag(event, id, isDryRun);
     const rect = { l: cx - 16, t: cy - 16, r: cx + 16, b: cy + 16 };
-    const timer = ttl_ms > 0 ? timers.setTimeout(() => clear(id), ttl_ms) : null;
-    targets.set(id, { group, tag, tick: null, rect, timer, isPreview: true, cx, cy, tagW: isDryRun ? 60 : 46 });
-    observer.observe(tag);
-    layout();
-    syncOverlayVisible();
+    register(id, { group, tag, rect, isPreview: true, cx, cy, tagW: isDryRun ? 60 : 46 }, ttl_ms);
   }
 
-  function highlight(event) {
-    const { target_id: id, bounds, style = "box", ttl_ms = 3000 } = event;
+  function highlight(event, id = event.target_id) {
+    const { bounds, style = "box" } = event;
     if (blindfold || !id || !bounds) return;
-    clear(id);
-    if (style === "preview") {
-      highlightPreview(event, id, bounds, ttl_ms);
+    const action = actions.has(style);
+    const ttl = action ? actionTtl(style, event.ttl_ms) : (event.ttl_ms ?? 3000);
+    const { x, y, width, height } = bounds;
+    const current = targets.get(id);
+    const renewal = style === "slow_scroll" || style === "seeing"
+      ? JSON.stringify([style, x, y, width, height, event.label]) : null;
+    if (renewal && current?.renewal === renewal) {
+      arm(id, current, ttl);
+      void syncOverlayVisible();
       return;
     }
-    const { x, y, width, height } = bounds;
+    // Replace in one visibility transaction, even when this is the last live target.
+    if (id !== perceptionId) remove(perceptionId);
+    remove(id);
+    if (action && anims) {
+      const cue = anims.render(event, element, viewportW, viewportH, ttl);
+      svg.append(cue.group);
+      root.append(cue.tag);
+      register(id, { ...cue, style, renewal }, ttl);
+      return;
+    }
+    if (style === "preview") {
+      highlightPreview(event, id, bounds, ttl);
+      return;
+    }
     const rect = {
       l: Math.round(x) - 3.5, t: Math.round(y) - 3.5,
       r: Math.round(x + width) + 3.5, b: Math.round(y + height) + 3.5,
@@ -213,24 +297,37 @@ function createOverlay(root, timers = window) {
     const tick = element("g");
     if (event.arrow_from) connect(group, event.arrow_from, rect);
     group.append(tick);
-    drawFrame(group, rect, style);
+    drawFrame(group, rect, action ? "box" : style);
     svg.append(group);
     const tag = makeTag(event);
-    const timer = ttl_ms > 0 ? timers.setTimeout(() => clear(id), ttl_ms) : null;
-    targets.set(id, { group, tag, tick, rect, timer });
-    observer.observe(tag);
-    layout();
-    syncOverlayVisible();
+    register(id, { group, tag, tick, rect, style, renewal }, ttl);
   }
 
   function dispatchEvent(event) {
     switch (event.type) {
       case "overlay_highlight": highlight(event); break;
       case "overlay_clear": clear(event.target_id); break;
+      case "status_update":
+        if (event.phase === "seeing" && anims) {
+          // A bounds-aware highlight takes precedence over the daemon's general status.
+          for (const [id, target] of targets) {
+            if (id !== perceptionId && target.style === "seeing") return;
+          }
+          highlight({
+            target_id: "od-status-seeing", style: "seeing", label: "",
+            bounds: { x: 0, y: 0, width: viewportW, height: viewportH },
+          }, perceptionId);
+        } else if (targets.has(perceptionId)) {
+          remove(perceptionId);
+          void syncOverlayVisible(true);
+        }
+        break;
+      case "action_result": finishContinuous(); break;
       case "state_changed":
       case "blindfold_status":
         blindfold = event.blindfold_active ?? event.active ?? blindfold;
         if (blindfold) clear();
+        else if (event.state === "IDLE") finishContinuous();
         break;
     }
   }

@@ -602,7 +602,7 @@
     },
     "OverlayHighlightEvent": {
       "additionalProperties": false,
-      "description": "Instructs overlay-canvas to draw a target ring, box, or pulse with optional arrow.",
+      "description": "Draw a guide or a short action cue at logical screen coordinates.",
       "properties": {
         "arrow_from": {
           "anyOf": [
@@ -634,7 +634,18 @@
             "ring",
             "box",
             "pulse",
-            "preview"
+            "preview",
+            "click",
+            "double_click",
+            "right_click",
+            "direct_hit",
+            "scroll_down",
+            "scroll_up",
+            "slow_scroll",
+            "type",
+            "focus",
+            "window_manage",
+            "seeing"
           ],
           "title": "Style",
           "type": "string"
@@ -650,7 +661,6 @@
           "type": "integer"
         },
         "ttl_ms": {
-          "default": 3000,
           "minimum": 0,
           "title": "Ttl Ms",
           "type": "integer"

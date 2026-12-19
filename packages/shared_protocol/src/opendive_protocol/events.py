@@ -88,9 +88,7 @@ class ScreenRect(StrictProtocolModel):
     display_scale: float = Field(default=1.0, gt=0.0)
 
 
-# ---------------------------------------------------------------------------
 # Server -> Client Events (Daemon -> Tauri v2 Overlay)
-# ---------------------------------------------------------------------------
 
 
 class StateChangedEvent(StrictProtocolModel):
@@ -136,8 +134,14 @@ class Tier0FlashEvent(StrictProtocolModel):
     risk: RiskTier = RiskTier.GREEN
 
 
+def _highlight_ttl(data: dict[str, Any]) -> int:
+    if data["style"] in ("ring", "box", "pulse", "preview"):
+        return 3000
+    return {"scroll_down": 460, "scroll_up": 460, "slow_scroll": 7000}.get(data["style"], 420)
+
+
 class OverlayHighlightEvent(StrictProtocolModel):
-    """Instructs overlay-canvas to draw a target ring, box, or pulse with optional arrow."""
+    """Draw a guide or a short action cue at logical screen coordinates."""
 
     type: Literal["overlay_highlight"] = "overlay_highlight"
     target_id: str
@@ -146,8 +150,13 @@ class OverlayHighlightEvent(StrictProtocolModel):
     arrow_from: ScreenPoint | None = None
     step_index: int = Field(default=1, ge=1)
     total_steps: int = Field(default=1, ge=1)
-    style: Literal["ring", "box", "pulse", "preview"] = "ring"
-    ttl_ms: int = Field(default=3000, ge=0)
+    style: Literal[
+        "ring", "box", "pulse", "preview",
+        "click", "double_click", "right_click", "direct_hit",
+        "scroll_down", "scroll_up", "slow_scroll",
+        "type", "focus", "window_manage", "seeing",
+    ] = "ring"
+    ttl_ms: int = Field(default_factory=_highlight_ttl, ge=0)
 
 
 class OverlayClearEvent(StrictProtocolModel):
@@ -319,9 +328,7 @@ ServerEvent = Annotated[
 ]
 
 
-# ---------------------------------------------------------------------------
 # Client -> Server Events (Tauri v2 Overlay / CLI -> Daemon)
-# ---------------------------------------------------------------------------
 
 
 class TypedCommandEvent(StrictProtocolModel):
