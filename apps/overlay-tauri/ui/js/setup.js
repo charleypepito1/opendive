@@ -36,9 +36,9 @@
     if ($("secrets-byom")) $("secrets-byom").hidden = selectedRouter !== "byom_api";
     if ($("byom-provider")) $("byom-provider").value = selectedByomProvider;
     if ($("byom-key-label")) $("byom-key-label").textContent = BYOM_LABELS[selectedByomProvider] || "API Key";
+    if ($("gemini-credits-note")) $("gemini-credits-note").hidden = selectedByomProvider !== "gemini";
     document.querySelectorAll(".router-card").forEach((el) => el.classList.toggle("selected", el.dataset.router === selectedRouter));
   }
-
   function updateFrontierUi() {
     const cap = Number($("frontier-cap").value || 0), on = cap > 0;
     $("frontier-key-wrap").hidden = !on;

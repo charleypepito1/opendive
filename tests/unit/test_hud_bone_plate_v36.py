@@ -227,3 +227,14 @@ def test_v36_ui_file_size_budgets() -> None:
     assert len(V34_JS.read_text(encoding="utf-8").splitlines()) <= 350
     assert len(V34_CSS.read_text(encoding="utf-8").splitlines()) <= 220
     assert len(Path(__file__).read_text(encoding="utf-8").splitlines()) <= 260
+
+
+def test_setup_wizard_gemini_credits_helper_banner() -> None:
+    setup_html = (UI_ROOT / "setup.html").read_text(encoding="utf-8")
+    setup_js = (UI_ROOT / "js" / "setup.js").read_text(encoding="utf-8")
+    assert 'id="gemini-credits-note"' in setup_html
+    assert "Google AI Studio → Claim monthly credits" in setup_html
+    assert "Pro $10" in setup_html and "Ultra $40–$100" in setup_html
+    assert "http://" not in setup_html and "https://" not in setup_html
+    assert 'if ($("gemini-credits-note")) $("gemini-credits-note").hidden = selectedByomProvider !== "gemini";' in setup_js
+    assert len(setup_js.splitlines()) <= 450

@@ -130,20 +130,29 @@
           </label>
         </div>
 
-        <div class="secrets-box" id="secrets-byom" hidden>
-          <label class="field">
-            <span class="field-label">Cloud API Provider</span>
-            <select id="byom-provider">
-              <option value="gemini">Google Gemini (GEMINI_API_KEY)</option>
-              <option value="anthropic">Anthropic Claude (ANTHROPIC_API_KEY)</option>
-              <option value="openai">OpenAI (OPENAI_API_KEY)</option>
-              <option value="openrouter">OpenRouter (OPENROUTER_API_KEY)</option>
-            </select>
-          </label>
-          <label class="field">
-            <span class="field-label" id="byom-key-label">Gemini API Key (GEMINI_API_KEY)</span>
-            <input id="byom-key" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
-          </label>
+        <div class="field" id="secrets-byom" hidden>
+          <div class="secrets-box">
+            <label class="field">
+              <span class="field-label">Cloud API Provider</span>
+              <select id="byom-provider">
+                <option value="gemini">Google Gemini (GEMINI_API_KEY)</option>
+                <option value="anthropic">Anthropic Claude (ANTHROPIC_API_KEY)</option>
+                <option value="openai">OpenAI (OPENAI_API_KEY)</option>
+                <option value="openrouter">OpenRouter (OPENROUTER_API_KEY)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label" id="byom-key-label">Gemini API Key (GEMINI_API_KEY)</span>
+              <input id="byom-key" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
+            </label>
+          </div>
+          <div class="note-banner" id="gemini-credits-note" hidden>
+            <strong>Already have Google AI Pro or Ultra?</strong><br>
+            Unlike Codex CLI, OpenDive can’t use your Google AI subscription to sign in. Google requires a Gemini API key here.<br>
+            <strong>Monthly API credits</strong> — Pro $10 · Ultra $40–$100 (USD).
+            Claim your Developer Program credits in Google AI Studio → Claim monthly credits.<br>
+            <strong>Screenshot privacy</strong> — Google doesn’t train on screenshots sent through a Paid project. Free-tier screenshots may be used for training.
+          </div>
         </div>
 
         <div class="note-banner" id="privacy-matrix">
