@@ -9,13 +9,14 @@ function createHud(stage, client, timers = window) {
   const $ = id => stage.querySelector("#" + id);
   const planMod = globalThis.OpenDivePlanCard || null, a2uiMod = globalThis.OpenDiveA2uiCards || null, v34Mod = globalThis.OpenDiveV34Surfaces || null;
 
-  const isMac = /mac/i.test(navigator.platform || navigator.userAgent || "");
-  const modKey = isMac ? "⌘D" : "Ctrl+D";
-  const globalHotkeyHint = isMac ? "⌥Space" : "Ctrl+Space";
+  const ua = navigator.platform || navigator.userAgent || "", isMac = /mac/i.test(ua), isWin = /win/i.test(ua);
+  const modKey = isMac ? "⌘D" : "Click";
+  let globalHotkeyHint = isMac ? "⌥Space" : (isWin ? "Win+Alt+Space" : "Ctrl+Space");
+  if (!isMac && stage.dataset) stage.dataset.dock = "bottom";
 
   // Static markup only. All daemon content is inserted as text.
   stage.innerHTML = `
-    <button id="btn-command" aria-label="Type a command" aria-keyshortcuts="Meta+D Control+D"><span><kbd>${globalHotkeyHint}</kbd><kbd>${modKey}</kbd></span></button>
+    <button id="btn-command" aria-label="Type a command" aria-keyshortcuts="Meta+D Control+D"><span><kbd id="hotkey-hint">${globalHotkeyHint}</kbd><kbd>${modKey}</kbd></span></button>
     <div id="hud-pill" class="hud-strip" role="status" hidden>
       <canvas id="voice-trace" aria-hidden="true"></canvas><canvas id="work-trace" aria-hidden="true"></canvas>
       <b id="state-label"></b><span id="transcript-text"></span><code id="step-count"></code>
@@ -84,7 +85,7 @@ function createHud(stage, client, timers = window) {
     if (typeof inv === "function") Promise.resolve(inv(cmd, args)).catch(() => {});
   }
   function syncWindowSize(hasSheet, isBar, stackedBar, sheetHeight = 300) {
-    const width = hasSheet ? 540 : (isBar ? 524 : 160);
+    const width = hasSheet ? 540 : (isBar ? 524 : (isMac ? 160 : 220));
     const height = hasSheet ? sheetHeight : (stackedBar ? 86 : (isBar ? 48 : 28));
     if (width === lastWinW && height === lastWinH) return;
     lastWinW = width; lastWinH = height;
@@ -343,7 +344,7 @@ function createHud(stage, client, timers = window) {
       }
       case "mode_changed": execMode = event.mode || "background"; scopedApp = event.scoped_app || null; allowDrive = Boolean(event.allow_drive_mode); break;
       case "surface_card": command = feedback = false; surfaceCtrl?.onSurfaceCard(event); break;
-      case "runtime_settings": rt = { ...rt, ...event }; break;
+      case "runtime_settings": rt = { ...rt, ...event }; if (rt.global_hotkey) { globalHotkeyHint = rt.global_hotkey; if ($("hotkey-hint")) $("hotkey-hint").textContent = globalHotkeyHint; } break;
       case "macro_suggestion": v34Ctrl?.onMacroSuggestion(event); break;
       case "skill_proposal": v34Ctrl?.onSkillProposal(event); break;
       case "undo_result": v34Ctrl?.onUndoResult(event); break; case "hotkey_conflict": v34Ctrl?.onHotkeyConflict(event); break;
