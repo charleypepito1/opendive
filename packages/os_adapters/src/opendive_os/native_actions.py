@@ -99,10 +99,7 @@ def _get_main_screen_size() -> tuple[float, float] | None:
             return (float(u32.GetSystemMetrics(0)), float(u32.GetSystemMetrics(1)))
     return None
 
-def _resolve_safe_scroll_point(
-    x: float | None, y: float | None, *, cursor_pos_fn: Callable[[], tuple[float, float] | None] | None = None,
-    screen_size_fn: Callable[[], tuple[float, float] | None] | None = None, last_agent_click: tuple[float, float] | object | None = _UNSET,
-) -> tuple[float, float] | None:
+def _resolve_safe_scroll_point(x: float | None, y: float | None, *, cursor_pos_fn: Callable[[], tuple[float, float] | None] | None = None, screen_size_fn: Callable[[], tuple[float, float] | None] | None = None, last_agent_click: tuple[float, float] | object | None = _UNSET) -> tuple[float, float] | None:
     """Return safe scroll coords, moving out of chrome/tab/dock/edge/agent-sidebar zones into page center."""
     if x is not None and y is not None:
         return (float(x), float(y))
@@ -182,8 +179,7 @@ def restore_non_hud_focus() -> bool:
         return False
     with contextlib.suppress(Exception):
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-        cur = int(user32.GetForegroundWindow())
-        if cur and not any(tok in _get_win_hwnd_title(cur).lower() for tok in _HUD_TITLE_MARKERS):
+        if (cur := int(user32.GetForegroundWindow())) and not any(tok in _get_win_hwnd_title(cur).lower() for tok in _HUD_TITLE_MARKERS):
             remember_foreground_window()
             return True
         with _LOCK:
@@ -201,13 +197,11 @@ def last_remembered_window_title() -> str:
         return _LAST_NON_HUD_APP
 
 def _macos_ax_trusted() -> bool:
-    if sys.platform != "darwin":
-        return True
-    try:
-        app_svc = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
-        return bool(_mi.bind_c_func(app_svc, "AXIsProcessTrusted", [], ctypes.c_bool)())
-    except Exception:
-        return True
+    if sys.platform == "darwin":
+        with contextlib.suppress(Exception):
+            app_svc = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+            return bool(_mi.bind_c_func(app_svc, "AXIsProcessTrusted", [], ctypes.c_bool)())
+    return True
 
 def _macos_event_ctx(cg: Any | None = None, cf: Any | None = None) -> tuple[Any, Any, Any, Any]:
     lib_cg, lib_cf = _load_macos_libs(cg, cf)
@@ -278,10 +272,7 @@ def _smooth_scroll_steps(total_ticks: int) -> list[int]:
 def _ease_scroll(amount: int) -> bool:
     return abs(amount) >= 120 and os.getenv("OPENDIVE_TEST_MODE") != "1"
 
-def _scroll_macos_tagged(
-    direction: str = "down", amount: int = 360, *, x: float | None = None, y: float | None = None,
-    cg: Any | None = None, cf: Any | None = None, abort_check: Callable[[], bool] | None = None,
-) -> AdapterResult:
+def _scroll_macos_tagged(direction: str = "down", amount: int = 360, *, x: float | None = None, y: float | None = None, cg: Any | None = None, cf: Any | None = None, abort_check: Callable[[], bool] | None = None) -> AdapterResult:
     sign = 1 if direction.strip().lower() == "up" else -1
     lib_cg, post, release, src = _macos_event_ctx(cg, cf)
     if not src:
@@ -313,8 +304,14 @@ def _win_set_cursor_tagged(x: float | None, y: float | None, *, settle_s: float 
     if sys.platform != "win32" or x is None or y is None:
         return
     ensure_windows_dpi_aware()
-    u32 = ctypes.windll.user32  # type: ignore[attr-defined]
-    u32.SetCursorPos(round(float(x)), round(float(y)))
+    ix, iy, u32 = round(float(x)), round(float(y)), ctypes.windll.user32  # type: ignore[attr-defined]
+    if not u32.SetCursorPos(ix, iy):
+        raise OSError(f"SetCursorPos({ix}, {iy}) failed")
+    pt = _WinPoint()
+    if not u32.GetCursorPos(ctypes.byref(pt)):
+        raise OSError(f"GetCursorPos failed after SetCursorPos({ix}, {iy})")
+    if abs(pt.x - ix) > 4 or abs(pt.y - iy) > 4:
+        raise OSError(f"Cursor clipped to ({pt.x}, {pt.y}) instead of ({ix}, {iy})")
     u32.mouse_event(0x0001, 0, 0, 0, ctypes.c_size_t(_mi.OPENDIVE_EVENT_TAG))
     if settle_s > 0.0:
         time.sleep(settle_s)
@@ -419,10 +416,7 @@ def scroll_with_focus_restore(direction: str = "down", amount: int = 360, *, x: 
         _win_set_cursor_tagged(sx, sy, settle_s=0.02)
     return _scroll_wheel(direction, amount)
 
-def slow_scroll(
-    direction: str = "down", *, steps: int = 12, step_amount: int = 120,
-    interval_s: float = 0.45, abort_check: Callable[[], bool] | None = None,
-) -> AdapterResult:
+def slow_scroll(direction: str = "down", *, steps: int = 12, step_amount: int = 120, interval_s: float = 0.45, abort_check: Callable[[], bool] | None = None) -> AdapterResult:
     """Smoothly scroll down/up over several beats with instant abort."""
     if os.getenv("OPENDIVE_DRY_RUN") == "1":
         return AdapterResult(ok=True, code="dry_run", message=f"Would slow-scroll {direction}")
@@ -435,10 +429,7 @@ def slow_scroll(
         deadline = time.monotonic() + delay
         if abort_check is not None and abort_check():
             return AdapterResult(ok=True, code="aborted", message=f"Stopped slow scroll after {idx} steps")
-        if sys.platform == "darwin":
-            res = _scroll_macos_tagged(direction, step_amount, x=sx if idx == 0 else None, y=sy if idx == 0 else None, abort_check=abort_check)
-        else:
-            res = _scroll_wheel(direction, step_amount, abort_check)
+        res = _scroll_macos_tagged(direction, step_amount, x=sx if idx == 0 else None, y=sy if idx == 0 else None, abort_check=abort_check) if sys.platform == "darwin" else _scroll_wheel(direction, step_amount, abort_check)
         if not res.ok or res.code == "aborted":
             return res
         while (remaining := deadline - time.monotonic()) > 0:

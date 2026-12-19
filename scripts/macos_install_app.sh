@@ -13,6 +13,8 @@ BUNDLE_SRC="$TAURI_APP/src-tauri/target/release/bundle/macos/OpenDive.app"
 HELPER_BIN="$TAURI_APP/src-tauri/target/apple-speech/opendive-apple-speech"
 CAPTURE_SWIFT="$REPO_ROOT/scripts/macos_ram_capture.swift"
 CAPTURE_BIN="$TAURI_APP/src-tauri/target/macos-capture/opendive-macos-capture"
+OCR_SWIFT="$REPO_ROOT/scripts/macos_ram_ocr.swift"
+OCR_BIN="$TAURI_APP/src-tauri/target/macos-ocr/opendive-macos-ocr"
 DEST_APP="/Applications/OpenDive.app"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -33,6 +35,13 @@ if [[ -f "$CAPTURE_SWIFT" ]] && command -v swiftc >/dev/null 2>&1; then
   swiftc -O -parse-as-library -framework ScreenCaptureKit -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers "$CAPTURE_SWIFT" -o "$CAPTURE_BIN"
   cp -f "$CAPTURE_BIN" "$BUNDLE_SRC/Contents/MacOS/opendive-macos-capture"
   chmod +x "$BUNDLE_SRC/Contents/MacOS/opendive-macos-capture"
+fi
+
+if [[ -f "$OCR_SWIFT" ]] && command -v swiftc >/dev/null 2>&1; then
+  mkdir -p "$(dirname "$OCR_BIN")"
+  swiftc -O -parse-as-library -framework ScreenCaptureKit -framework Vision -framework CoreGraphics -framework Foundation "$OCR_SWIFT" -o "$OCR_BIN"
+  cp -f "$OCR_BIN" "$BUNDLE_SRC/Contents/MacOS/opendive-macos-ocr"
+  chmod +x "$BUNDLE_SRC/Contents/MacOS/opendive-macos-ocr"
 fi
 
 if bash "$REPO_ROOT/scripts/macos_self_sign.sh" --check-only >/dev/null 2>&1; then

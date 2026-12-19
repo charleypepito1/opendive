@@ -9,7 +9,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from io import BytesIO
 from typing import Any
 
@@ -180,11 +180,23 @@ class _ColdModelError(RuntimeError):
 class CascadingVisualPlannerClient(VisualPlannerClient):
     """Layer-1 Local Vision with automatic Layer-2 Cloud Vision escalation."""
 
-    def __init__(self, local_client: VisualPlannerClient, cloud_client: VisualPlannerClient) -> None:
+    def __init__(
+        self,
+        local_client: VisualPlannerClient,
+        cloud_client: VisualPlannerClient,
+        l1_cooldown_s: float = 60.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         super().__init__(cloud_client.endpoint, timeout_s=cloud_client.timeout_s)
         self.local_client = local_client
         self.cloud_client = cloud_client
         self._l1_consecutive_failures = 0
+        self._l1_cooldown_s = max(0.0, float(l1_cooldown_s))
+        self._clock = clock
+        self._l1_cooldown_until = 0.0
+
+    def _l1_ready(self) -> bool:
+        return self._l1_consecutive_failures < 3 or self._clock() >= self._l1_cooldown_until
 
     def _get_http_client(self) -> httpx.AsyncClient:
         return self.cloud_client._get_http_client()
@@ -198,15 +210,18 @@ class CascadingVisualPlannerClient(VisualPlannerClient):
         temporal_frames: Sequence[Any] | None = None, **kwargs: Any,
     ) -> VisualPlanOutcome:
         kwargs.update(screenshot_png=screenshot_png, history=history, temporal_frames=temporal_frames)
-        if self._l1_consecutive_failures < 3 and not _needs_cloud_escalation_before_l1(history, temporal_frames):
+        if self._l1_ready() and not _needs_cloud_escalation_before_l1(history, temporal_frames):
             try:
                 local = await self.local_client.plan_visual_step(goal, **kwargs)
             except _ColdModelError:
                 pass
             except Exception:
                 self._l1_consecutive_failures += 1
+                if self._l1_consecutive_failures >= 3:
+                    self._l1_cooldown_until = self._clock() + self._l1_cooldown_s
             else:
                 self._l1_consecutive_failures = 0
+                self._l1_cooldown_until = 0.0
                 if not _should_escalate_l1_outcome(local, history):
                     return local
         return await self.cloud_client.plan_visual_step(goal, **kwargs)

@@ -216,7 +216,7 @@ fn route_request(method: &str, path: &str, body: &[u8]) -> RpcReply {
     match (method, path) {
         ("GET", "/health") => (200, "OK", serde_json::json!({
             "ok": true, "os": std::env::consts::OS, "capture_supported": cfg!(target_os = "windows"),
-            "uia_supported": cfg!(target_os = "windows"), "ocr_supported": cfg!(target_os = "windows"),
+            "uia_supported": cfg!(target_os = "windows"), "ocr_supported": cfg!(any(target_os = "windows", target_os = "macos")),
             "diff_supported": cfg!(target_os = "windows"), "protocol_version": "1.0",
         }).to_string()),
         ("POST", "/capture") => post(body, |req| match capture_window(&req) {
@@ -262,8 +262,8 @@ fn diff_route_contract() {
 fn status_for_reason(ok: bool, reason: Option<&str>) -> (u16, &'static str) {
     if ok { return (200, "OK"); }
     match reason {
-        Some("no_permission" | "blindfold_blocked" | "PERM_DENIED") => (403, "Forbidden"),
-        Some("unsupported_os") => (501, "Not Implemented"),
+        Some("no_permission" | "blindfold_blocked" | "PERM_DENIED" | "macos_screen_recording_permission_off") => (403, "Forbidden"),
+        Some("unsupported_os" | "ocr_helper_missing") => (501, "Not Implemented"),
         Some("invalid_selector" | "unsupported_action") => (400, "Bad Request"),
         _ => (500, "Internal Server Error"),
     }

@@ -59,10 +59,7 @@ def _extract_question_options(step: VisualPlanStep) -> tuple[str, ...]:
     return tuple(raw[:4])
 
 
-def _execute_visual_action(
-    step: VisualPlanStep, *, logical_xy: tuple[float, float] | None,
-    adapter: OSAdapter | None, abort_check: Callable[[], bool] | None,
-) -> tuple[bool, str]:
+def _execute_visual_action(step: VisualPlanStep, *, logical_xy: tuple[float, float] | None, adapter: OSAdapter | None, abort_check: Callable[[], bool] | None) -> tuple[bool, str]:
     act = step.action
     if act in _RECROP_CLICK_ACTIONS:
         if logical_xy is None:
@@ -83,8 +80,7 @@ def _execute_visual_action(
     if act == "press":
         return ((r := press_hotkey(step.text or "")).ok, r.message)
     if act == "scroll":
-        x_v, y_v = logical_xy if logical_xy is not None else (None, None)
-        return ((r := scroll_with_focus_restore(step.direction or "down", int(step.amount or 360), x=x_v, y=y_v)).ok, r.message)
+        return ((r := scroll_with_focus_restore(step.direction or "down", int(step.amount or 360), x=logical_xy[0] if logical_xy else None, y=logical_xy[1] if logical_xy else None)).ok, r.message)
     if act == "slow_scroll":
         return ((r := slow_scroll(step.direction or "down", steps=int(step.amount or 12), abort_check=abort_check)).ok, r.message)
     if act == "open_url":
@@ -108,15 +104,14 @@ class VisualActionExecutor:
     """Verified Vision+Native-OS loop with ROI ChangeGate, bounded native recrop, and epoch gates."""
 
     def __init__(
-        self, *, visual_planner: VisualPlannerClient, config: OpenDiveConfig, adapter: OSAdapter | None = None,
-        change_gate: _vh.ChangeGate | None = None, telemetry: LatencyLogger | None = None, emit: Callable[[Any], None] | None = None,
-        outcome_ledger: _ver.OutcomeLedger | None = None, whyline_log: _ver.WhylineLog | None = None,
-        epoch_guard: Callable[[], bool] | None = None, gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None,
+        self, *, visual_planner: VisualPlannerClient, config: OpenDiveConfig, adapter: OSAdapter | None = None, change_gate: _vh.ChangeGate | None = None,
+        telemetry: LatencyLogger | None = None, emit: Callable[[Any], None] | None = None, outcome_ledger: _ver.OutcomeLedger | None = None,
+        whyline_log: _ver.WhylineLog | None = None, epoch_guard: Callable[[], bool] | None = None, gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None,
         capture_fn: Callable[[ScreenRect | None], _vt.CapturedWindow] | None = None, action_runner: Callable[..., tuple[bool, str]] | None = None,
-        win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None,
-        visual_redactor: Any | None = None, keyframe_ring: Any | None = None, mog_grounder: Any | None = None,
-        desktop_gbuffer: Any | None = None, escalation: Any | None = None, stencil_capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None,
-        max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE, batch_delay_s: float = 0.08, step_delay_s: float = 0.18,
+        win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None,
+        keyframe_ring: Any | None = None, mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None,
+        stencil_capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None, max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE,
+        batch_delay_s: float = 0.08, step_delay_s: float = 0.18,
     ) -> None:
         self.visual_planner, self.config, self.adapter = visual_planner, config, adapter
         self.change_gate, self.telemetry, self._emit = change_gate or _vh.ChangeGate(), telemetry or LatencyLogger(None), emit or (lambda _evt: None)
@@ -127,14 +122,12 @@ class VisualActionExecutor:
         self.last_temporal_frames: list[Any] = []
         self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _execute_visual_action
         self.max_recrop_retries, self.roi_size, self.batch_delay_s, self.step_delay_s = max(0, int(max_recrop_retries)), max(16, int(roi_size)), max(0.0, float(batch_delay_s)), max(0.0, float(step_delay_s))
-        self._supports_content_bounds, self._supports_temporal_frames, self._supports_media_resolution = False, False, False
+        self._supports_content_bounds = self._supports_temporal_frames = self._supports_media_resolution = False
         with contextlib.suppress(TypeError, ValueError):
             fn = getattr(visual_planner, "plan_visual_step", None)
             params = inspect.signature(fn).parameters if callable(fn) else {}
             has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
-            self._supports_content_bounds, self._supports_temporal_frames, self._supports_media_resolution = (
-                "content_bounds" in params or has_var_kw, "temporal_frames" in params or has_var_kw, "media_resolution" in params or has_var_kw,
-            )
+            self._supports_content_bounds, self._supports_temporal_frames, self._supports_media_resolution = ("content_bounds" in params or has_var_kw, "temporal_frames" in params or has_var_kw, "media_resolution" in params or has_var_kw)
 
     def _active_app_name(self) -> str:
         with contextlib.suppress(Exception):
@@ -228,18 +221,28 @@ class VisualActionExecutor:
         history.append(f"NOTE: Click on '{lbl}' already caused a major page jump; check if goal is now complete and emit done before repeating.")
         return (True, lbl)
 
+    @staticmethod
+    def _terminal_step_result(step: VisualPlanStep, step_idx: int, history: list[str]) -> AgentRunResult | None:
+        if step.action == "done":
+            return AgentRunResult(status="ok", message=step.text or step.reasoning or "Done", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
+        if step.action == "ask_user":
+            return AgentRunResult(status="ask_user", message=step.text or step.reasoning or "Needs user input", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history, question_options=_extract_question_options(step))
+        return None
+
     async def _try_recrop_after_miss(
-        self, *, goal: str, probe: ContextProbe, step: VisualPlanStep, active_transform: _vt.LetterboxTransform,
-        cur_img: Image.Image, cur_bounds: ScreenRect | None, step_idx: int, mode: ExecutionMode, human_approved: bool,
-        task_id: str, epoch: int, recrop_attempt: int, abort_check: Callable[[], bool] | None,
-        history: list[str], verified_major_clicks: dict[str, int],
+        self, *, goal: str, probe: ContextProbe, step: VisualPlanStep, active_transform: _vt.LetterboxTransform, cur_img: Image.Image,
+        cur_bounds: ScreenRect | None, step_idx: int, mode: ExecutionMode, human_approved: bool, task_id: str, epoch: int,
+        recrop_attempt: int, abort_check: Callable[[], bool] | None, history: list[str], verified_major_clicks: dict[str, int],
     ) -> tuple[AgentRunResult | None, Image.Image, ScreenRect | None, bool, str]:
         assert step.x is not None and step.y is not None
         if (veto := self._check_control_gates(step=step, step_idx=step_idx, task_id=task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
             return (veto, cur_img, cur_bounds, False, "")
-        retry_step, zoom_tx = await self._request_native_recrop(goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform, history=history, reason_note="Previous click produced no visual change; zoomed 2x2 native recrop around target.", window_bounds=cur_bounds)
-        if retry_step.action == "done":
-            return (AgentRunResult(status="ok", message=retry_step.text or retry_step.reasoning or "Done", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img, cur_bounds, False, "")
+        try:
+            retry_step, zoom_tx = await self._request_native_recrop(goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform, history=history, reason_note="Previous click produced no visual change; zoomed 2x2 native recrop around target.", window_bounds=cur_bounds)
+        except Exception as exc:
+            return (AgentRunResult(status="error", message=scrub_secrets(f"Visual planner failed during recrop: {exc}"), tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img, cur_bounds, False, "")
+        if (term := self._terminal_step_result(retry_step, step_idx, history)) is not None:
+            return (term, cur_img, cur_bounds, False, "")
         r_xy, r_bounds = None, None
         if retry_step.x is not None and retry_step.y is not None:
             try:
@@ -265,10 +268,9 @@ class VisualActionExecutor:
         return (None, retry_img, retry_cap.window_bounds, rec_hit, rec_lbl)
 
     async def run(
-        self, goal: str, probe: ContextProbe, *, mode: ExecutionMode = ExecutionMode.BACKGROUND,
-        max_steps: int = 8, observe_fn: Callable[[ContextProbe], Awaitable[ObservationSnapshot]] | None = None,
-        abort_check: Callable[[], bool] | None = None, human_approved: bool = False,
-        task_id: str | None = None, epoch: int = 0,
+        self, goal: str, probe: ContextProbe, *, mode: ExecutionMode = ExecutionMode.BACKGROUND, max_steps: int = 8,
+        observe_fn: Callable[[ContextProbe], Awaitable[ObservationSnapshot]] | None = None, abort_check: Callable[[], bool] | None = None,
+        human_approved: bool = False, task_id: str | None = None, epoch: int = 0,
     ) -> AgentRunResult:
         """Run a verified screenshot+Native-OS multi-step loop across any desktop or browser app."""
         _ = observe_fn
@@ -323,10 +325,8 @@ class VisualActionExecutor:
                     step, active_transform = raw_step, transform
                     if (veto := self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
                         return veto
-                    if step.action == "done":
-                        return AgentRunResult(status="ok", message=step.text or step.reasoning or "Done", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
-                    if step.action == "ask_user":
-                        return AgentRunResult(status="ask_user", message=step.text or step.reasoning or "Needs user input", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history, question_options=_extract_question_options(step))
+                    if (term := self._terminal_step_result(step, step_idx, history)) is not None:
+                        return term
                     if step.action == "wait":
                         prev_step_was_major_click = False
                         await asyncio.sleep(0.5)
@@ -347,13 +347,16 @@ class VisualActionExecutor:
                             self._record_oob(exc, resolved_task_id, epoch, step_idx, recrop_used)
                             if recrop_used >= self.max_recrop_retries:
                                 history.append(f"Rejected out-of-content point ({exc.norm_x:.1f}, {exc.norm_y:.1f})")
-                                continue
+                                break
                             recrop_used += 1
                             if (veto := self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
                                 return veto
-                            step, active_transform = await self._request_native_recrop(goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform, history=history, reason_note="Previous point landed in letterbox padding; zoomed native 2x2 content quadrant.", window_bounds=cur_bounds)
-                            if step.action == "done":
-                                return AgentRunResult(status="ok", message=step.text or step.reasoning or "Done", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
+                            try:
+                                step, active_transform = await self._request_native_recrop(goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform, history=history, reason_note="Previous point landed in letterbox padding; zoomed native 2x2 content quadrant.", window_bounds=cur_bounds)
+                            except Exception as exc_rec:
+                                return AgentRunResult(status="error", message=scrub_secrets(f"Visual planner failed during recrop: {exc_rec}"), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
+                            if (term := self._terminal_step_result(step, step_idx, history)) is not None:
+                                return term
                             if step.x is not None and step.y is not None:
                                 try:
                                     pt = _vt.unmap_normalized_point(step.x, step.y, active_transform, strict_content_bounds=True)
@@ -361,7 +364,7 @@ class VisualActionExecutor:
                                 except _vt.OutOfContentBoundsError as exc2:
                                     self._record_oob(exc2, resolved_task_id, epoch, step_idx, recrop_used)
                                     history.append(f"Rejected recropped out-of-content point ({exc2.norm_x:.1f}, {exc2.norm_y:.1f})")
-                                    continue
+                                    break
 
                     target_bounds = ScreenRect(x=logical_xy[0] - 18.0, y=logical_xy[1] - 18.0, width=36.0, height=36.0) if logical_xy is not None else None
                     _v38.emit_action_animation(self._emit, step.action, bounds=target_bounds, logical_xy=logical_xy, window_bounds=cur_bounds, label=(step.text or step.label or step.action) if step.action == "window_manage" else (step.label or step.text or step.action), direction=step.direction, target_id=f"vis-{step_idx}-{b_idx}", step_index=step_idx, total_steps=max_steps, dry_run=(mode == ExecutionMode.DRY_RUN))
@@ -411,7 +414,7 @@ class VisualActionExecutor:
                     elif b_idx + 1 < len(batch) and self.batch_delay_s > 0:
                         await asyncio.sleep(self.batch_delay_s)
                     prev_nav_action = prev_nav_action or (step.action in _NAV_ACTIONS)
-                if self.step_delay_s > 0:
+                if self.step_delay_s > 0 and step_idx < max_steps:
                     await asyncio.sleep(max(self.step_delay_s, 0.42) if post_click_settle else self.step_delay_s)
                 if step_may_shift and (post_app := self._active_app_name()) and "opendive" not in post_app.lower() and (prev_nav_action or (step_pre_app and post_app.lower() != step_pre_app.lower())):
                     expected_app = post_app
@@ -424,23 +427,19 @@ class VisualActionExecutor:
 
 
 async def run_visual_task(
-    goal: str, probe: ContextProbe, *, visual_planner: VisualPlannerClient, config: OpenDiveConfig,
-    mode: ExecutionMode, max_steps: int, observe_fn: Callable[[ContextProbe], Awaitable[ObservationSnapshot]],
-    adapter: OSAdapter | None, change_gate: _vh.ChangeGate, telemetry: LatencyLogger, emit: Callable[[Any], None],
-    abort_check: Callable[[], bool] | None = None, human_approved: bool = False,
-    outcome_ledger: _ver.OutcomeLedger | None = None, whyline_log: _ver.WhylineLog | None = None,
-    epoch_guard: Callable[[], bool] | None = None, gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None,
-    win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None,
-    visual_redactor: Any | None = None, keyframe_ring: Any | None = None, mog_grounder: Any | None = None,
-    desktop_gbuffer: Any | None = None, escalation: Any | None = None, task_id: str | None = None, epoch: int = 0,
+    goal: str, probe: ContextProbe, *, visual_planner: VisualPlannerClient, config: OpenDiveConfig, mode: ExecutionMode, max_steps: int,
+    observe_fn: Callable[[ContextProbe], Awaitable[ObservationSnapshot]], adapter: OSAdapter | None, change_gate: _vh.ChangeGate,
+    telemetry: LatencyLogger, emit: Callable[[Any], None], abort_check: Callable[[], bool] | None = None, human_approved: bool = False,
+    outcome_ledger: _ver.OutcomeLedger | None = None, whyline_log: _ver.WhylineLog | None = None, epoch_guard: Callable[[], bool] | None = None,
+    gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None, win_native_rpc: WinNativeRpcClient | None = None,
+    speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None, keyframe_ring: Any | None = None,
+    mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None, task_id: str | None = None, epoch: int = 0,
 ) -> AgentRunResult:
     """Run a universal screenshot+AX multi-step loop across any desktop or browser app."""
     return await VisualActionExecutor(
-        visual_planner=visual_planner, config=config, adapter=adapter, change_gate=change_gate,
-        telemetry=telemetry, emit=emit, outcome_ledger=outcome_ledger, whyline_log=whyline_log,
-        epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc,
-        speculative_capture=speculative_capture, visual_redactor=visual_redactor,
-        keyframe_ring=keyframe_ring, mog_grounder=mog_grounder, desktop_gbuffer=desktop_gbuffer, escalation=escalation,
+        visual_planner=visual_planner, config=config, adapter=adapter, change_gate=change_gate, telemetry=telemetry, emit=emit, outcome_ledger=outcome_ledger,
+        whyline_log=whyline_log, epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc, speculative_capture=speculative_capture,
+        visual_redactor=visual_redactor, keyframe_ring=keyframe_ring, mog_grounder=mog_grounder, desktop_gbuffer=desktop_gbuffer, escalation=escalation,
     ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch)
 
 
