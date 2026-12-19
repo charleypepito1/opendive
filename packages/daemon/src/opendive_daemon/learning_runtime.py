@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -71,6 +72,7 @@ class TurnOutcome:
 
     app_id: str
     etld_plus_1: str = ""
+    window_title: str = ""
     intent_verb: str = ""
     tier_used: SkillTier = SkillTier.DOM_MAP
     verified: bool = True
@@ -118,6 +120,7 @@ class LearningRuntime:
         self.db_path = Path(db_path) if db_path is not None else self.skills_dir / "experience.sqlite3"
         self.aliases_path = Path(aliases_path) if aliases_path is not None else self.skills_dir / "aliases.toml"
         self.min_idle_seconds, self._temporal_fn = float(min_idle_seconds), temporal_fn
+        self._lock = threading.RLock()
         self.store = ExperienceStore(self.db_path)
         self.alias_index = BilingualAliasIndex(apps=known_apps, bookmarks=known_bookmarks, aliases_path=self.aliases_path)
         self.scheduler = _ir.IdleReflectorScheduler(_ir.IdleReflectorPolicy(min_idle_seconds=self.min_idle_seconds))
@@ -127,7 +130,8 @@ class LearningRuntime:
         self._seq, self._episode_seq = 0, 0
 
     def close(self) -> None:
-        self.store.close()
+        with self._lock:
+            self.store.close()
 
     def __enter__(self) -> LearningRuntime:
         return self
@@ -147,19 +151,25 @@ class LearningRuntime:
         tiers = list(dict.fromkeys(r if isinstance(r, SkillTier) else SkillTier(str(r)) for r in candidate_tiers)) or list(_DEFAULT_TIERS)
         norm_app, norm_etld = app_id.strip(), _tg.normalize_etld_plus_1(etld_plus_1)
         norm_verb = (intent_verb or "click").strip().lower() or "click"
-        res = self.alias_index.resolve(utterance)
-        preferred = self.store.select_tier(norm_app or "desktop", norm_etld, norm_verb, tiers)
+        with self._lock:
+            res = self.alias_index.resolve(utterance)
+            preferred = self.store.select_tier(norm_app or "desktop", norm_etld, norm_verb, tiers)
+            glossary = build_compact_whisper_glossary(norm_app, self.alias_index.aliases)
         return PreparedTurn(
             utterance=utterance, resolved_target=res.canonical_target,
             target_kind=res.target_kind.value if res.target_kind is not None else None,
             resolution_source=res.source, is_temporal=_detect_temporal(utterance, self._temporal_fn),
             ranked_tiers=(preferred, *(t for t in tiers if t != preferred)), preferred_tier=preferred,
             app_id=norm_app, etld_plus_1=norm_etld, intent_verb=norm_verb,
-            whisper_glossary=build_compact_whisper_glossary(norm_app, self.alias_index.aliases),
+            whisper_glossary=glossary,
         )
 
     def record_turn_outcome(self, turn: PreparedTurn, outcome: TurnOutcome, *, now: int | None = None) -> list[WsEnvelope]:
         """Triage a completed turn, update SQLite/TOML safely under CaMeL, and emit HUD envelopes."""
+        with self._lock:
+            return self._record_turn_outcome_locked(turn, outcome, now=now)
+
+    def _record_turn_outcome_locked(self, turn: PreparedTurn, outcome: TurnOutcome, *, now: int | None = None) -> list[WsEnvelope]:
         app_id = (outcome.app_id or turn.app_id or "desktop").strip()
         raw_etld = outcome.etld_plus_1 or turn.etld_plus_1
         etld = _tg.normalize_etld_plus_1(raw_etld)
@@ -167,7 +177,8 @@ class LearningRuntime:
         eff_recrop = outcome.recrop_attempt or int(outcome.failed_tier is not None and outcome.failed_tier != outcome.tier_used)
         decision = _tg.triage_episode(
             _tg.TriageInput(
-                app_id=app_id, etld_plus_1=raw_etld, intent_verb=intent_verb, reason_code=outcome.reason_code,
+                app_id=app_id, etld_plus_1=raw_etld, window_title=outcome.window_title,
+                user_utterance=turn.utterance, intent_verb=intent_verb, reason_code=outcome.reason_code,
                 outcome=outcome.outcome, blindfold_active=outcome.blindfold_active,
                 is_private_window=outcome.is_private_window, is_password_field=outcome.is_password_field,
                 injection_alert=outcome.injection_alert, recrop_attempt=eff_recrop,
@@ -211,7 +222,8 @@ class LearningRuntime:
             app_id=str(clean.get("app_id", app_id)), etld_plus_1=str(clean.get("etld_plus_1", etld)),
             user_utterance=str(clean.get("user_utterance", turn.utterance)), structural_targets=outcome.structural_targets,
             verified_cmd=cmd, blindfold_active=outcome.blindfold_active, is_private_window=outcome.is_private_window,
-            is_password_field=outcome.is_password_field, injection_alert=outcome.injection_alert, now=now,
+            is_password_field=outcome.is_password_field, injection_alert=outcome.injection_alert,
+            window_title=outcome.window_title, now=now,
         )
         if outcome.active_skill_id:
             try:
@@ -276,40 +288,42 @@ class LearningRuntime:
             ), now=t0 + 0.5)
         if (rule := window.compile(health_counters=self._health_counters)) is None:
             return []
-        self._pending_proposals[rule.skill_id] = (rule, [{
-            "app_id": rule.app_id, "etld_plus_1": rule.etld_plus_1,
-            "intent_verb": rule.intent_verb, "expected_tier": rule.preferred_tier.value,
-            **({"expected_shortcut": rule.preferred_shortcut} if rule.preferred_shortcut else {}),
-        }])
-        return [self._emit(SkillProposalEvent(
-            skill_id=rule.skill_id, app_label=rule.app_id, shortcut=rule.preferred_shortcut,
-            summary=f"Prefer {rule.preferred_shortcut or 'Esc'} for {rule.intent_verb}",
-            provenance="USER_OVERRIDE", variant="proposal",
-        ), now=now)]
+        with self._lock:
+            self._pending_proposals[rule.skill_id] = (rule, [{
+                "app_id": rule.app_id, "etld_plus_1": rule.etld_plus_1,
+                "intent_verb": rule.intent_verb, "expected_tier": rule.preferred_tier.value,
+                **({"expected_shortcut": rule.preferred_shortcut} if rule.preferred_shortcut else {}),
+            }])
+            return [self._emit(SkillProposalEvent(
+                skill_id=rule.skill_id, app_label=rule.app_id, shortcut=rule.preferred_shortcut,
+                summary=f"Prefer {rule.preferred_shortcut or 'Esc'} for {rule.intent_verb}",
+                provenance="USER_OVERRIDE", variant="proposal",
+            ), now=now)]
 
     def handle_skill_decision(self, event: SkillDecisionEvent, *, now: int | None = None) -> WsEnvelope | None:
         """Process #skill-toast Save / Dismiss / Undo actions with fail-closed Shadow Replay."""
-        if event.decision == "dismiss":
-            self._pending_proposals.pop(event.skill_id, None)
-            return None
-        if event.decision == "save":
-            if (pending := self._pending_proposals.get(event.skill_id)) is None:
-                return None
-            rule, target_failures = pending
-            if not _sr.evaluate_shadow_replay(rule, self.store, target_failures).passed:
+        with self._lock:
+            if event.decision == "dismiss":
                 self._pending_proposals.pop(event.skill_id, None)
                 return None
-            _sr.promote_skill_atomic(rule, self.store, self.skills_dir, reason=f"user_approved:{rule.provenance.value}", now=now)
-            self._pending_proposals.pop(event.skill_id, None)
-            return self._emit(SkillProposalEvent(
-                skill_id=rule.skill_id, app_label=rule.app_id, summary=f"Saved skill {rule.skill_id}",
-                shortcut=rule.preferred_shortcut, provenance="SHADOW_VERIFIED", variant="receipt",
-            ), now=now)
-        try:
-            rb = _sr.rollback_skill_revision(self.store, self.skills_dir, skill_id=event.skill_id, now=now)
-            return self._emit(UndoResultEvent(ok=True, description=f"Rolled back skill {rb.skill_id}", remaining=0), now=now)
-        except KeyError:
-            return self._emit(UndoResultEvent(ok=False, description=f"No revision found for skill {event.skill_id}", remaining=0), now=now)
+            if event.decision == "save":
+                if (pending := self._pending_proposals.get(event.skill_id)) is None:
+                    return None
+                rule, target_failures = pending
+                if not _sr.evaluate_shadow_replay(rule, self.store, target_failures).passed:
+                    self._pending_proposals.pop(event.skill_id, None)
+                    return None
+                _sr.promote_skill_atomic(rule, self.store, self.skills_dir, reason=f"user_approved:{rule.provenance.value}", now=now)
+                self._pending_proposals.pop(event.skill_id, None)
+                return self._emit(SkillProposalEvent(
+                    skill_id=rule.skill_id, app_label=rule.app_id, summary=f"Saved skill {rule.skill_id}",
+                    shortcut=rule.preferred_shortcut, provenance="SHADOW_VERIFIED", variant="receipt",
+                ), now=now)
+            try:
+                rb = _sr.rollback_skill_revision(self.store, self.skills_dir, skill_id=event.skill_id, now=now)
+                return self._emit(UndoResultEvent(ok=True, description=f"Rolled back skill {rb.skill_id}", remaining=0), now=now)
+            except KeyError:
+                return self._emit(UndoResultEvent(ok=False, description=f"No revision found for skill {event.skill_id}", remaining=0), now=now)
 
     def maybe_run_idle_reflection(
         self, idle_seconds: float, *, battery_paused: bool = False,
@@ -324,35 +338,36 @@ class LearningRuntime:
             return IdleReflectionSummary(False, "battery_paused")
         if idle_seconds < self.min_idle_seconds:
             return IdleReflectionSummary(False, "insufficient_idle_time")
-        archived = len(self.store.archive_stale_skills(now=now))
-        gepa_digest = (
-            compile_gepa_base_prompt(gepa_seed, gepa_mutations, gepa_cases, gepa_scorer).digest
-            if (gepa_seed and gepa_cases and gepa_scorer is not None) else None
-        )
-        staged_skill_id, envelopes, reason = None, [], "housekeeping_complete"
-        if reflector_fn is not None:
-            backend = _ir.select_reflector_backend(ram_gb, is_windows, online)
-            ref = _ir.reflect_and_stage(
-                self._recent_a2_episodes, self.store, reflector_fn, scheduler=self.scheduler,
-                idle_seconds=idle_seconds, ram_gb=ram_gb, backend=backend, now=now,
+        with self._lock:
+            archived = len(self.store.archive_stale_skills(now=now))
+            gepa_digest = (
+                compile_gepa_base_prompt(gepa_seed, gepa_mutations, gepa_cases, gepa_scorer).digest
+                if (gepa_seed and gepa_cases and gepa_scorer is not None) else None
             )
-            reason = ref.reason
-            if ref.staged and ref.rule is not None:
-                rule = ref.rule
-                staged_skill_id = rule.skill_id
-                scoped = [
-                    {"app_id": rule.app_id, "etld_plus_1": rule.etld_plus_1, "intent_verb": rule.intent_verb,
-                     **({"failed_tier": ep["failed_tier"]} if isinstance(ep.get("failed_tier"), str) else {})}
-                    for ep in self._recent_a2_episodes
-                    if ep.get("app_id") == rule.app_id and ep.get("etld_plus_1", "") == rule.etld_plus_1 and ep.get("intent_verb") == rule.intent_verb
-                ] or [{"app_id": rule.app_id, "etld_plus_1": rule.etld_plus_1, "intent_verb": rule.intent_verb, "expected_tier": rule.preferred_tier.value}]
-                self._pending_proposals[rule.skill_id] = (rule, scoped)
-                envelopes.append(self._emit(SkillProposalEvent(
-                    skill_id=rule.skill_id, app_label=rule.app_id, shortcut=rule.preferred_shortcut,
-                    summary=f"Idle reflection suggests {rule.preferred_tier.value} for {rule.intent_verb}",
-                    provenance="IDLE_REFLECTOR", variant="proposal",
-                ), now=now))
-        return IdleReflectionSummary(True, reason, staged_skill_id, archived, gepa_digest, tuple(envelopes))
+            staged_skill_id, envelopes, reason = None, [], "housekeeping_complete"
+            if reflector_fn is not None:
+                backend = _ir.select_reflector_backend(ram_gb, is_windows, online)
+                ref = _ir.reflect_and_stage(
+                    self._recent_a2_episodes, self.store, reflector_fn, scheduler=self.scheduler,
+                    idle_seconds=idle_seconds, ram_gb=ram_gb, backend=backend, now=now,
+                )
+                reason = ref.reason
+                if ref.staged and ref.rule is not None:
+                    rule = ref.rule
+                    staged_skill_id = rule.skill_id
+                    scoped = [
+                        {"app_id": rule.app_id, "etld_plus_1": rule.etld_plus_1, "intent_verb": rule.intent_verb,
+                         **({"failed_tier": ep["failed_tier"]} if isinstance(ep.get("failed_tier"), str) else {})}
+                        for ep in self._recent_a2_episodes
+                        if ep.get("app_id") == rule.app_id and ep.get("etld_plus_1", "") == rule.etld_plus_1 and ep.get("intent_verb") == rule.intent_verb
+                    ] or [{"app_id": rule.app_id, "etld_plus_1": rule.etld_plus_1, "intent_verb": rule.intent_verb, "expected_tier": rule.preferred_tier.value}]
+                    self._pending_proposals[rule.skill_id] = (rule, scoped)
+                    envelopes.append(self._emit(SkillProposalEvent(
+                        skill_id=rule.skill_id, app_label=rule.app_id, shortcut=rule.preferred_shortcut,
+                        summary=f"Idle reflection suggests {rule.preferred_tier.value} for {rule.intent_verb}",
+                        provenance="IDLE_REFLECTOR", variant="proposal",
+                    ), now=now))
+            return IdleReflectionSummary(True, reason, staged_skill_id, archived, gepa_digest, tuple(envelopes))
 
 
 __all__ = ["IdleReflectionSummary", "LearningRuntime", "PreparedTurn", "TurnOutcome"]

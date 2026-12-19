@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
+import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -91,15 +92,19 @@ class ExperienceStore:
     def __init__(self, db_path: Path | str | None = None) -> None:
         self.db_path = Path(db_path) if db_path is not None else Path.home() / ".config" / "opendive" / "skills" / "experience.sqlite3"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path))
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA journal_mode = WAL;")
-        self._conn.execute("PRAGMA foreign_keys = ON;")
-        self._conn.executescript(_SCHEMA_SQL)
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode = WAL;")
+            self._conn.execute("PRAGMA busy_timeout = 5000;")
+            self._conn.execute("PRAGMA foreign_keys = ON;")
+            self._conn.executescript(_SCHEMA_SQL)
+            self._conn.commit()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def __enter__(self) -> ExperienceStore:
         return self
@@ -118,10 +123,11 @@ class ExperienceStore:
                 tiers.append(t)
         if not tiers:
             raise ValueError("candidate_tiers must not be empty")
-        rows = self._conn.execute(
-            "SELECT tier, pulls, reward_sum FROM bandit_arms WHERE app_id=? AND etld_plus_1=? AND intent_verb=?",
-            (app_id, _norm_etld(etld_plus_1), intent_verb),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT tier, pulls, reward_sum FROM bandit_arms WHERE app_id=? AND etld_plus_1=? AND intent_verb=?",
+                (app_id, _norm_etld(etld_plus_1), intent_verb),
+            ).fetchall()
         stats = {SkillTier(r["tier"]): (int(r["pulls"]), float(r["reward_sum"])) for r in rows}
         for tier in tiers:
             if tier not in stats or stats[tier][0] <= 0:
@@ -145,13 +151,14 @@ class ExperienceStore:
         t = tier if isinstance(tier, SkillTier) else SkillTier(str(tier))
         reward = compute_reward(verified, latency_ms, user_override_or_undo)
         ts = int(time.time()) if now is None else int(now)
-        self._conn.execute(
-            "INSERT INTO bandit_arms (app_id, etld_plus_1, intent_verb, tier, pulls, reward_sum, updated_at) "
-            "VALUES (?, ?, ?, ?, 1, ?, ?) ON CONFLICT(app_id, etld_plus_1, intent_verb, tier) DO UPDATE SET "
-            "pulls = pulls + 1, reward_sum = reward_sum + excluded.reward_sum, updated_at = excluded.updated_at",
-            (app_id, _norm_etld(etld_plus_1), intent_verb, t.value, reward, ts),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO bandit_arms (app_id, etld_plus_1, intent_verb, tier, pulls, reward_sum, updated_at) "
+                "VALUES (?, ?, ?, ?, 1, ?, ?) ON CONFLICT(app_id, etld_plus_1, intent_verb, tier) DO UPDATE SET "
+                "pulls = pulls + 1, reward_sum = reward_sum + excluded.reward_sum, updated_at = excluded.updated_at",
+                (app_id, _norm_etld(etld_plus_1), intent_verb, t.value, reward, ts),
+            )
+            self._conn.commit()
         return reward
 
     def register_skill(
@@ -161,67 +168,71 @@ class ExperienceStore:
     ) -> None:
         """Register or reset a learned skill in skill_metrics with the post-shadow prior."""
         ts = int(time.time()) if now is None else int(now)
-        self._conn.execute(
-            "INSERT INTO skill_metrics (skill_id, app_id, etld_plus_1, intent_verb, status, source_provenance, "
-            "alpha_decayed, beta_decayed, baseline_p0, helped_total, hurt_total, consecutive_hurts, token_cost, "
-            "created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?) "
-            "ON CONFLICT(skill_id) DO UPDATE SET status=excluded.status, source_provenance=excluded.source_provenance, "
-            "alpha_decayed=excluded.alpha_decayed, beta_decayed=excluded.beta_decayed, baseline_p0=excluded.baseline_p0, "
-            "helped_total=0, hurt_total=0, consecutive_hurts=0, token_cost=excluded.token_cost, last_used_at=excluded.last_used_at",
-            (skill_id, app_id, _norm_etld(etld_plus_1), intent_verb, status.value, provenance.value,
-             PRIOR_ALPHA0, PRIOR_BETA0, float(baseline_p0), int(token_cost), ts, ts),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO skill_metrics (skill_id, app_id, etld_plus_1, intent_verb, status, source_provenance, "
+                "alpha_decayed, beta_decayed, baseline_p0, helped_total, hurt_total, consecutive_hurts, token_cost, "
+                "created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?) "
+                "ON CONFLICT(skill_id) DO UPDATE SET status=excluded.status, source_provenance=excluded.source_provenance, "
+                "alpha_decayed=excluded.alpha_decayed, beta_decayed=excluded.beta_decayed, baseline_p0=excluded.baseline_p0, "
+                "helped_total=0, hurt_total=0, consecutive_hurts=0, token_cost=excluded.token_cost, last_used_at=excluded.last_used_at",
+                (skill_id, app_id, _norm_etld(etld_plus_1), intent_verb, status.value, provenance.value,
+                 PRIOR_ALPHA0, PRIOR_BETA0, float(baseline_p0), int(token_cost), ts, ts),
+            )
+            self._conn.commit()
 
     def record_skill_outcome(self, skill_id: str, helped: bool, *, now: int | None = None) -> SkillRollStatus:
         """Update decayed Wilson stats and auto-rollback on consecutive hurts or low W_UB."""
-        row = self._conn.execute("SELECT * FROM skill_metrics WHERE skill_id=?", (skill_id,)).fetchone()
-        if row is None:
-            raise KeyError(f"Unknown skill_id: {skill_id}")
-        alpha = DECAY_GAMMA * float(row["alpha_decayed"]) + (1.0 if helped else 0.0)
-        beta = DECAY_GAMMA * float(row["beta_decayed"]) + (0.0 if helped else 1.0)
-        helped_total = int(row["helped_total"]) + (1 if helped else 0)
-        hurt_total = int(row["hurt_total"]) + (0 if helped else 1)
-        consecutive_hurts = 0 if helped else int(row["consecutive_hurts"]) + 1
-        w_ub = wilson_upper_bound(alpha / (alpha + beta), alpha + beta, z=WILSON_Z)
-        status, rolled_back, reason = SkillStatus(row["status"]), False, ""
-        if consecutive_hurts >= 3:
-            status, rolled_back, reason = SkillStatus.ROLLED_BACK, True, "consecutive_hurts"
-        elif hurt_total >= 2 and w_ub < (float(row["baseline_p0"]) - NOISE_DELTA):
-            status, rolled_back, reason = SkillStatus.ROLLED_BACK, True, "wilson_upper_bound"
-        ts = int(time.time()) if now is None else int(now)
-        self._conn.execute(
-            "UPDATE skill_metrics SET status=?, alpha_decayed=?, beta_decayed=?, helped_total=?, "
-            "hurt_total=?, consecutive_hurts=?, last_used_at=? WHERE skill_id=?",
-            (status.value, alpha, beta, helped_total, hurt_total, consecutive_hurts, ts, skill_id),
-        )
-        self._conn.commit()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM skill_metrics WHERE skill_id=?", (skill_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown skill_id: {skill_id}")
+            alpha = DECAY_GAMMA * float(row["alpha_decayed"]) + (1.0 if helped else 0.0)
+            beta = DECAY_GAMMA * float(row["beta_decayed"]) + (0.0 if helped else 1.0)
+            helped_total = int(row["helped_total"]) + (1 if helped else 0)
+            hurt_total = int(row["hurt_total"]) + (0 if helped else 1)
+            consecutive_hurts = 0 if helped else int(row["consecutive_hurts"]) + 1
+            w_ub = wilson_upper_bound(alpha / (alpha + beta), alpha + beta, z=WILSON_Z)
+            status, rolled_back, reason = SkillStatus(row["status"]), False, ""
+            if consecutive_hurts >= 3:
+                status, rolled_back, reason = SkillStatus.ROLLED_BACK, True, "consecutive_hurts"
+            elif hurt_total >= 2 and w_ub < (float(row["baseline_p0"]) - NOISE_DELTA):
+                status, rolled_back, reason = SkillStatus.ROLLED_BACK, True, "wilson_upper_bound"
+            ts = int(time.time()) if now is None else int(now)
+            self._conn.execute(
+                "UPDATE skill_metrics SET status=?, alpha_decayed=?, beta_decayed=?, helped_total=?, "
+                "hurt_total=?, consecutive_hurts=?, last_used_at=? WHERE skill_id=?",
+                (status.value, alpha, beta, helped_total, hurt_total, consecutive_hurts, ts, skill_id),
+            )
+            self._conn.commit()
         return SkillRollStatus(skill_id, status, rolled_back, reason, alpha, beta, w_ub, helped_total, hurt_total, consecutive_hurts)
 
     def archive_stale_skills(self, max_age_days: int = 45, *, now: int | None = None) -> list[str]:
         """Move STAGED/ACTIVE skills unused for > max_age_days into ARCHIVED."""
         cutoff = (int(time.time()) if now is None else int(now)) - max_age_days * 86400
-        rows = self._conn.execute(
-            "SELECT skill_id FROM skill_metrics WHERE status IN ('STAGED','ACTIVE') AND last_used_at < ?",
-            (cutoff,),
-        ).fetchall()
-        stale_ids = [str(r["skill_id"]) for r in rows]
-        if stale_ids:
-            self._conn.execute(
-                "UPDATE skill_metrics SET status='ARCHIVED' WHERE status IN ('STAGED','ACTIVE') AND last_used_at < ?",
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT skill_id FROM skill_metrics WHERE status IN ('STAGED','ACTIVE') AND last_used_at < ?",
                 (cutoff,),
-            )
-            self._conn.commit()
+            ).fetchall()
+            stale_ids = [str(r["skill_id"]) for r in rows]
+            if stale_ids:
+                self._conn.execute(
+                    "UPDATE skill_metrics SET status='ARCHIVED' WHERE status IN ('STAGED','ACTIVE') AND last_used_at < ?",
+                    (cutoff,),
+                )
+                self._conn.commit()
         return stale_ids
 
     def increment_health_counter(self, fault_code: str, app_id: str = "", *, now: int | None = None) -> int:
         """Increment a Class B OS/runtime fault counter without touching skill metrics."""
         ts = int(time.time()) if now is None else int(now)
-        self._conn.execute(
-            "INSERT INTO runtime_health_counters (fault_code, count, last_app_id, last_seen_at) VALUES (?, 1, ?, ?) "
-            "ON CONFLICT(fault_code) DO UPDATE SET count = count + 1, last_app_id = excluded.last_app_id, last_seen_at = excluded.last_seen_at",
-            (fault_code, app_id, ts),
-        )
-        self._conn.commit()
-        row = self._conn.execute("SELECT count FROM runtime_health_counters WHERE fault_code=?", (fault_code,)).fetchone()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO runtime_health_counters (fault_code, count, last_app_id, last_seen_at) VALUES (?, 1, ?, ?) "
+                "ON CONFLICT(fault_code) DO UPDATE SET count = count + 1, last_app_id = excluded.last_app_id, last_seen_at = excluded.last_seen_at",
+                (fault_code, app_id, ts),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT count FROM runtime_health_counters WHERE fault_code=?", (fault_code,)).fetchone()
         return int(row["count"]) if row is not None else 1

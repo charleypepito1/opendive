@@ -9,6 +9,8 @@ from enum import StrEnum
 from typing import Any
 from urllib.parse import urlparse
 
+from opendive_router.structured_router import scrub_secrets
+
 DIAGNOSTIC_BANNER_THRESHOLD: int = 3
 MAX_VOICE_REPAIR_WINDOW_S: float = 10.0
 MAX_CONFOUNDED_REPAIR_WINDOW_S: float = 12.0
@@ -34,6 +36,21 @@ _SENSITIVE_ETLD_RE = re.compile(
     r"desjardins|rbc|rbcroyalbank|scotiabank|bmo|cibc|td|tangerine|"
     r"wealthsimple|paypal|coinbase|kraken)(?:[.-]|$)"
 )
+_SENSITIVE_APP_TITLE_RE = re.compile(
+    r"(?i)(?:\b(?:1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|keychain\s+access|pinentry|authy)\b"
+    r"|\b(?:incognito|private\s+browsing|inprivate|private\s+window)\b"
+    r"|\b(?:password|passkey|passphrase|two-factor|2fa|verification\s+code|sign\s+in|log\s+in)\b"
+    r"|\b(?:chase|wellsfargo|bankofamerica|citibank|schwab|fidelity|vanguard|desjardins|rbc|scotiabank|bmo|cibc|wealthsimple|paypal|coinbase|kraken)\b)"
+)
+_FREE_TEXT_ENTRY_RE = re.compile(
+    r"(?i)^\s*(?:type|dictate|write|paste|enter|input|fill(?:\s+in)?|tape|écris|ecris|colle)\b"
+)
+_SENSITIVE_UTTERANCE_RE = re.compile(
+    r"(?i)(?:\b(?:password|passcode|passphrase|secret|api[_\s-]?key|token|bearer|ssn|sin|cvv|pin\s+code|otp|recovery\s+key|seed\s+phrase|credit\s+card)\b"
+    r"|\b(?:sk-(?:proj-|ant-|or-v1-)?[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{12,})\b"
+    r"|\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
+    r"|\b(?:\d[ -]?){13,19}\b)"
+)
 _CTRL_WS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 
@@ -54,6 +71,8 @@ class TriageInput:
 
     app_id: str = ""
     etld_plus_1: str = ""
+    window_title: str = ""
+    user_utterance: str = ""
     intent_verb: str = ""
     reason_code: str = ""
     outcome: str = ""
@@ -102,6 +121,22 @@ def is_sensitive_etld(etld_plus_1: str) -> bool:
     return bool(host and _SENSITIVE_ETLD_RE.search(host))
 
 
+def is_sensitive_app_or_title(app_id: str, window_title: str = "") -> bool:
+    """Return True if app name or window title matches password managers, private browsing, or banking."""
+    combined = f"{app_id or ''} {window_title or ''}".strip()
+    return bool(combined and _SENSITIVE_APP_TITLE_RE.search(combined))
+
+
+def is_sensitive_utterance(utterance: str) -> bool:
+    """Return True if utterance carries free-text entry payloads, secrets, tokens, or PII."""
+    text = (utterance or "").strip()
+    if not text:
+        return False
+    if _FREE_TEXT_ENTRY_RE.search(text) or _SENSITIVE_UTTERANCE_RE.search(text):
+        return True
+    return scrub_secrets(text) != text
+
+
 def _match_class_b_code(reason_u: str, outcome_u: str) -> str | None:
     for code in (reason_u, outcome_u):
         if code in CLASS_B_REASON_CODES:
@@ -131,6 +166,10 @@ def triage_episode(
         return TriageDecision(TriageVerdict.SECURITY_HARD_DROP, "injection_alert", purge_in_ram=True)
     if is_sensitive_etld(inp.etld_plus_1):
         return TriageDecision(TriageVerdict.SECURITY_HARD_DROP, "sensitive_etld_plus_1", purge_in_ram=True)
+    if is_sensitive_app_or_title(inp.app_id, inp.window_title):
+        return TriageDecision(TriageVerdict.SECURITY_HARD_DROP, "sensitive_app_or_title", purge_in_ram=True)
+    if is_sensitive_utterance(inp.user_utterance):
+        return TriageDecision(TriageVerdict.SECURITY_HARD_DROP, "sensitive_utterance", purge_in_ram=True)
 
     # 2. Class B — OS / Runtime / Hardware Fault (disqualify from skill & bandit edits).
     if (fault_code := _match_class_b_code(reason_u, outcome_u)) is not None:
@@ -192,6 +231,7 @@ def strip_taint_for_learning(raw_episode: Mapping[str, Any]) -> dict[str, Any]:
 __all__ = [
     "ALLOWLISTED_LEARNING_KEYS", "CLASS_B_REASON_CODES", "DIAGNOSTIC_BANNER_THRESHOLD",
     "MAX_CONFOUNDED_REPAIR_WINDOW_S", "MAX_PHONETIC_REPAIR_DISTANCE", "MAX_VOICE_REPAIR_WINDOW_S",
-    "TriageDecision", "TriageInput", "TriageVerdict", "is_sensitive_etld",
+    "TriageDecision", "TriageInput", "TriageVerdict", "is_sensitive_app_or_title",
+    "is_sensitive_etld", "is_sensitive_utterance",
     "normalize_etld_plus_1", "strip_taint_for_learning", "triage_episode",
 ]

@@ -425,7 +425,7 @@ class HeadlessDaemon:
         else:
             out = self._dispatch_systemone(probe, cleaned, effective_source, stt_ms, t_route, started)
         if self.learning_runtime is not None and self._last_prepared_turn is not None:
-            _v36.record_turn_outcome_v36(self.learning_runtime, self._last_prepared_turn, _v36.build_turn_outcome_from_dispatch(out, probe, self._last_prepared_turn), self._emit)
+            _v36.record_turn_outcome_v36(self.learning_runtime, self._last_prepared_turn, _v36.build_turn_outcome_from_dispatch(out, probe, self._last_prepared_turn, config=self.config), self._emit)
         return out
 
     def record_v36_override(self, reason: str, chord: str, *, blindfold_active: bool = False) -> list[Any]:

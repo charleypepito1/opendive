@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +24,7 @@ from opendive_mcp.temporal_vision import needs_temporal_frames
 from opendive_mcp.vision_tier3 import capture_active_window_ram
 from opendive_os.game_battery_guard import GameAndBatteryGuard
 from opendive_protocol.actions import ContextProbe
-from opendive_protocol.config import OpenDiveConfig
+from opendive_protocol.config import OpenDiveConfig, SafetyConfig
 from opendive_protocol.events import (
     BrowserStateTriggerEvent,
     SkillDecisionEvent,
@@ -34,6 +35,8 @@ from opendive_router.skill_schema import SkillTier
 
 MemoryStatus = Literal["ready", "paused_game", "paused_battery", "blindfold_purged", "disabled"]
 _VALID_MEMORY_STATUSES: frozenset[str] = frozenset({"ready", "paused_game", "paused_battery", "blindfold_purged", "disabled"})
+_PRIVATE_WINDOW_RE = re.compile(r"(?i)\b(?:incognito|private\s+browsing|inprivate|private\s+window)\b")
+_PASSWORD_TITLE_RE = re.compile(r"(?i)\b(?:password|passkey|sign\s+in|log\s+in|keychain|1password|bitwarden|keepass)\b")
 
 
 def _emit_envelopes(envelopes: Any, emit: Callable[[Any], None] | None) -> list[Any]:
@@ -87,12 +90,15 @@ def prepare_turn_v36(
     """Run pre-turn phonetic alias resolution, temporal detection, and bandit tier selection."""
     if learning_runtime is None:
         return None
-    return learning_runtime.prepare_turn(
-        utterance,
-        app_id=probe.active_app or "",
-        etld_plus_1=normalize_etld_plus_1(probe.active_url or ""),
-        intent_verb=intent_verb,
-    )
+    try:
+        return learning_runtime.prepare_turn(
+            utterance,
+            app_id=probe.active_app or "",
+            etld_plus_1=normalize_etld_plus_1(probe.active_url or ""),
+            intent_verb=intent_verb,
+        )
+    except Exception:
+        return None
 
 
 def _skill_tier_from_label(tier_label: str) -> SkillTier:
@@ -107,20 +113,26 @@ def _skill_tier_from_label(tier_label: str) -> SkillTier:
 
 
 def build_turn_outcome_from_dispatch(
-    outcome: Any, probe: ContextProbe, turn: PreparedTurn | None = None,
+    outcome: Any, probe: ContextProbe, turn: PreparedTurn | None = None, *, config: OpenDiveConfig | None = None,
 ) -> TurnOutcome:
     """Convert a ``DispatchOutcome`` + ``ContextProbe`` into a triageable ``TurnOutcome``."""
     status = str(getattr(outcome, "status", "ok") or "ok")
     msg = str(getattr(outcome, "message", "") or "")
     verified = status in {"executed", "dictated"}
+    title = str(getattr(probe, "active_window_title", "") or "")
+    bf_cfg = blindfold_config_from_safety(config.safety if config is not None else SafetyConfig())
+    bf_blocked = check_blindfold(probe, bf_cfg).blocked
     return TurnOutcome(
         app_id=(probe.active_app or (turn.app_id if turn is not None else "") or "desktop").strip(),
         etld_plus_1=normalize_etld_plus_1(probe.active_url or (turn.etld_plus_1 if turn is not None else "")),
+        window_title=title,
         intent_verb=turn.intent_verb if turn is not None else "click",
         tier_used=_skill_tier_from_label(str(getattr(outcome, "tier", "") or "")),
         verified=verified, latency_ms=float(getattr(outcome, "total_ms", 0.0) or 0.0),
         outcome="ok" if verified else status, user_override_or_undo=(status == "aborted"),
-        blindfold_active="blindfold" in msg.lower(),
+        blindfold_active=bool("blindfold" in msg.lower() or bf_blocked),
+        is_private_window=bool(_PRIVATE_WINDOW_RE.search(title)),
+        is_password_field=bool(_PASSWORD_TITLE_RE.search(title)),
     )
 
 
@@ -131,7 +143,10 @@ def record_turn_outcome_v36(
     """Record a completed turn outcome and forward any emitted HUD events."""
     if learning_runtime is None or turn is None:
         return []
-    return _emit_envelopes(learning_runtime.record_turn_outcome(turn, outcome), emit)
+    try:
+        return _emit_envelopes(learning_runtime.record_turn_outcome(turn, outcome), emit)
+    except Exception:
+        return []
 
 
 def handle_override_v36(

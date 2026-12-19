@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -97,14 +98,23 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
+def _store_lock(store: ExperienceStore) -> Any:
+    return getattr(store, "_lock", None) or contextlib.nullcontext()
+
+
 def record_shadow_episode(
     store: ExperienceStore, *, episode_id: str, app_id: str, etld_plus_1: str = "",
     user_utterance: str, structural_targets: Sequence[Mapping[str, Any]] | Mapping[str, Any] = (),
     verified_cmd: Mapping[str, Any], blindfold_active: bool = False, is_private_window: bool = False,
-    is_password_field: bool = False, injection_alert: bool = False, is_global_control: bool = False, now: int | None = None,
+    is_password_field: bool = False, injection_alert: bool = False, is_global_control: bool = False,
+    window_title: str = "", now: int | None = None,
 ) -> bool:
     """Append a strictly taint-stripped episode into the 64-row per-scope SQLite ring buffer."""
-    if blindfold_active or is_private_window or is_password_field or injection_alert or _tg.is_sensitive_etld(etld_plus_1):
+    if (
+        blindfold_active or is_private_window or is_password_field or injection_alert
+        or _tg.is_sensitive_etld(etld_plus_1) or _tg.is_sensitive_app_or_title(app_id, window_title)
+        or _tg.is_sensitive_utterance(user_utterance)
+    ):
         return False
     clean = _tg.strip_taint_for_learning({"app_id": GLOBAL_CONTROL_APP_ID if is_global_control else app_id, "etld_plus_1": "" if is_global_control else etld_plus_1, "user_utterance": user_utterance})
     c_app, c_etld, c_utt = str(clean.get("app_id", "")).strip(), str(clean.get("etld_plus_1", "")).strip(), str(clean.get("user_utterance", "")).strip()
@@ -112,16 +122,17 @@ def record_shadow_episode(
         return False
     c_targets: Any = _sanitize_map(structural_targets, _ALLOWED_TARGET_KEYS) if isinstance(structural_targets, Mapping) else [_sanitize_map(t, _ALLOWED_TARGET_KEYS) for t in list(structural_targets)[:24] if isinstance(t, Mapping)]
     ts, conn = (int(time.time()) if now is None else int(now)), store._conn
-    conn.execute(
-        "INSERT OR REPLACE INTO shadow_episodes (episode_id, app_id, etld_plus_1, user_utterance, structural_targets, verified_cmd_json, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (episode_id.strip()[:80], c_app, c_etld, c_utt, json.dumps(c_targets, sort_keys=True), json.dumps(_sanitize_map(verified_cmd, _ALLOWED_CMD_KEYS), sort_keys=True), ts),
-    )
-    conn.execute(
-        "DELETE FROM shadow_episodes WHERE app_id=? AND etld_plus_1=? AND episode_id NOT IN ("
-        "SELECT episode_id FROM shadow_episodes WHERE app_id=? AND etld_plus_1=? ORDER BY recorded_at DESC, rowid DESC LIMIT ?)",
-        (c_app, c_etld, c_app, c_etld, MAX_SHADOW_EPISODES_PER_SCOPE),
-    )
-    conn.commit()
+    with _store_lock(store):
+        conn.execute(
+            "INSERT OR REPLACE INTO shadow_episodes (episode_id, app_id, etld_plus_1, user_utterance, structural_targets, verified_cmd_json, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (episode_id.strip()[:80], c_app, c_etld, c_utt, json.dumps(c_targets, sort_keys=True), json.dumps(_sanitize_map(verified_cmd, _ALLOWED_CMD_KEYS), sort_keys=True), ts),
+        )
+        conn.execute(
+            "DELETE FROM shadow_episodes WHERE app_id=? AND etld_plus_1=? AND episode_id NOT IN ("
+            "SELECT episode_id FROM shadow_episodes WHERE app_id=? AND etld_plus_1=? ORDER BY recorded_at DESC, rowid DESC LIMIT ?)",
+            (c_app, c_etld, c_app, c_etld, MAX_SHADOW_EPISODES_PER_SCOPE),
+        )
+        conn.commit()
     return True
 
 
@@ -172,11 +183,12 @@ def evaluate_shadow_replay(
         resolved += int(ok)
         if not ok:
             reasons.append(f"failure[{idx}]:{why}")
-    rows = store._conn.execute(
-        "SELECT episode_id, app_id, etld_plus_1, structural_targets, verified_cmd_json FROM shadow_episodes "
-        "WHERE (app_id=? AND etld_plus_1=?) OR app_id=? ORDER BY recorded_at DESC",
-        (candidate.app_id, _tg.normalize_etld_plus_1(candidate.etld_plus_1), GLOBAL_CONTROL_APP_ID),
-    ).fetchall()
+    with _store_lock(store):
+        rows = store._conn.execute(
+            "SELECT episode_id, app_id, etld_plus_1, structural_targets, verified_cmd_json FROM shadow_episodes "
+            "WHERE (app_id=? AND etld_plus_1=?) OR app_id=? ORDER BY recorded_at DESC",
+            (candidate.app_id, _tg.normalize_etld_plus_1(candidate.etld_plus_1), GLOBAL_CONTROL_APP_ID),
+        ).fetchall()
     regressions = 0
     for row in rows:
         if str(row["app_id"]) != candidate.app_id or not _ss.validate_origin_scope(candidate, str(row["etld_plus_1"])):
@@ -211,11 +223,12 @@ def promote_skill_atomic(
     new_blob = _ss.dump_app_skill_toml(updated)
     sha_after, ts, clean_reason = _sha256_text(new_blob), (int(time.time()) if now is None else int(now)), (reason.strip() or "shadow_promoted")
     _atomic_write_text(toml_path, new_blob)
-    cur = store._conn.execute(
-        "INSERT INTO skill_revisions (skill_id, toml_path, previous_toml_blob, new_toml_blob, sha256_after, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (v.skill_id, str(toml_path), prev_blob, new_blob, sha_after, clean_reason, ts),
-    )
-    store._conn.commit()
+    with _store_lock(store):
+        cur = store._conn.execute(
+            "INSERT INTO skill_revisions (skill_id, toml_path, previous_toml_blob, new_toml_blob, sha256_after, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (v.skill_id, str(toml_path), prev_blob, new_blob, sha_after, clean_reason, ts),
+        )
+        store._conn.commit()
     store.register_skill(v.skill_id, v.app_id, v.etld_plus_1, v.intent_verb, provenance=v.provenance, status=SkillStatus.ACTIVE, token_cost=len(v.planner_hint.split()), now=ts)
     return SkillRevisionRecord(int(cur.lastrowid or 0), v.skill_id, toml_path, prev_blob, new_blob, sha_after, clean_reason, ts)
 
@@ -226,30 +239,31 @@ def rollback_skill_revision(
 ) -> RollbackResult:
     """Restore prior TOML revision atomically (verifying SHA-256) and mark skill ROLLED_BACK."""
     conn = store._conn
-    if (rev := revision_id) is not None:
-        row = conn.execute("SELECT * FROM skill_revisions WHERE revision_id=?", (int(rev),)).fetchone()
-    elif skill_id is not None:
-        row = conn.execute("SELECT * FROM skill_revisions WHERE skill_id=? ORDER BY revision_id DESC LIMIT 1", (skill_id,)).fetchone()
-    else:
-        row = conn.execute("SELECT * FROM skill_revisions ORDER BY revision_id DESC LIMIT 1").fetchone()
-    if row is None:
-        raise KeyError("No matching skill revision found to roll back.")
-    toml_path = Path(str(row["toml_path"])).resolve()
-    if skills_dir.resolve() not in toml_path.parents:
-        raise ValueError(f"Refusing rollback outside skills_dir: {toml_path}")
-    if (prev_blob := row["previous_toml_blob"]) is None:
-        toml_path.unlink(missing_ok=True)
-        restored_sha, removed = "", True
-    else:
-        prev_text = str(prev_blob)
-        expected_sha = _sha256_text(prev_text)
-        _atomic_write_text(toml_path, prev_text)
-        if (actual_sha := _sha256_text(toml_path.read_text(encoding="utf-8"))) != expected_sha:
-            raise OSError(f"SHA-256 verification failed after rollback: {actual_sha} != {expected_sha}")
-        restored_sha, removed = actual_sha, False
-    ts, rev_sid = (int(time.time()) if now is None else int(now)), str(row["skill_id"])
-    conn.execute("UPDATE skill_metrics SET status=?, last_used_at=? WHERE skill_id=?", (SkillStatus.ROLLED_BACK.value, ts, rev_sid))
-    conn.commit()
+    with _store_lock(store):
+        if (rev := revision_id) is not None:
+            row = conn.execute("SELECT * FROM skill_revisions WHERE revision_id=?", (int(rev),)).fetchone()
+        elif skill_id is not None:
+            row = conn.execute("SELECT * FROM skill_revisions WHERE skill_id=? ORDER BY revision_id DESC LIMIT 1", (skill_id,)).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM skill_revisions ORDER BY revision_id DESC LIMIT 1").fetchone()
+        if row is None:
+            raise KeyError("No matching skill revision found to roll back.")
+        toml_path = Path(str(row["toml_path"])).resolve()
+        if skills_dir.resolve() not in toml_path.parents:
+            raise ValueError(f"Refusing rollback outside skills_dir: {toml_path}")
+        if (prev_blob := row["previous_toml_blob"]) is None:
+            toml_path.unlink(missing_ok=True)
+            restored_sha, removed = "", True
+        else:
+            prev_text = str(prev_blob)
+            expected_sha = _sha256_text(prev_text)
+            _atomic_write_text(toml_path, prev_text)
+            if (actual_sha := _sha256_text(toml_path.read_text(encoding="utf-8"))) != expected_sha:
+                raise OSError(f"SHA-256 verification failed after rollback: {actual_sha} != {expected_sha}")
+            restored_sha, removed = actual_sha, False
+        ts, rev_sid = (int(time.time()) if now is None else int(now)), str(row["skill_id"])
+        conn.execute("UPDATE skill_metrics SET status=?, last_used_at=? WHERE skill_id=?", (SkillStatus.ROLLED_BACK.value, ts, rev_sid))
+        conn.commit()
     return RollbackResult(int(row["revision_id"]), rev_sid, toml_path, restored_sha, removed, SkillStatus.ROLLED_BACK)
 
 
