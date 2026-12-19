@@ -87,7 +87,7 @@ mod win32 {
 }
 
 /// Apply `WS_EX_NOACTIVATE` and `WDA_EXCLUDEFROMCAPTURE` to both overlay windows on Windows.
-/// Keeps `hud-pill` hidden while idle so nothing floats over Windows apps until invoked.
+/// Keeps both `hud-pill` and empty `overlay-canvas` hidden on startup to prevent Win11 MPO flicker.
 #[cfg(target_os = "windows")]
 pub fn configure_windows_overlay<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let exclude = std::env::var("OPENDIVE_CAPTURE_HUD").ok().as_deref() != Some("1");
@@ -101,10 +101,25 @@ pub fn configure_windows_overlay<R: Runtime>(app: &AppHandle<R>) -> Result<(), S
                     }
                 }
             }
-            if label == HUD_PILL_LABEL {
-                let _ = win.hide();
-            }
+            let _ = win.hide();
         }
+    }
+    Ok(())
+}
+
+/// Show or hide the click-through `overlay-canvas` on Windows (hidden when empty to prevent GPU flicker).
+#[cfg(target_os = "windows")]
+pub fn set_overlay_canvas_visible_win<R: Runtime>(app: &AppHandle<R>, visible: bool) -> Result<(), String> {
+    let Some(win) = app.get_webview_window(OVERLAY_CANVAS_LABEL) else { return Ok(()); };
+    if visible {
+        let _ = win.set_ignore_cursor_events(true);
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe { win32::show_without_focus(hwnd.0 as *mut std::ffi::c_void); }
+        } else {
+            let _ = win.show();
+        }
+    } else {
+        let _ = win.hide();
     }
     Ok(())
 }

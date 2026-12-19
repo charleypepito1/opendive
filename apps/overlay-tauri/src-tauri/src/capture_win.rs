@@ -111,7 +111,7 @@ mod win_impl {
     use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
     use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIOutput6};
     use windows::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetWindowDC,
+        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetWindowDC,
         ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ, SRCCOPY,
     };
     use windows::Win32::Graphics::Imaging::{
@@ -296,12 +296,12 @@ mod win_impl {
         Ok((bgra, w, h, hdr_active))
     }
 
-    fn capture_print_window_bgra(hwnd: HWND, w: u32, h: u32) -> Result<Vec<u8>, String> {
+    fn capture_dc_bgra(hwnd_opt: Option<HWND>, sx: i32, sy: i32, w: u32, h: u32, try_print: bool) -> Result<Vec<u8>, String> {
         unsafe {
-            let src_dc = GetWindowDC(Some(hwnd));
-            if src_dc.is_invalid() { return Err("GetWindowDC failed".into()); }
+            let src_dc = match hwnd_opt { Some(hw) => GetWindowDC(Some(hw)), None => GetDC(None) };
+            if src_dc.is_invalid() { return Err("GetDC failed".into()); }
             let mem_dc = CreateCompatibleDC(Some(src_dc));
-            if mem_dc.is_invalid() { let _ = ReleaseDC(Some(hwnd), src_dc); return Err("CreateCompatibleDC failed".into()); }
+            if mem_dc.is_invalid() { let _ = ReleaseDC(hwnd_opt, src_dc); return Err("CreateCompatibleDC failed".into()); }
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w as i32,
@@ -311,15 +311,19 @@ mod win_impl {
             let mut bits_ptr: *mut c_void = null_mut();
             let hbmp = match CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0) {
                 Ok(b) if !bits_ptr.is_null() => b,
-                _ => { let _ = DeleteDC(mem_dc); let _ = ReleaseDC(Some(hwnd), src_dc); return Err("CreateDIBSection failed".into()); }
+                _ => { let _ = DeleteDC(mem_dc); let _ = ReleaseDC(hwnd_opt, src_dc); return Err("CreateDIBSection failed".into()); }
             };
             let prev = SelectObject(mem_dc, HGDIOBJ(hbmp.0));
-            if !PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT).as_bool() {
-                let _ = BitBlt(mem_dc, 0, 0, w as i32, h as i32, Some(src_dc), 0, 0, SRCCOPY);
-            }
-            let pixels = std::slice::from_raw_parts(bits_ptr as *const u8, (w as usize) * (h as usize) * 4).to_vec();
+            let ok = if let (true, Some(hw)) = (try_print, hwnd_opt) {
+                PrintWindow(hw, mem_dc, PW_RENDERFULLCONTENT).as_bool()
+                    || BitBlt(mem_dc, 0, 0, w as i32, h as i32, Some(src_dc), 0, 0, SRCCOPY).is_ok()
+            } else {
+                BitBlt(mem_dc, 0, 0, w as i32, h as i32, Some(src_dc), sx, sy, SRCCOPY).is_ok()
+            };
+            let pixels = if ok { std::slice::from_raw_parts(bits_ptr as *const u8, (w as usize) * (h as usize) * 4).to_vec() } else { Vec::new() };
             let _ = SelectObject(mem_dc, prev); let _ = DeleteObject(HGDIOBJ(hbmp.0));
-            let _ = DeleteDC(mem_dc); let _ = ReleaseDC(Some(hwnd), src_dc);
+            let _ = DeleteDC(mem_dc); let _ = ReleaseDC(hwnd_opt, src_dc);
+            if !ok { return Err("BitBlt capture failed".into()); }
             Ok(pixels)
         }
     }
@@ -381,13 +385,16 @@ mod win_impl {
             });
         }
         let (bounds, dpi_scale) = window_bounds_and_dpi(hwnd)?;
-        let (bgra, raw_w, raw_h, backend, hdr_tone_mapped) = match capture_wgc_bgra(hwnd) {
-            Ok((buf, w, h, hdr)) => (buf, w, h, "wgc".to_string(), hdr),
-            Err(_) => {
-                let (w, h) = (bounds.width.max(1) as u32, bounds.height.max(1) as u32);
-                (capture_print_window_bgra(hwnd, w, h)?, w, h, "print_window".to_string(), false)
-            }
-        };
+        let (bw, bh) = (bounds.width.max(1) as u32, bounds.height.max(1) as u32);
+        let prefer_wgc = std::env::var("OPENDIVE_WIN_CAPTURE_BACKEND").ok().as_deref() == Some("wgc");
+        // Passive desktop BitBlt is ~2ms, zero-flicker, and omits OpenDive's own HUD via WDA_EXCLUDEFROMCAPTURE.
+        let (bgra, raw_w, raw_h, backend, hdr_tone_mapped) = if !prefer_wgc {
+            capture_dc_bgra(None, bounds.x, bounds.y, bw, bh, false)
+                .map(|buf| (buf, bw, bh, "desktop_bitblt".to_string(), false))
+        } else { Err(String::new()) }.or_else(|_| match capture_wgc_bgra(hwnd) {
+            Ok((buf, w, h, hdr)) => Ok((buf, w, h, "wgc".to_string(), hdr)),
+            Err(_) => capture_dc_bgra(Some(hwnd), 0, 0, bw, bh, true).map(|buf| (buf, bw, bh, "print_window".to_string(), false)),
+        })?;
         let (jpeg, out_w, out_h) = encode_bgra_to_wic_jpeg(
             &bgra, raw_w, raw_h, req.max_dim.unwrap_or(DEFAULT_MAX_DIM), req.jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY),
         )?;

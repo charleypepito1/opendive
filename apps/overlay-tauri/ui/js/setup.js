@@ -366,10 +366,9 @@
     txt("progress-title", "Starting installation…"); txt("progress-detail", "Checking existing Whisper & model cache…");
     const secrets = {}, addSecret = (id, k) => { const v = ($(id)?.value || "").trim(); if (v) secrets[k] = v; };
     addSecret("cf-account", "CLOUDFLARE_ACCOUNT_ID"); addSecret("cf-token", "CLOUDFLARE_API_TOKEN"); addSecret("groq-key", "GROQ_API_KEY");
-    const byomKey = ($("byom-key")?.value || "").trim();
-    if (byomKey && selectedRouter === "byom_api" && BYOM_ENV_KEYS[selectedByomProvider]) secrets[BYOM_ENV_KEYS[selectedByomProvider]] = byomKey;
-    const frKey = ($("frontier-key")?.value || "").trim();
-    if (frKey) secrets[frKey.startsWith("sk-or-") ? "OPENROUTER_API_KEY" : "GEMINI_PAID_API_KEY"] = frKey;
+    const byomKey = ($("byom-key")?.value || "").trim(), frKey = ($("frontier-key")?.value || "").trim();
+    if (byomKey && BYOM_ENV_KEYS[selectedByomProvider]) { secrets[BYOM_ENV_KEYS[selectedByomProvider]] = byomKey; if (selectedByomProvider === "gemini" && !frKey) secrets.GEMINI_PAID_API_KEY = byomKey; }
+    if (frKey) { secrets[frKey.startsWith("sk-or-") ? "OPENROUTER_API_KEY" : "GEMINI_PAID_API_KEY"] = frKey; if (!frKey.startsWith("sk-or-") && !byomKey) secrets.GEMINI_API_KEY = frKey; }
     if (selectedVisionModel) secrets.OPENDIVE_VISION_MODEL = selectedVisionModel;
 
     const b = scan?.backends || {}, micObj = selectedMicObj();

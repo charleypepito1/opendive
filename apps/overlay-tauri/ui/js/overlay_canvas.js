@@ -3,7 +3,16 @@ function createOverlay(root, timers = window) {
   const svg = root.querySelector("svg");
   const targets = new Map();
   const clamp = (x, min, max) => Math.max(min, Math.min(x, max));
-  let blindfold = false;
+  const isMac = /mac/i.test(typeof navigator !== "undefined" ? (navigator.platform || navigator.userAgent || "") : "");
+  let blindfold = false, lastOverlayVis = false;
+  function syncOverlayVisible() {
+    if (isMac) return;
+    const vis = targets.size > 0;
+    if (vis === lastOverlayVis) return;
+    lastOverlayVis = vis;
+    const inv = globalThis.window?.__TAURI__?.core?.invoke ?? globalThis.window?.__TAURI_INTERNALS__?.invoke;
+    if (typeof inv === "function") Promise.resolve(inv("set_overlay_visible", { visible: vis })).catch(() => {});
+  }
 
   function element(name, attrs = {}) {
     const node = document.createElementNS("http://www.w3.org/2000/svg", name);
@@ -152,6 +161,7 @@ function createOverlay(root, timers = window) {
     target.tag.remove();
     target.group.remove();
     targets.delete(id);
+    syncOverlayVisible();
   }
 
   function highlightPreview(event, id, bounds, ttl_ms) {
@@ -183,6 +193,7 @@ function createOverlay(root, timers = window) {
     targets.set(id, { group, tag, tick: null, rect, timer, isPreview: true, cx, cy, tagW: isDryRun ? 60 : 46 });
     observer.observe(tag);
     layout();
+    syncOverlayVisible();
   }
 
   function highlight(event) {
@@ -209,6 +220,7 @@ function createOverlay(root, timers = window) {
     targets.set(id, { group, tag, tick, rect, timer });
     observer.observe(tag);
     layout();
+    syncOverlayVisible();
   }
 
   function dispatchEvent(event) {

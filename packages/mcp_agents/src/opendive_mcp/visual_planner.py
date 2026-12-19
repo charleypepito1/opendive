@@ -149,7 +149,7 @@ def _gemini_endpoint(model: str, api_key: str) -> VisionEndpoint:
 
 
 def _resolve_explicit_override(raw: str, source: Mapping[str, str]) -> VisionEndpoint | None:
-    gem_key = source.get("GEMINI_API_KEY", "").strip() or source.get("GEMINI_PAID_API_KEY", "").strip()
+    gem_key = source.get("GEMINI_PAID_API_KEY", "").strip() or source.get("GEMINI_API_KEY", "").strip()
     if ":" not in raw:
         low = raw.lower()
         if (low.startswith("gemini") or "helium" in low) and gem_key:
@@ -192,7 +192,7 @@ def resolve_vision_planner_endpoint(
         return VisionEndpoint("chatgpt", override or (byom_m if byom_p in {"chatgpt", "codex"} and byom_m else DEFAULT_CODEX_VISION_MODEL), str(codex_bin), None, "codex_cli")
     if key := source.get("ANTHROPIC_API_KEY", "").strip():
         return VisionEndpoint("anthropic", override or (byom_m if byom_p == "anthropic" and byom_m else DEFAULT_ANTHROPIC_VISION_MODEL), _byom.DEFAULT_ANTHROPIC_URL, key, "anthropic")
-    if key := (source.get("GEMINI_API_KEY", "").strip() or source.get("GEMINI_PAID_API_KEY", "").strip()):
+    if key := (source.get("GEMINI_PAID_API_KEY", "").strip() or source.get("GEMINI_API_KEY", "").strip()):
         return _gemini_endpoint(override or (byom_m if byom_p == "gemini" and byom_m else DEFAULT_GEMINI_VISION_MODEL), key)
     if key := source.get("OPENROUTER_API_KEY", "").strip():
         return VisionEndpoint("openrouter", override or DEFAULT_OPENROUTER_VISION_MODEL, _byom.DEFAULT_OPENROUTER_URL, key, "openai")

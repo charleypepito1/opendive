@@ -137,31 +137,27 @@ pub mod commands {
 
     #[tauri::command]
     pub fn show_hud_pill(app: AppHandle) -> Result<(), String> { show_hud_panel(&app, false) }
-
     #[tauri::command]
     pub fn hide_hud_pill(app: AppHandle) -> Result<(), String> { hide_hud_panel(&app) }
-
     #[tauri::command]
     pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> { set_hud_panel_focus(&app, focused) }
-
     #[tauri::command]
     pub fn resize_hud_pill(app: AppHandle, width: f64, height: f64) -> Result<(), String> { crate::position_hud_pill(&app, width, height) }
 
     #[tauri::command]
     pub fn set_escape_dismiss(app: AppHandle, active: bool) -> Result<(), String> { crate::set_global_escape_dismiss(&app, active) }
-
+    #[tauri::command]
+    pub fn set_overlay_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+        #[cfg(target_os = "windows")] { return crate::panel_win::set_overlay_canvas_visible_win(&app, visible); }
+        #[cfg(not(target_os = "windows"))] { let _ = (app, visible); Ok(()) }
+    }
     #[tauri::command]
     pub async fn scan_pc_setup(cache_dir: Option<String>) -> Result<serde_json::Value, String> {
-        tauri::async_runtime::spawn_blocking(move || run_pc_scan(cache_dir))
-            .await
-            .map_err(|err| format!("pc scan task failed: {}", err))?
+        tauri::async_runtime::spawn_blocking(move || run_pc_scan(cache_dir)).await.map_err(|err| format!("pc scan task failed: {}", err))?
     }
-
     #[tauri::command]
     pub async fn test_microphone(input_device: Option<String>) -> Result<serde_json::Value, String> {
-        tauri::async_runtime::spawn_blocking(move || run_mic_test(input_device))
-            .await
-            .map_err(|err| format!("mic test task failed: {}", err))?
+        tauri::async_runtime::spawn_blocking(move || run_mic_test(input_device)).await.map_err(|err| format!("mic test task failed: {}", err))?
     }
 
     #[tauri::command]
@@ -398,7 +394,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_ws_handshake, commands::get_native_rpc_handshake, commands::get_hotkey_conflict,
             commands::get_browser_pairing_token, commands::show_hud_pill, commands::hide_hud_pill,
-            commands::set_hud_focus, commands::resize_hud_pill, commands::set_escape_dismiss,
+            commands::set_hud_focus, commands::resize_hud_pill, commands::set_escape_dismiss, commands::set_overlay_visible,
             commands::scan_pc_setup, commands::test_microphone, commands::start_setup_install,
             commands::open_setup_wizard, commands::open_setup_link, commands::finish_setup_and_launch
         ])
