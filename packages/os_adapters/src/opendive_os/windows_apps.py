@@ -1,4 +1,4 @@
-"""Windows Start Menu, Desktop, and Squirrel/LOCALAPPDATA app discovery helpers."""
+"""Windows app discovery, visible window matching and monitor work areas."""
 
 from __future__ import annotations
 
@@ -14,28 +14,39 @@ from opendive_os.base import AppEntry
 _WIN_DPI_AWARE_DONE = False
 
 
+def _per_monitor_aware(user32: Any) -> bool | None:
+    """A manifest or a thread override may already have selected the DPI context."""
+    with contextlib.suppress(AttributeError, OSError):
+        user32.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        user32.GetAwarenessFromDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        context = user32.GetThreadDpiAwarenessContext()
+        return user32.GetAwarenessFromDpiAwarenessContext(context) == 2
+    return None
+
+
 def ensure_windows_dpi_aware() -> bool:
-    """Opt Python into PerMonitorV2 DPI awareness on Windows so SetCursorPos matches WGC physical coords."""
+    """Prefer PerMonitorV2 and cache successful setup only on systems without a context query."""
     global _WIN_DPI_AWARE_DONE
-    if sys.platform != "win32":
+    windll = getattr(ctypes, "windll", None)
+    if sys.platform != "win32" or windll is None:
         return False
-    if _WIN_DPI_AWARE_DONE:
+    user32 = windll.user32
+    aware = _per_monitor_aware(user32)
+    if aware or (aware is None and _WIN_DPI_AWARE_DONE):
         return True
-    _WIN_DPI_AWARE_DONE = True
-    with contextlib.suppress(Exception):
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-        fn = getattr(user32, "SetProcessDpiAwarenessContext", None)
-        if fn is not None:
-            fn.argtypes = [ctypes.c_void_p]
-            fn.restype = ctypes.c_bool
-            if fn(ctypes.c_void_p(-4)):  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
-                return True
-    with contextlib.suppress(Exception):
-        if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:  # type: ignore[attr-defined]
-            return True
-    with contextlib.suppress(Exception):
-        return bool(ctypes.windll.user32.SetProcessDPIAware())  # type: ignore[attr-defined]
-    return False
+    enabled = False
+    with contextlib.suppress(AttributeError, OSError):
+        enabled = bool(user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)))  # PerMonitorV2
+    if not enabled:
+        with contextlib.suppress(AttributeError, OSError):
+            enabled = windll.shcore.SetProcessDpiAwareness(2) == 0
+    if aware is not None:
+        return _per_monitor_aware(user32) is True
+    if not enabled:
+        with contextlib.suppress(AttributeError, OSError):
+            enabled = bool(user32.SetProcessDPIAware())
+    _WIN_DPI_AWARE_DONE = enabled
+    return enabled
 
 
 def _record_entry(seen: dict[str, AppEntry], item: Path) -> None:
@@ -107,40 +118,99 @@ def discover_windows_apps(
     return sorted(seen.values(), key=lambda entry: entry.name.lower())
 
 
-def _window_matches_query(needle: str, title: str, proc: str) -> bool:
-    """Return True when a visible window title or process matches ``needle`` (e.g. 'OBS Studio' -> obs64.exe)."""
+_APP_PROCESSES = {
+    "obs": ("obs64", "obs32"),
+    "obsstudio": ("obs64", "obs32", "obs"),
+    "bravebrowser": ("brave",),
+    "googlechrome": ("chrome",),
+    "microsoftedge": ("msedge",),
+    "visualstudiocode": ("code",),
+}
+
+
+def _window_match_rank(needle: str, title: str, proc: str) -> int:
+    """Prefer executable identity and known app names, then exact titles, then loose matches."""
     compact = needle.replace(" ", "")
-    if needle in title or needle in proc:
-        return True
-    if len(compact) >= 3 and (compact in title.replace(" ", "") or compact in proc.replace(" ", "")):
-        return True
+    stem = proc.removesuffix(".exe").replace(" ", "")
+    if stem and (stem == compact.removesuffix(".exe") or stem in _APP_PROCESSES.get(compact, ())):
+        return 4
+    if title.strip() == needle:
+        return 3
+    if needle in title or needle in proc or (len(compact) >= 3 and (compact in stem or compact in title.replace(" ", ""))):
+        return 2
+    # A single word of a multi-word query is weaker than a full title substring.
     parts = [p for p in needle.split() if len(p) >= 3 and p not in {"the", "app", "window", "browser", "studio"}]
-    if parts:
-        proc_stem = proc.removesuffix(".exe")
-        if any(proc_stem.startswith(p) for p in parts):
-            return True
-    return False
+    return int(any(stem.startswith(p) for p in parts))
+
+
+def _window_matches_query(needle: str, title: str, proc: str) -> bool:
+    return _window_match_rank(needle.lower(), title.lower(), proc.lower()) > 0
 
 
 def find_matching_window(user32: Any, query: str, get_text: Callable[[int], str], get_proc: Callable[[int], str]) -> int | None:
-    """Find a visible top-level Win32 window matching ``query`` by substring, space-stripped, or process stem."""
+    """Keep the frontmost window at the best rank, stopping only on an identity match."""
     needle = query.strip().lower()
     winfunctype = getattr(ctypes, "WINFUNCTYPE", None)
     if not needle or winfunctype is None:
         return None
-    matched: list[int] = []
+    best_hwnd: int | None = None
+    best_rank = 0
 
-    @winfunctype(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    @winfunctype(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
     def _enum_cb(hwnd: int, _lparam: int) -> bool:
+        nonlocal best_rank, best_hwnd
         if not user32.IsWindowVisible(hwnd):
             return True
-        if _window_matches_query(needle, get_text(hwnd).lower(), get_proc(hwnd).lower()):
-            matched.append(int(hwnd))
-            return False
-        return True
+        rank = _window_match_rank(needle, get_text(hwnd).lower(), get_proc(hwnd).lower())
+        if rank > best_rank:
+            best_rank, best_hwnd = rank, int(hwnd)
+        return rank < 4
 
     user32.EnumWindows(_enum_cb, 0)
-    return matched[0] if matched else None
+    return best_hwnd
+
+
+class _Rect(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_int32) for name in ("left", "top", "right", "bottom")]
+
+
+class _MonitorInfo(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32), ("rcMonitor", _Rect),
+        ("rcWork", _Rect), ("dwFlags", ctypes.c_uint32),
+    ]
+
+
+def window_work_area(user32: Any, hwnd: int) -> _Rect:
+    """Read signed desktop bounds, falling back to the primary work area and then screen."""
+    with contextlib.suppress(AttributeError, OSError):
+        monitor_from_window = user32.MonitorFromWindow
+        if hasattr(monitor_from_window, "restype"):
+            # Both HWND and HMONITOR are pointer-sized, including on 64-bit Python.
+            monitor_from_window.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            monitor_from_window.restype = ctypes.c_void_p
+            user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        monitor = monitor_from_window(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        info = _MonitorInfo(cbSize=ctypes.sizeof(_MonitorInfo))
+        if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            area = info.rcWork
+            if area.right > area.left and area.bottom > area.top:
+                return area
+    with contextlib.suppress(AttributeError, OSError):
+        area = _Rect()
+        ok = user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0)  # SPI_GETWORKAREA
+        if ok and area.right > area.left and area.bottom > area.top:
+            return area
+    return _Rect(0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
+
+
+def window_in_work_area(user32: Any, hwnd: int, area: _Rect) -> bool:
+    """Allow maximized borders outside the work area while checking the window's center."""
+    rect = _Rect()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return False
+    x, y = (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2
+    return area.left <= x < area.right and area.top <= y < area.bottom
 
 
 def list_visible_windows(user32: Any, get_text: Callable[[int], str], get_proc: Callable[[int], str], *, limit: int = 16) -> list[str]:
@@ -169,4 +239,7 @@ def list_visible_windows(user32: Any, get_text: Callable[[int], str], get_proc: 
     return items
 
 
-__all__ = ["discover_windows_apps", "ensure_windows_dpi_aware", "find_matching_window", "list_visible_windows"]
+__all__ = [
+    "discover_windows_apps", "ensure_windows_dpi_aware", "find_matching_window",
+    "list_visible_windows", "window_in_work_area", "window_work_area",
+]

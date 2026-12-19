@@ -7,7 +7,6 @@ import base64
 import contextlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -211,30 +210,35 @@ def resolve_vision_planner_endpoint(
     return None
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate planner field")
+    return obj
+
+
+def _reject_json_constant(_: str) -> None:
+    raise ValueError("Non-finite planner number")
+
+
 def _parse_visual_steps_json(
     raw: str, *, som_markers: Mapping[int, SomMarker] | None = None,
 ) -> tuple[VisualPlanStep, ...]:
-    text = raw.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
-    decoder = json.JSONDecoder()
-    obj_i, arr_i = text.find("{"), text.find("[")
-    if arr_i != -1 and (obj_i == -1 or arr_i < obj_i):
-        data, _ = decoder.raw_decode(text, arr_i)
-        if isinstance(data, list) and data:
-            steps = tuple(
-                VisualPlanStep.model_validate(_fv.coerce_som_visual_step(item, som_markers))
-                for item in data[:4]
-                if isinstance(item, dict)
-            )
-            if steps:
-                return steps
-    if obj_i == -1:
-        raise ValueError(f"Vision planner response did not contain JSON: {raw[:140]}")
-    data, _ = decoder.raw_decode(text, obj_i)
-    if not isinstance(data, dict):
-        raise ValueError("Vision planner JSON must be an object")
-    return (VisualPlanStep.model_validate(_fv.coerce_som_visual_step(data, som_markers)),)
+    """Validate the whole response before releasing any actions to the executor."""
+    try:
+        data = json.loads(raw, object_pairs_hook=_unique_json_object, parse_constant=_reject_json_constant)
+        items = data if isinstance(data, list) else [data]
+        if not 1 <= len(items) <= 4 or not all(isinstance(item, dict) for item in items):
+            raise ValueError("Expected one to four action objects")
+        return tuple(
+            VisualPlanStep.model_validate(_fv.coerce_som_visual_step(item, som_markers), strict=True)
+            for item in items
+        )
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid vision planner JSON at offset {exc.pos}: {scrub_secrets(exc.msg)}") from None
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        # Validation and marker errors can echo raw inputs, including unconfigured secrets.
+        raise ValueError("Invalid vision planner response. Expected one to four valid actions.") from None
 
 
 def _parse_visual_step_json(

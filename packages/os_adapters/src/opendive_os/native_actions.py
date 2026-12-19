@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import os
 import sys
 import threading
 import time
 from collections.abc import Callable
+from ctypes.wintypes import POINT as _WinPoint
+from itertools import pairwise
 from typing import Any
 
 from opendive_os import macos_input as _mi
@@ -46,18 +49,11 @@ _MACOS_KEYCODE_MAP: dict[str, int] = {
 class _CGPoint(ctypes.Structure):
     _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
 
-
-class _WinPoint(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-
-
 def _make_macos_event_source(cg: Any | None = None, *, tag: int = _mi.OPENDIVE_EVENT_TAG) -> Any:
     return _mi.make_macos_event_source(cg=cg, tag=tag)
 
-
 def _load_macos_libs(cg: Any | None = None, cf: Any | None = None) -> tuple[Any, Any]:
     return (cg if cg is not None else ctypes.CDLL(_CORE_GRAPHICS_PATH), cf if cf is not None else ctypes.CDLL(_CORE_FOUNDATION_PATH))
-
 
 def _post_tagged(ev: Any, cg: Any, post: Any, release: Any, *, prepare: Callable[[Any], None] | None = None) -> None:
     try:
@@ -68,7 +64,6 @@ def _post_tagged(ev: Any, cg: Any, post: Any, release: Any, *, prepare: Callable
     finally:
         release(ev)
 
-
 def _run_macos_action(err_code: str, label: str, fn: Callable[[], AdapterResult]) -> AdapterResult:
     if not _macos_ax_trusted():
         return AdapterResult(ok=False, code="no_permission", message=_MACOS_AX_MSG)
@@ -77,10 +72,9 @@ def _run_macos_action(err_code: str, label: str, fn: Callable[[], AdapterResult]
     except Exception as exc:
         return AdapterResult(ok=False, code=err_code, message=f"{label} failed: {exc}")
 
-
 def _get_cursor_pos() -> tuple[float, float] | None:
-    if sys.platform == "darwin":
-        with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception):
+        if sys.platform == "darwin":
             cg, cf = _load_macos_libs()
             if ev := _mi.bind_c_func(cg, "CGEventCreate", [ctypes.c_void_p], ctypes.c_void_p)(None):
                 try:
@@ -88,26 +82,22 @@ def _get_cursor_pos() -> tuple[float, float] | None:
                     return (float(pt.x), float(pt.y))
                 finally:
                     _mi.bind_c_func(cf, "CFRelease", [ctypes.c_void_p])(ev)
-    elif sys.platform == "win32":
-        with contextlib.suppress(Exception):
+        elif sys.platform == "win32":
             pt = _WinPoint()
             if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):  # type: ignore[attr-defined]
                 return (float(pt.x), float(pt.y))
     return None
 
-
 def _get_main_screen_size() -> tuple[float, float] | None:
-    if sys.platform == "darwin":
-        with contextlib.suppress(Exception):
+    with contextlib.suppress(Exception):
+        if sys.platform == "darwin":
             cg, _ = _load_macos_libs()
             did = _mi.bind_c_func(cg, "CGMainDisplayID", [], ctypes.c_uint32)()
             return (float(_mi.bind_c_func(cg, "CGDisplayPixelsWide", [ctypes.c_uint32], ctypes.c_size_t)(did)), float(_mi.bind_c_func(cg, "CGDisplayPixelsHigh", [ctypes.c_uint32], ctypes.c_size_t)(did)))
-    elif sys.platform == "win32":
-        with contextlib.suppress(Exception):
+        elif sys.platform == "win32":
             u32 = ctypes.windll.user32  # type: ignore[attr-defined]
             return (float(u32.GetSystemMetrics(0)), float(u32.GetSystemMetrics(1)))
     return None
-
 
 def _resolve_safe_scroll_point(
     x: float | None, y: float | None, *, cursor_pos_fn: Callable[[], tuple[float, float] | None] | None = None,
@@ -124,7 +114,6 @@ def _resolve_safe_scroll_point(
     lac: tuple[float, float] | None = _LAST_AGENT_CLICK_XY if last_agent_click is _UNSET else last_agent_click  # type: ignore[assignment]
     in_agent_sidebar = lac is not None and abs(cx - lac[0]) <= 28.0 and abs(cy - lac[1]) <= 28.0 and cx < max(260.0, sw * 0.22)
     return (round(sw * 0.5, 1), round(sh * 0.5, 1)) if (cy < 150 or cy > sh - 85 or cx < 24 or cx > sw - 24 or in_agent_sidebar) else None
-
 
 def parse_hotkey_combo(combo: str) -> list[str]:
     """Parse a hotkey string into ordered key tokens, preserving literal ``+`` and ``-`` keys."""
@@ -146,7 +135,6 @@ def parse_hotkey_combo(combo: str) -> list[str]:
             idx += 1
     return tokens
 
-
 def resolve_macos_hotkey(combo: str) -> tuple[int, int] | None:
     """Resolve ``combo`` to ``(macos_keycode, cg_modifier_flags)`` or ``None`` if invalid."""
     tokens = parse_hotkey_combo(combo)
@@ -165,7 +153,6 @@ def resolve_macos_hotkey(combo: str) -> tuple[int, int] | None:
             return None
     return (primary, flags) if primary is not None else ((mod_keycodes[-1], flags) if mod_keycodes else None)
 
-
 def _get_win_hwnd_title(hwnd: int) -> str:
     if sys.platform != "win32" or not hwnd:
         return ""
@@ -176,7 +163,6 @@ def _get_win_hwnd_title(hwnd: int) -> str:
             user32.GetWindowTextW(hwnd, buf, length + 1)
             return buf.value
     return ""
-
 
 def remember_foreground_window() -> None:
     """Capture the currently focused non-OpenDive window so actions return to the user's app."""
@@ -189,7 +175,6 @@ def remember_foreground_window() -> None:
         if hwnd and not any(tok in title.lower() for tok in _HUD_TITLE_MARKERS):
             with _LOCK:
                 _LAST_NON_HUD_HWND, _LAST_NON_HUD_APP = hwnd, title
-
 
 def restore_non_hud_focus() -> bool:
     """If OpenDive's HUD pill currently owns focus, restore focus to the user's real window."""
@@ -211,11 +196,9 @@ def restore_non_hud_focus() -> bool:
             return True
     return False
 
-
 def last_remembered_window_title() -> str:
     with _LOCK:
         return _LAST_NON_HUD_APP
-
 
 def _macos_ax_trusted() -> bool:
     if sys.platform != "darwin":
@@ -226,11 +209,9 @@ def _macos_ax_trusted() -> bool:
     except Exception:
         return True
 
-
 def _macos_event_ctx(cg: Any | None = None, cf: Any | None = None) -> tuple[Any, Any, Any, Any]:
     lib_cg, lib_cf = _load_macos_libs(cg, cf)
     return (lib_cg, _mi.bind_c_func(lib_cg, "CGEventPost", [ctypes.c_uint32, ctypes.c_void_p]), _mi.bind_c_func(lib_cf, "CFRelease", [ctypes.c_void_p]), _make_macos_event_source(lib_cg))
-
 
 def _move_pointer_macos(ix: int, iy: int, *, cg: Any | None = None, cf: Any | None = None) -> AdapterResult:
     lib_cg, post, release, src = _macos_event_ctx(cg, cf)
@@ -244,7 +225,6 @@ def _move_pointer_macos(ix: int, iy: int, *, cg: Any | None = None, cf: Any | No
         return AdapterResult(ok=True, code="ok", message=f"Moved pointer to ({ix}, {iy})")
     finally:
         release(src)
-
 
 def _click_point_macos(ix: int, iy: int, *, btn: str, count: int, cg: Any | None = None, cf: Any | None = None) -> AdapterResult:
     lib_cg, post, release, src = _macos_event_ctx(cg, cf)
@@ -268,7 +248,6 @@ def _click_point_macos(ix: int, iy: int, *, btn: str, count: int, cg: Any | None
     finally:
         release(src)
 
-
 def _press_hotkey_macos(combo: str, *, cg: Any | None = None, cf: Any | None = None) -> AdapterResult:
     if (resolved := resolve_macos_hotkey(combo)) is None:
         return AdapterResult(ok=False, code="unknown_key", message=f"Unsupported key combo: {combo}")
@@ -291,13 +270,19 @@ def _press_hotkey_macos(combo: str, *, cg: Any | None = None, cf: Any | None = N
     finally:
         release(src)
 
+def _smooth_scroll_steps(total_ticks: int) -> list[int]:
+    """Sample quadratic ease-in-out at sixths. Round positions so the deltas telescope exactly."""
+    positions = (round(total_ticks * n / 18) for n in (0, 1, 4, 9, 14, 17, 18))
+    return [b - a for a, b in pairwise(positions) if a != b]
+
+def _ease_scroll(amount: int) -> bool:
+    return abs(amount) >= 120 and os.getenv("OPENDIVE_TEST_MODE") != "1"
 
 def _scroll_macos_tagged(
     direction: str = "down", amount: int = 360, *, x: float | None = None, y: float | None = None,
-    cg: Any | None = None, cf: Any | None = None,
+    cg: Any | None = None, cf: Any | None = None, abort_check: Callable[[], bool] | None = None,
 ) -> AdapterResult:
-    down = direction.strip().lower() != "up"
-    lines = (-1 if down else 1) * max(3, max(1, min(30, round(max(120, abs(int(amount))) / 120))) * 2)
+    sign = 1 if direction.strip().lower() == "up" else -1
     lib_cg, post, release, src = _macos_event_ctx(cg, cf)
     if not src:
         return AdapterResult(ok=False, code="scroll_error", message="Failed to allocate macOS CGEventSource")
@@ -307,26 +292,22 @@ def _scroll_macos_tagged(
             if ev_move := create_mouse(src, 5, _CGPoint(float(round(x)), float(round(y))), 0):
                 _post_tagged(ev_move, lib_cg, post, release)
                 time.sleep(0.01)
-        if hasattr(lib_cg, "CGEventCreateScrollWheelEvent2"):
-            create_scroll = _mi.bind_c_func(lib_cg, "CGEventCreateScrollWheelEvent2", [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32], ctypes.c_void_p)
-            px_total = max(180, min(1400, abs(int(amount))))
-            steps = max(3, min(6, px_total // 120))
-            step_px = (-1 if down else 1) * max(40, px_total // steps)
-            for idx in range(steps):
-                if not (ev := create_scroll(src, 0, 1, step_px, 0, 0)):
-                    return AdapterResult(ok=False, code="scroll_error", message="CGEventCreateScrollWheelEvent2 returned NULL")
-                _post_tagged(ev, lib_cg, post, release)
-                if idx + 1 < steps:
-                    time.sleep(0.015)
-        else:
-            create_scroll = _mi.bind_c_func(lib_cg, "CGEventCreateScrollWheelEvent", [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int32], ctypes.c_void_p)
-            if not (ev := create_scroll(src, 1, 1, lines)):
-                return AdapterResult(ok=False, code="scroll_error", message="CGEventCreateScrollWheelEvent returned NULL")
+        pixels = hasattr(lib_cg, "CGEventCreateScrollWheelEvent2")
+        name = "CGEventCreateScrollWheelEvent2" if pixels else "CGEventCreateScrollWheelEvent"
+        args = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32] + [ctypes.c_int32] * (3 if pixels else 1)
+        create_scroll = _mi.bind_c_func(lib_cg, name, args, ctypes.c_void_p)
+        units = max(120, min(1400, abs(int(amount)))) if pixels else max(3, min(60, round(abs(amount) / 120) * 2))
+        for idx, delta in enumerate(_smooth_scroll_steps(units) if _ease_scroll(amount) else [units]):
+            if idx:
+                time.sleep(0.014)
+            if abort_check and abort_check():
+                return AdapterResult(ok=True, code="aborted", message="Stopped scrolling")
+            if not (ev := create_scroll(src, 0 if pixels else 1, 1, sign * delta, *((0, 0) if pixels else ()))):
+                return AdapterResult(ok=False, code="scroll_error", message=f"{name} returned NULL")
             _post_tagged(ev, lib_cg, post, release)
-        return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'}")
+        return AdapterResult(ok=True, code="ok", message=f"Scrolled {'up' if sign > 0 else 'down'}")
     finally:
         release(src)
-
 
 def _win_set_cursor_tagged(x: float | None, y: float | None, *, settle_s: float = 0.0) -> None:
     if sys.platform != "win32" or x is None or y is None:
@@ -337,7 +318,6 @@ def _win_set_cursor_tagged(x: float | None, y: float | None, *, settle_s: float 
     u32.mouse_event(0x0001, 0, 0, 0, ctypes.c_size_t(_mi.OPENDIVE_EVENT_TAG))
     if settle_s > 0.0:
         time.sleep(settle_s)
-
 
 def move_pointer(x: float, y: float) -> AdapterResult:
     """Move the native mouse cursor to logical screen coordinates (x, y) without clicking."""
@@ -352,7 +332,6 @@ def move_pointer(x: float, y: float) -> AdapterResult:
     if sys.platform == "darwin":
         return _run_macos_action("move_error", "Move pointer", lambda: _move_pointer_macos(ix, iy))
     return AdapterResult(ok=False, code="move_unavailable", message=f"Unsupported platform: {sys.platform}")
-
 
 def click_point(x: float, y: float, *, button: str = "left", clicks: int = 1) -> AdapterResult:
     """Click logical screen coordinates (x, y) natively on Windows/macOS."""
@@ -380,11 +359,9 @@ def click_point(x: float, y: float, *, button: str = "left", clicks: int = 1) ->
         return res
     return AdapterResult(ok=False, code="click_unavailable", message=f"Unsupported platform: {sys.platform}")
 
-
 def _resolve_win_vk(token: str) -> int | None:
     t = token.strip().lower()
     return _WIN_VK_MAP[t] if t in _WIN_VK_MAP else (ord(t.upper()) if len(t) == 1 and ("A" <= t.upper() <= "Z" or "0" <= t <= "9") else None)
-
 
 def press_hotkey(combo: str) -> AdapterResult:
     """Press any key or modifier combo (e.g. ``cmd+t``, ``ctrl+c``, ``enter``, ``alt+tab``)."""
@@ -409,41 +386,65 @@ def press_hotkey(combo: str) -> AdapterResult:
         return _run_macos_action("hotkey_error", "Hotkey", lambda: _press_hotkey_macos(combo))
     return AdapterResult(ok=False, code="hotkey_unavailable", message=f"Hotkey unsupported on {sys.platform}")
 
+def _scroll_wheel(direction: str, amount: int, abort_check: Callable[[], bool] | None = None) -> AdapterResult:
+    if not _ease_scroll(amount):
+        return scroll_viewport(direction, amount)
+    # Windows accepts partial WHEEL_DELTA units. xdotool only accepts whole notches.
+    win, units = sys.platform == "win32", min(3600, abs(int(amount)))
+    sign = 1 if direction.strip().lower() == "up" else -1
+    try:
+        for idx, delta in enumerate(_smooth_scroll_steps(units if win else round(units / 120))):
+            if idx:
+                time.sleep(0.014)
+            if abort_check and abort_check():
+                return AdapterResult(ok=True, code="aborted", message="Stopped scrolling")
+            if win:
+                for remaining in range(delta, 0, -120):  # Chromium clamps oversized events.
+                    ctypes.windll.user32.mouse_event(0x0800, 0, 0, sign * min(remaining, 120), ctypes.c_size_t(_mi.OPENDIVE_EVENT_TAG))  # type: ignore[attr-defined]
+            elif not (result := scroll_viewport(direction, delta * 120)).ok:
+                return result
+        return AdapterResult(ok=True, code="ok", message=f"Scrolled {direction} ({round(units / 120)} ticks)")
+    except Exception as exc:
+        return AdapterResult(ok=False, code="scroll_error", message=f"Scroll failed: {exc}")
 
 def scroll_with_focus_restore(direction: str = "down", amount: int = 360, *, x: float | None = None, y: float | None = None) -> AdapterResult:
     """Restore focus to the user's real app, safely position cursor in content area, and scroll."""
+    if os.getenv("OPENDIVE_DRY_RUN") == "1":
+        return AdapterResult(ok=True, code="dry_run", message=f"Would scroll {direction}")
     restore_non_hud_focus()
     sx, sy = _resolve_safe_scroll_point(x, y) or (None, None)
     if sys.platform == "darwin":
         return _run_macos_action("scroll_error", "Scroll", lambda: _scroll_macos_tagged(direction, amount, x=sx, y=sy))
     with contextlib.suppress(Exception):
         _win_set_cursor_tagged(sx, sy, settle_s=0.02)
-    return scroll_viewport(direction, amount)
-
+    return _scroll_wheel(direction, amount)
 
 def slow_scroll(
     direction: str = "down", *, steps: int = 12, step_amount: int = 120,
     interval_s: float = 0.45, abort_check: Callable[[], bool] | None = None,
 ) -> AdapterResult:
     """Smoothly scroll down/up over several beats with instant abort."""
+    if os.getenv("OPENDIVE_DRY_RUN") == "1":
+        return AdapterResult(ok=True, code="dry_run", message=f"Would slow-scroll {direction}")
     restore_non_hud_focus()
     sx, sy = _resolve_safe_scroll_point(None, None) or (None, None)
     with contextlib.suppress(Exception):
         _win_set_cursor_tagged(sx, sy, settle_s=0.02)
-    n_steps, delay, completed = max(1, min(40, int(steps))), max(0.05, min(2.0, float(interval_s))), 0
+    n_steps, delay = max(1, min(40, int(steps))), max(0.05, min(2.0, float(interval_s)))
     for idx in range(n_steps):
-        if abort_check is not None and abort_check():
-            return AdapterResult(ok=True, code="aborted", message=f"Stopped slow scroll after {completed} steps")
-        res = _scroll_macos_tagged(direction, step_amount, x=sx if idx == 0 else None, y=sy if idx == 0 else None) if sys.platform == "darwin" else scroll_viewport(direction, step_amount)
-        if not res.ok:
-            return res
-        completed += 1
         deadline = time.monotonic() + delay
-        while time.monotonic() < deadline:
+        if abort_check is not None and abort_check():
+            return AdapterResult(ok=True, code="aborted", message=f"Stopped slow scroll after {idx} steps")
+        if sys.platform == "darwin":
+            res = _scroll_macos_tagged(direction, step_amount, x=sx if idx == 0 else None, y=sy if idx == 0 else None, abort_check=abort_check)
+        else:
+            res = _scroll_wheel(direction, step_amount, abort_check)
+        if not res.ok or res.code == "aborted":
+            return res
+        while (remaining := deadline - time.monotonic()) > 0:
             if abort_check is not None and abort_check():
-                return AdapterResult(ok=True, code="aborted", message=f"Stopped slow scroll after {completed} steps")
-            time.sleep(0.03)
-    return AdapterResult(ok=True, code="ok", message=f"Slow-scrolled {direction} ({completed} steps)")
-
+                return AdapterResult(ok=True, code="aborted", message=f"Stopped slow scroll after {idx + 1} steps")
+            time.sleep(min(remaining, 0.03))
+    return AdapterResult(ok=True, code="ok", message=f"Slow-scrolled {direction} ({n_steps} steps)")
 
 __all__ = ["click_point", "last_remembered_window_title", "move_pointer", "parse_hotkey_combo", "press_hotkey", "remember_foreground_window", "resolve_macos_hotkey", "restore_non_hud_focus", "scroll_with_focus_restore", "slow_scroll"]

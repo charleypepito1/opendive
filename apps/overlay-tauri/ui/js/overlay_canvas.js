@@ -6,6 +6,9 @@ function createOverlay(root, timers) {
   const globals = typeof globalThis !== "undefined" ? globalThis : null;
   timers ??= host ?? globals;
   const anims = host?.OpenDiveOverlayAnims ?? globals?.OpenDiveOverlayAnims;
+  const cursorApi = host?.OpenDiveAgentCursor ?? globals?.OpenDiveAgentCursor;
+  const cursor = cursorApi?.create(root, element, timers, () => void syncOverlayVisible());
+  const getActiveCount = () => targets.size + (cursor?.active ? 1 : 0);
   const perceptionId = Symbol("status-seeing");
   let viewportW = root.clientWidth, viewportH = root.clientHeight;
   const actions = new Set([
@@ -20,9 +23,9 @@ function createOverlay(root, timers) {
     if (isMac) return;
     if (hideTimer != null) timers.clearTimeout(hideTimer);
     hideTimer = null;
-    const vis = targets.size > 0;
+    const vis = getActiveCount() > 0;
     if (vis === lastOverlayVis) return;
-    // Only expiry gets a grace period. Clear, disconnect and blindfold hide immediately.
+    // Only expiry gets a grace period. A fading cursor already counts as visible.
     if (!vis && debounce) {
       hideTimer = timers.setTimeout(() => syncOverlayVisible(), 60);
       return;
@@ -188,21 +191,20 @@ function createOverlay(root, timers) {
     targets.delete(id);
   }
 
-  function clear(id) {
+  function clear(id, instant = true) {
     if (id == null) {
       for (const key of targets.keys()) remove(key);
     } else remove(id);
+    cursor?.stop(id, instant);
     void syncOverlayVisible();
   }
 
-  function finishContinuous() {
-    let removed = false;
+  function finishActions() {
     for (const [id, target] of targets) {
-      if (!target.renewal) continue;
-      remove(id);
-      removed = true;
+      if (actions.has(target.style)) remove(id);
     }
-    if (removed) void syncOverlayVisible();
+    cursor?.stop();
+    void syncOverlayVisible();
   }
 
   function arm(id, target, ttl) {
@@ -210,6 +212,7 @@ function createOverlay(root, timers) {
     target.timer = ttl > 0 ? timers.setTimeout(() => {
       if (targets.get(id) !== target) return;
       remove(id);
+      cursor?.expire(id);
       void syncOverlayVisible(true);
     }, ttl) : null;
   }
@@ -271,6 +274,7 @@ function createOverlay(root, timers) {
     const renewal = style === "slow_scroll" || style === "seeing"
       ? JSON.stringify([style, x, y, width, height, event.label]) : null;
     if (renewal && current?.renewal === renewal) {
+      if (id !== perceptionId) cursor?.highlight(event, current, ttl);
       arm(id, current, ttl);
       void syncOverlayVisible();
       return;
@@ -278,8 +282,9 @@ function createOverlay(root, timers) {
     // Replace in one visibility transaction, even when this is the last live target.
     if (id !== perceptionId) remove(perceptionId);
     remove(id);
-    if (action && anims) {
-      const cue = anims.render(event, element, viewportW, viewportH, ttl);
+    const cue = action && anims?.render(event, element, viewportW, viewportH, ttl);
+    if (id !== perceptionId) cursor?.highlight(event, cue, ttl);
+    if (cue) {
       svg.append(cue.group);
       root.append(cue.tag);
       register(id, { ...cue, style, renewal }, ttl);
@@ -306,8 +311,16 @@ function createOverlay(root, timers) {
   function dispatchEvent(event) {
     switch (event.type) {
       case "overlay_highlight": highlight(event); break;
-      case "overlay_clear": clear(event.target_id); break;
+      case "overlay_clear": clear(event.target_id, false); break;
       case "status_update":
+        if (blindfold) break;
+        if (event.phase === "seeing" || event.phase === "thinking") {
+          cursor?.wait(Array.from(targets.values()).at(-1)?.rect);
+          void syncOverlayVisible();
+        } else if (cursor?.active) {
+          cursor.endWait();
+          void syncOverlayVisible();
+        }
         if (event.phase === "seeing" && anims) {
           // A bounds-aware highlight takes precedence over the daemon's general status.
           for (const [id, target] of targets) {
@@ -322,15 +335,18 @@ function createOverlay(root, timers) {
           void syncOverlayVisible(true);
         }
         break;
-      case "action_result": finishContinuous(); break;
+      case "action_result": finishActions(); break;
+      case "hold_state":
+        if (event.held) finishActions();
+        break;
       case "state_changed":
       case "blindfold_status":
         blindfold = event.blindfold_active ?? event.active ?? blindfold;
         if (blindfold) clear();
-        else if (event.state === "IDLE") finishContinuous();
+        else if (event.state === "IDLE" || event.state === "HELD") finishActions();
         break;
     }
   }
 
-  return { dispatchEvent, clear, getActiveCount: () => targets.size };
+  return { dispatchEvent, clear, getActiveCount };
 }

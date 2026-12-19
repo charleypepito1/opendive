@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 from urllib.parse import urlparse
 
+from opendive_os import windows_apps
 from opendive_os.base import (
     ActiveWindowInfo,
     AdapterResult,
@@ -20,11 +21,6 @@ from opendive_os.base import (
     MediaCommand,
     VolumeCommand,
     WindowCommand,
-)
-from opendive_os.windows_apps import (
-    discover_windows_apps,
-    find_matching_window,
-    list_visible_windows,
 )
 from opendive_os.windows_input import UipiPermissionError, send_unicode_text_win32
 
@@ -161,12 +157,12 @@ class _LazyWin32Backend:
     def find_window(self, query: str) -> int | None:
         if getattr(ctypes, "WINFUNCTYPE", None) is None:
             return None
-        return find_matching_window(self._user32(), query, self.get_window_text, self.get_window_process_name)
+        return windows_apps.find_matching_window(self._user32(), query, self.get_window_text, self.get_window_process_name)
 
     def list_open_windows(self) -> list[str]:
         if getattr(ctypes, "WINFUNCTYPE", None) is None:
             return []
-        return list_visible_windows(self._user32(), self.get_window_text, self.get_window_process_name)
+        return windows_apps.list_visible_windows(self._user32(), self.get_window_text, self.get_window_process_name)
 
     def set_foreground_window(self, hwnd: int) -> bool:
         user32 = self._user32()
@@ -175,15 +171,26 @@ class _LazyWin32Backend:
         return bool(user32.SetForegroundWindow(hwnd))
 
     def show_window(self, hwnd: int, cmd_show: int) -> bool:
-        return bool(self._user32().ShowWindow(hwnd, cmd_show))
+        u = self._user32()
+        area = windows_apps.window_work_area(u, hwnd) if cmd_show == SW_MAXIMIZE else None
+        u.ShowWindow(hwnd, cmd_show)  # Native maximize preserves the user's restore rectangle.
+        if area is not None:
+            return bool(u.IsZoomed(hwnd)) and windows_apps.window_in_work_area(u, hwnd, area)
+        return bool(u.IsIconic(hwnd)) == (cmd_show == SW_MINIMIZE)
 
     def close_window(self, hwnd: int) -> bool:
         return bool(self._user32().PostMessageW(hwnd, WM_CLOSE, 0, 0))
 
     def move_window_tile(self, hwnd: int, side: Literal["left", "right"]) -> bool:
         u = self._user32()
-        w, h = int(u.GetSystemMetrics(0)), int(u.GetSystemMetrics(1))
-        return w > 0 and h > 0 and bool(u.MoveWindow(hwnd, 0 if side == "left" else w // 2, 0, w // 2, h, True))
+        area = windows_apps.window_work_area(u, hwnd)
+        mid = (area.left + area.right) // 2
+        left, right = (area.left, mid) if side == "left" else (mid, area.right)
+        if right <= left or area.bottom <= area.top:
+            return False
+        if u.IsIconic(hwnd) or u.IsZoomed(hwnd):
+            u.ShowWindow(hwnd, SW_RESTORE)
+        return bool(u.MoveWindow(hwnd, left, area.top, right - left, area.bottom - area.top, True))
 
     def send_virtual_key(self, vk_code: int) -> bool:
         u = self._user32()
@@ -243,12 +250,6 @@ class WindowsAdapter:
         self._which: Callable[[str], str | None] = which_fn or shutil.which
         self._app_dirs: tuple[Path, ...] | None = tuple(Path(p) for p in app_dirs) if app_dirs is not None else None
 
-    def _resolve_app_dirs(self) -> tuple[Path, ...]:
-        if self._app_dirs is not None:
-            return self._app_dirs
-        candidates = [Path(root) / "Microsoft" / "Windows" / "Start Menu" / "Programs" for k in ("ProgramData", "PROGRAMDATA", "APPDATA") if (root := self._env.get(k))]
-        return tuple(dict.fromkeys(candidates))
-
     def _run_pwsh_action(
         self, action: str, fail_code: str, script: str, ok_message: str, *, input_text: str | None = None, extra: dict[str, object] | None = None, capture_stdout_key: str | None = None
     ) -> AdapterResult:
@@ -280,7 +281,7 @@ class WindowsAdapter:
         return ActiveWindowInfo(os_name=self.os_name, session_type=session)
 
     def list_installed_apps(self) -> list[AppEntry]:
-        return discover_windows_apps(env=self._env, app_dirs=self._app_dirs)
+        return windows_apps.discover_windows_apps(env=self._env, app_dirs=self._app_dirs)
 
     def list_open_windows(self) -> list[str]:
         fn = getattr(self._win32, "list_open_windows", None)

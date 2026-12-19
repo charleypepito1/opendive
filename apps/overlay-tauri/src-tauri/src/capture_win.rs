@@ -20,17 +20,15 @@ pub struct WindowCaptureRequest {
 }
 
 /// Response payload returned by `capture_window`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WindowCaptureResponse {
     pub ok: bool,
     pub jpeg_b64: Option<String>,
-    pub width: u32,
-    pub height: u32,
+    pub width: u32, pub height: u32,
     pub bounds: Option<CaptureBounds>,
     pub dpi_scale: f64,
     pub backend: String,
-    pub hdr_tone_mapped: bool,
-    pub elapsed_ms: u64,
+    pub hdr_tone_mapped: bool, pub elapsed_ms: u64,
     #[serde(default)] pub reason_code: Option<String>,
     pub error: Option<String>,
 }
@@ -85,8 +83,9 @@ pub(crate) fn capture_region_bgra(
 
 #[cfg(not(target_os = "windows"))]
 pub fn capture_window(_req: &WindowCaptureRequest) -> Result<WindowCaptureResponse, String> {
+    // The legacy macOS helper stages a display JPEG on disk. Refuse that backend.
     #[cfg(target_os = "macos")]
-    { return crate::panel_macos::capture_display_macos(); }
+    { Ok(WindowCaptureResponse { reason_code: Some("ram_only_required".into()), ..Default::default() }) }
     #[cfg(not(target_os = "macos"))]
     { Err("windows_capture_unsupported_on_this_os".to_string()) }
 }
@@ -173,8 +172,8 @@ mod win_impl {
     fn check_uipi_capture_access(hwnd: HWND) -> Result<(), String> {
         let mut target_pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut target_pid)) };
-        if target_pid == 0 { return Ok(()); }
-        let caller_il = query_process_integrity_level(unsafe { GetCurrentProcess() }).unwrap_or(0x2000);
+        if target_pid == 0 { return Err("unknown target process".into()); }
+        let caller_il = query_process_integrity_level(unsafe { GetCurrentProcess() })?;
         let target_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, target_pid) }
             .map(HandleGuard).map_err(|_| format!("UIPI access denied opening PID {target_pid}"))?;
         let target_il = query_process_integrity_level(target_proc.0)
@@ -354,15 +353,17 @@ mod win_impl {
         explicit_hwnd: Option<u64>, crop_rect: Option<[i32; 4]>,
     ) -> Result<(Vec<u8>, u32, u32, CaptureBounds, f64), String> {
         ensure_per_monitor_v2_dpi();
-        if let Some([x, y, w, h]) = crop_rect {
-            let (cw, ch) = (w.max(1) as u32, h.max(1) as u32);
-            let dpi = resolve_target_hwnd(explicit_hwnd).ok().and_then(|hw| window_bounds_and_dpi(hw).ok().map(|(_, s)| s)).unwrap_or(1.0);
-            let buf = capture_dc_bgra(None, x, y, cw, ch, false)?;
-            return Ok((buf, cw, ch, CaptureBounds { x, y, width: w.max(1), height: h.max(1) }, dpi));
-        }
         let hwnd = resolve_target_hwnd(explicit_hwnd)?;
-        if let Err(msg) = check_uipi_capture_access(hwnd) { return Err(format!("PERM_DENIED: {msg}")); }
+        check_uipi_capture_access(hwnd).map_err(|msg| format!("PERM_DENIED: {msg}"))?;
         let (bounds, dpi_scale) = window_bounds_and_dpi(hwnd)?;
+        if let Some([x, y, w, h]) = crop_rect {
+            let fits = |p: i32, n: i32, start: i32, len: i32| n > 0 && p >= start && i64::from(p) + i64::from(n) <= i64::from(start) + i64::from(len);
+            if !fits(x, w, bounds.x, bounds.width) || !fits(y, h, bounds.y, bounds.height) {
+                return Err("PERM_DENIED: crop outside target window".into());
+            }
+            let buf = capture_dc_bgra(None, x, y, w as u32, h as u32, false)?;
+            return Ok((buf, w as u32, h as u32, CaptureBounds { x, y, width: w, height: h }, dpi_scale));
+        }
         let (bw, bh) = (bounds.width.max(1) as u32, bounds.height.max(1) as u32);
         let (bgra, rw, rh) = capture_dc_bgra(None, bounds.x, bounds.y, bw, bh, false)
             .map(|buf| (buf, bw, bh))
@@ -379,10 +380,9 @@ mod win_impl {
         let hwnd = resolve_target_hwnd(req.hwnd)?;
         if let Err(msg) = check_uipi_capture_access(hwnd) {
             return Ok(WindowCaptureResponse {
-                ok: false, jpeg_b64: None, width: 0, height: 0, bounds: None, dpi_scale: 1.0,
-                backend: "uipi_blocked".to_string(), hdr_tone_mapped: false,
-                elapsed_ms: t0.elapsed().as_millis() as u64,
+                backend: "uipi_blocked".into(), dpi_scale: 1.0, elapsed_ms: t0.elapsed().as_millis() as u64,
                 reason_code: Some("PERM_DENIED".into()), error: Some(format!("PERM_DENIED: {msg}")),
+                ..Default::default()
             });
         }
         let (bounds, dpi_scale) = window_bounds_and_dpi(hwnd)?;
@@ -412,14 +412,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uipi_precedes_crop_on_all_build_hosts() {
+        let region = include_str!("capture_win.rs").split_once("pub fn capture_region_bgra_impl(").unwrap().1;
+        let (before_crop, _) = region.split_once("= crop_rect {").unwrap();
+        assert!(before_crop.contains("check_uipi_capture_access(hwnd).map_err("));
+    }
+
+    #[test]
     fn capture_constants_and_f16_decoding() {
         assert_eq!(WGC_FRAME_TIMEOUT_MS, 150);
         assert_eq!(DEFAULT_MAX_DIM, 1024);
         assert!((DEFAULT_JPEG_QUALITY - 0.74).abs() < 1e-6);
-        assert_eq!(f16_to_f32(0x0000), 0.0);
-        assert!((f16_to_f32(0x3C00) - 1.0).abs() < 1e-6);
-        assert!((f16_to_f32(0x3800) - 0.5).abs() < 1e-6);
-        assert!((f16_to_f32(0xBC00) + 1.0).abs() < 1e-6);
+        assert_eq!([0x0000, 0x3C00, 0x3800, 0xBC00].map(f16_to_f32), [0.0, 1.0, 0.5, -1.0]);
         assert!(f16_to_f32(0x0001) > 0.0 && f16_to_f32(0x0001) < 1e-6);
         assert!(f16_to_f32(0x7C00).is_infinite());
     }
