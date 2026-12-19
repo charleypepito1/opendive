@@ -25,6 +25,7 @@ from opendive_daemon.telemetry import LatencyLogger
 from opendive_daemon.verification import OutcomeLedger, WhylineLog
 from opendive_daemon.visual_executor import run_visual_task
 from opendive_mcp.ax_pruner import prune_ax_snapshot
+from opendive_mcp.cascading_vision import build_visual_planner_client
 from opendive_mcp.codex_app_server import close_all_codex_clients, warm_start_codex_client
 from opendive_mcp.line_parser import build_byom_planner_endpoints
 from opendive_mcp.ocu_client import OcuClient
@@ -342,9 +343,8 @@ class LiveAgentLoop:
         # planner was explicitly injected for deterministic AX-only testing.
         v_planner = self._visual_planner
         if v_planner is None and not self._planner_explicit:
-            v_ep = resolve_vision_planner_endpoint(self.config, probe_local=True)
-            if v_ep is not None:
-                v_planner = VisualPlannerClient(v_ep)
+            v_planner = build_visual_planner_client(self.config, probe_local=True)
+            if v_planner is not None:
                 self._visual_planner = v_planner
         if v_planner is not None:
             return await run_visual_task(

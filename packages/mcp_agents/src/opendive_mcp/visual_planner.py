@@ -51,7 +51,7 @@ VisualActionKind = Literal[
 ]
 
 _VISION_MODEL_HINTS: tuple[str, ...] = (
-    "vl", "vision", "llava", "minicpm-v", "gemma3", "pixtral", "moondream", "qwen2.5vl", "qwen3-vl",
+    "vl", "vision", "llava", "minicpm-v", "gemma3", "gemma4", "pixtral", "moondream", "qwen2.5vl", "qwen3-vl", "qwen3.5", "ui-tars",
 )
 
 VISUAL_PLANNER_SYSTEM_PROMPT = (
