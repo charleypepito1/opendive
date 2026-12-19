@@ -75,7 +75,7 @@ function createHud(stage, client, timers = window) {
   let rt = { mic_privacy_mode: "mic_only_on_trigger", mic_hardware_open: false, live_mode_enabled: false, active_brain: "", browser_bridge_connected: false, global_hotkey: "" };
   const modeLabels = { dry_run: "DRY-RUN", background: "BG", drive: "DRIVE", guide: "GUIDE" };
   let focused = document.hasFocus();
-  let canvas, frame, lastDraw, lastWinW = 0, lastWinH = 0, lastEscHook = false;
+  let canvas, frame, lastDraw, lastWinW = 0, lastWinH = 0, lastEscHook = false, lastHudVis = isMac ? true : null;
   const planCtrl = planMod ? planMod.createPlanAndHoldController(stage, client, timers, () => render()) : null;
   const surfaceCtrl = a2uiMod ? a2uiMod.createSurfaceCardController(stage, () => render()) : null;
   const v34Ctrl = v34Mod ? v34Mod.createV34SurfacesController(stage, client, timers, () => render()) : null;
@@ -85,7 +85,7 @@ function createHud(stage, client, timers = window) {
     if (typeof inv === "function") Promise.resolve(inv(cmd, args)).catch(() => {});
   }
   function syncWindowSize(hasSheet, isBar, stackedBar, sheetHeight = 300) {
-    const width = hasSheet ? 540 : (isBar ? 524 : (isMac ? 160 : 220));
+    const width = hasSheet ? 540 : (isBar ? 524 : 160);
     const height = hasSheet ? sheetHeight : (stackedBar ? 86 : (isBar ? 48 : 28));
     if (width === lastWinW && height === lastWinH) return;
     lastWinW = width; lastWinH = height;
@@ -152,7 +152,8 @@ function createHud(stage, client, timers = window) {
     const busy = state !== "IDLE" && !finished;
     const active = busy && !paused && !pending && !hasHold && !hasPlan && !hasSurface && !feedback && !answer;
     const listening = state === "ARMED" || state === "DICTATING";
-    $("btn-command").hidden = busy || paused || pending != null || hasHold || hasPlan || hasSurface || command || answer || feedback || v34H > 0;
+    const isIdle = !(busy || paused || pending != null || hasHold || hasPlan || hasSurface || command || answer || feedback || v34H > 0);
+    $("btn-command").hidden = !isMac || !isIdle;
     $("blindfold").hidden = !paused;
     $("confirm-card").hidden = !pending || hasHold || hasPlan;
     $("command-bar").hidden = !command || hasHold || hasPlan;
@@ -186,6 +187,7 @@ function createHud(stage, client, timers = window) {
     const hasSheet = Boolean(pending || answer || paused || hasHold || hasPlan || hasSurface || v34H > 0 || (feedback && feedbackError));
     const sheetHeight = hasSurface ? 360 : (hasPlan ? 350 : (hasHold ? 220 : (answer ? 320 : (feedback && feedbackError ? 132 : (pending || paused ? 300 : v34H)))));
     syncWindowSize(hasSheet, Boolean(active || command || feedback), Boolean((active && command) || command), sheetHeight);
+    if (!isMac) { const vis = !isIdle; if (vis !== lastHudVis) { lastHudVis = vis; if (!vis) callTauri("hide_hud_pill"); else if (!command) callTauri("show_hud_pill"); } }
     const needEsc = Boolean(answer || pending || hasPlan || hasSurface || command || v34H > 0 || state === "ARMED" || (state !== "IDLE" && !finished));
     if (needEsc !== lastEscHook) { lastEscHook = needEsc; callTauri("set_escape_dismiss", { active: needEsc }); }
   }
@@ -424,13 +426,9 @@ function createHud(stage, client, timers = window) {
   $("btn-cancel").onclick = () => decide("cancel"); $("qa-close").onclick = dismiss;
   $("command-bar").onsubmit = event => {
     event.preventDefault();
-    const value = input.value.trim();
-    if (!value) return;
+    const value = input.value.trim(); if (!value) return;
     if (client.sendTypedCommand(value, "hud_pill")) { text = value; partial = false; phaseLabel = "Thinking"; state = "ROUTING"; finished = false; setCommand(false, { clear: true }); }
-    else {
-      setCommand(false); feedback = true; $("result-message").textContent = "Daemon not connected — open Tray → Setup & Models"; $("result-meta").textContent = "offline"; render();
-      timers.clearTimeout(resultTimer); resultTimer = timers.setTimeout(() => { feedback = false; render(); }, 3500);
-    }
+    else { setCommand(false); feedback = true; $("result-message").textContent = "Daemon not connected — open Tray → Setup & Doctor"; $("result-meta").textContent = "offline"; render(); timers.clearTimeout(resultTimer); resultTimer = timers.setTimeout(() => { feedback = false; render(); }, 3500); }
   };
   function focus() { focused = true; }
   window.addEventListener("focus", focus); window.addEventListener("blur", resignKey);

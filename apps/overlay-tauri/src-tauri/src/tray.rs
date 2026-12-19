@@ -86,8 +86,9 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         ],
     )?;
 
+    let tooltip = format!("OpenDive — {} (voice) · Click (type)", crate::GLOBAL_HOTKEY_LABEL);
     let mut builder = TrayIconBuilder::with_id("opendive-tray")
-        .tooltip("OpenDive Desktop Agent")
+        .tooltip(&tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app_handle, event| handle_menu_event(app_handle, event.id.as_ref()))

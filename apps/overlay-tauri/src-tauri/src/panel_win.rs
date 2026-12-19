@@ -87,6 +87,7 @@ mod win32 {
 }
 
 /// Apply `WS_EX_NOACTIVATE` and `WDA_EXCLUDEFROMCAPTURE` to both overlay windows on Windows.
+/// Keeps `hud-pill` hidden while idle so nothing floats over Windows apps until invoked.
 #[cfg(target_os = "windows")]
 pub fn configure_windows_overlay<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let exclude = std::env::var("OPENDIVE_CAPTURE_HUD").ok().as_deref() != Some("1");
@@ -99,6 +100,9 @@ pub fn configure_windows_overlay<R: Runtime>(app: &AppHandle<R>) -> Result<(), S
                         win32::exclude_from_capture(hwnd.0 as *mut std::ffi::c_void);
                     }
                 }
+            }
+            if label == HUD_PILL_LABEL {
+                let _ = win.hide();
             }
         }
     }
