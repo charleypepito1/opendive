@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from collections.abc import Callable
 from typing import Any
@@ -81,10 +82,12 @@ def build_local_audio_components(
         stt_gpu: SttGpuBackend = "auto"
         has_cuda_dll = is_whisper_cuda_binary(w_server_bin)
         if sys.platform == "win32":
-            plan_gpu = probe_gpu_runtime().whisper_gpu_backend
-            stt_gpu = "cuda" if (plan_gpu == "cuda" and has_cuda_dll) else ("vulkan" if plan_gpu == "vulkan" else "cpu")
+            with contextlib.suppress(Exception):
+                plan_gpu = probe_gpu_runtime().whisper_gpu_backend
+                stt_gpu = "cuda" if (plan_gpu == "cuda" and has_cuda_dll) else ("vulkan" if plan_gpu == "vulkan" else "cpu")
         elif sys.platform != "darwin":
-            stt_gpu = probe_gpu_runtime().whisper_gpu_backend
+            with contextlib.suppress(Exception):
+                stt_gpu = probe_gpu_runtime().whisper_gpu_backend
         log_diag(f"stt_whisper_server bin={w_server_bin} model={w_model.name} gpu={stt_gpu} cuda_dll={has_cuda_dll}")
         warm_whisper = WarmWhisperServerTranscriber(
             server_binary=w_server_bin,
