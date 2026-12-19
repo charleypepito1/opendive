@@ -89,17 +89,32 @@ def _is_valid_whisper_model_file(path: Path, *, min_model_bytes: int = MIN_WHISP
     return True
 
 
+def is_whisper_cuda_binary(path: Path | None) -> bool:
+    """Return True when ``path`` sits alongside Windows CUDA runtime DLLs (``ggml-cuda.dll`` / ``cublas64*.dll``)."""
+    if path is None or not path.is_file():
+        return False
+    parent = path.parent
+    return any(parent.glob("*cuda*.dll")) or any(parent.glob("cublas64*.dll"))
+
+
 def _find_binary_in_search_dirs(exe_names: Sequence[str], *, override: Path | None = None) -> Path | None:
     if override is not None and override.is_file():
         return override
+    candidates: list[Path] = []
     for d in _search_dirs():
         for name in exe_names:
             if (cand := d / name).is_file():
-                return cand
+                candidates.append(cand)
     for name in exe_names:
         if found := shutil.which(name):
-            return Path(found)
-    return None
+            candidates.append(Path(found))
+    if not candidates:
+        return None
+    if sys.platform == "win32":
+        for cand in candidates:
+            if is_whisper_cuda_binary(cand):
+                return cand
+    return candidates[0]
 
 
 def find_whisper_server_binary(override: Path | None = None) -> Path | None:

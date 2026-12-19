@@ -1,4 +1,4 @@
-# 1-Click Installer for Switchboard-grade Local Whisper (whisper.cpp + large-v3-turbo-q5_0)
+﻿# 1-Click Installer for Switchboard-grade Local Whisper (whisper.cpp + large-v3-turbo-q5_0)
 # Probes GPU cascade: CUDA 13 (driver >= 580) -> CUDA 12.6 (sm_75, driver >= 525) -> Vulkan -> CPU
 # Installs whisper-server.exe, whisper-cli.exe, runtime DLLs, and ggml-large-v3-turbo-q5_0.bin (~574 MB, MIT)
 # into OpenDive's models folder ($OPENDIVE_CACHE_DIR\models\whisper\ or %USERPROFILE%\.cache\opendive\models\whisper\).
@@ -53,10 +53,10 @@ if ($nvidiaSmi) {
             }
             if ($computeCap -ge 7.5 -and $driverMajor -ge 580) {
                 $gpuBackend = "cuda13"
-                $assetPatterns = @("cuda-13", "cublas-13", "cuda-12", "cublas-12", "whisper-bin-x64.zip")
+                $assetPatterns = @("cuda-13", "cublas-13", "cuda-12.4", "cuda-12", "cublas-12", "whisper-bin-x64.zip")
             } elseif ($computeCap -ge 7.5 -and $driverMajor -ge 525) {
                 $gpuBackend = "cuda12.6"
-                $assetPatterns = @("cuda-12.6", "cublas-12", "cuda-12", "whisper-bin-x64.zip")
+                $assetPatterns = @("cuda-12.6", "cuda-12.4", "cublas-12", "cuda-12", "whisper-bin-x64.zip")
             }
         }
     } catch {
@@ -69,10 +69,17 @@ if ($gpuBackend -eq "cpu" -and (Test-Path (Join-Path $env:SystemRoot "System32\v
 }
 Write-Host "Selected whisper.cpp GPU backend cascade: $gpuBackend"
 
-# 1. Download whisper-server.exe + whisper-cli.exe + runtime DLLs (incl. cublas64*.dll / cudart64*.dll).
+# 1. Download whisper-server.exe + whisper-cli.exe + runtime DLLs (incl. ggml-cuda.dll / cublas64*.dll / cudart64*.dll).
 $whisperServerExe = Join-Path $whisperDir "whisper-server.exe"
 $whisperCliExe = Join-Path $whisperDir "whisper-cli.exe"
-if ($Force -or (-not ((Test-Path $whisperServerExe) -and (Test-Path $whisperCliExe)))) {
+$hasCudaDll = ($null -ne (Get-ChildItem -Path $whisperDir -Filter "*cuda*.dll" -ErrorAction SilentlyContinue | Select-Object -First 1))
+$needsCudaUpgrade = ($gpuBackend -like "cuda*") -and (-not $hasCudaDll)
+if ($needsCudaUpgrade -and (Test-Path $whisperServerExe)) {
+    Write-Host "CPU-only whisper-server.exe detected on CUDA GPU — upgrading to CUDA 12.4 GPU binary (~6x faster)..." -ForegroundColor Yellow
+}
+if ($Force -or $needsCudaUpgrade -or (-not ((Test-Path $whisperServerExe) -and (Test-Path $whisperCliExe)))) {
+    Get-Process -Name "whisper-server","opendive-overlay" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
     Write-Host "Fetching latest whisper.cpp Windows x64 binary release..."
     $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=10" -Headers @{ "User-Agent" = "OpenDive" }
     $asset = $null

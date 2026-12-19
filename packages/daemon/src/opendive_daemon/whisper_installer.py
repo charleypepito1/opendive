@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from opendive_audio.warm_stt import is_allowlisted_stt_model_path
+from opendive_audio.whisper_stt import is_whisper_cuda_binary
 from opendive_daemon.gpu_runtime import GpuRuntimePlan, probe_gpu_runtime
 from opendive_daemon.model_catalog import resolve_cache_dir
 from opendive_daemon.user_config import normalize_cache_root
@@ -95,7 +96,7 @@ def _dedupe_paths(paths: Sequence[Path]) -> list[Path]:
 def find_existing_whisper_binary(
     *, cache_dir: Path | None = None, extra_dirs: Sequence[Path] = (), check_system: bool = True
 ) -> Path | None:
-    """Locate an existing ``whisper-server`` (preferred) or ``whisper-cli`` binary without downloading."""
+    """Locate an existing ``whisper-server`` (preferred, CUDA-first on Windows) or ``whisper-cli`` binary."""
     dirs = _dedupe_paths([_resolve_whisper_dir(cache_dir), *extra_dirs, *(_system_dirs(for_models=False) if check_system else ())])
     groups: tuple[tuple[str, ...], ...] = (
         (("whisper-server.exe", "whisper-server"), ("whisper-cli.exe", "whisper-cli", "main.exe"))
@@ -103,14 +104,21 @@ def find_existing_whisper_binary(
         else (("whisper-server",), ("whisper-cli", "whisper-cpp"))
     )
     for names in groups:
+        found_group: list[Path] = []
         for d in dirs:
             for name in names:
                 if (cand := d / name).is_file():
-                    return cand
+                    found_group.append(cand)
         if check_system:
             for name in names:
                 if found := shutil.which(name):
-                    return Path(found)
+                    found_group.append(Path(found))
+        if found_group:
+            if sys.platform == "win32":
+                for cand in found_group:
+                    if is_whisper_cuda_binary(cand):
+                        return cand
+            return found_group[0]
     return None
 
 
@@ -157,13 +165,18 @@ def probe_whisper_installation(
         model_path = None if any(tok in cand_m.name.lower() for tok in _DUMMY_MODEL_TOKENS) else cand_m
 
     binary_found, model_found = bin_path is not None, model_path is not None
-    ready = binary_found and model_found
-    download_mb = 0 if ready else (WHISPER_MODEL_DOWNLOAD_MB if binary_found else WHISPER_FULL_DOWNLOAD_MB)
+    wants_cuda = sys.platform == "win32" and binary_override is _UNSET and probe_gpu_runtime().whisper_gpu_backend == "cuda"
+    cuda_ready = (not wants_cuda) or is_whisper_cuda_binary(bin_path)
+    needs_cuda_upgrade = binary_found and wants_cuda and not cuda_ready
+    ready = binary_found and model_found and not needs_cuda_upgrade
+    download_mb = 0 if ready else (38 if (needs_cuda_upgrade and model_found) else (WHISPER_MODEL_DOWNLOAD_MB if (binary_found and not needs_cuda_upgrade) else WHISPER_FULL_DOWNLOAD_MB))
     bin_label = bin_path.name if bin_path is not None else "whisper-server"
     model_label = model_path.name if model_path is not None else None
 
     if ready:
         status_text = f"Already installed ({bin_label} + {model_label}) — zero download"
+    elif needs_cuda_upgrade and model_found:
+        status_text = f"Found CPU {bin_label} — 1-click upgrade to CUDA 12.4 GPU (~38 MB, ~6x faster)"
     elif binary_found:
         status_text = f"Found {bin_label} on your PC — just downloads the {WHISPER_MODEL_DOWNLOAD_MB} MB model"
     elif model_found:
@@ -178,6 +191,8 @@ def probe_whisper_installation(
         "binary_path": str(bin_path) if bin_path is not None else None,
         "model_found": model_found,
         "model_name": model_label,
+        "cuda_ready": cuda_ready,
+        "needs_cuda_upgrade": needs_cuda_upgrade,
         "ready": ready,
         "download_mb": download_mb,
         "status_text": status_text,
@@ -332,6 +347,17 @@ def install_whisper_cpp(
         else find_existing_whisper_model(cache_dir=cache_dir, check_system=check_system)
     )
 
+    needs_cuda_upgrade = (
+        sys.platform == "win32"
+        and binary_override is None
+        and existing_bin is not None
+        and probe_gpu_runtime().whisper_gpu_backend == "cuda"
+        and not is_whisper_cuda_binary(existing_bin)
+    )
+    if needs_cuda_upgrade:
+        log(f"Upgrading CPU-only {existing_bin} to CUDA 12.4 GPU whisper-server...")
+        existing_bin = None
+
     if existing_bin is not None and existing_model is not None:
         log(f"Whisper already installed ({existing_bin.name} + {existing_model.name}) — zero download")
         if on_progress is not None:
@@ -403,5 +429,6 @@ __all__ = [
     "install_whisper_cpp",
     "install_whisper_local",
     "is_real_ggml_model",
+    "is_whisper_cuda_binary",
     "probe_whisper_installation",
 ]

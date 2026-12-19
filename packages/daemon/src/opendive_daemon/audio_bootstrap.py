@@ -24,7 +24,10 @@ from opendive_audio import (
     find_whisper_server_binary,
 )
 from opendive_audio.moonshine_stt import cache_models_root
-from opendive_audio.whisper_stt import WhisperCppTranscriber
+from opendive_audio.warm_stt import GpuBackend as SttGpuBackend
+from opendive_audio.whisper_stt import WhisperCppTranscriber, is_whisper_cuda_binary
+from opendive_daemon.diag_log import log_diag
+from opendive_daemon.gpu_runtime import probe_gpu_runtime
 from opendive_protocol.config import OpenDiveConfig
 
 
@@ -75,10 +78,19 @@ def build_local_audio_components(
 
     warm_whisper: WarmWhisperServerTranscriber | None = None
     if w_server_bin is not None and w_model is not None:
+        stt_gpu: SttGpuBackend = "auto"
+        has_cuda_dll = is_whisper_cuda_binary(w_server_bin)
+        if sys.platform == "win32":
+            plan_gpu = probe_gpu_runtime().whisper_gpu_backend
+            stt_gpu = "cuda" if (plan_gpu == "cuda" and has_cuda_dll) else ("vulkan" if plan_gpu == "vulkan" else "cpu")
+        elif sys.platform != "darwin":
+            stt_gpu = probe_gpu_runtime().whisper_gpu_backend
+        log_diag(f"stt_whisper_server bin={w_server_bin} model={w_model.name} gpu={stt_gpu} cuda_dll={has_cuda_dll}")
         warm_whisper = WarmWhisperServerTranscriber(
             server_binary=w_server_bin,
             model_path=w_model,
             language=lang,
+            gpu_backend=stt_gpu,
         )
 
     engine = config.audio.stt_engine
@@ -135,6 +147,8 @@ def build_local_audio_components(
         smart_turn=smart_turn,
         transcriber=transcriber,
         on_partial=on_partial,
+        silence_chunks_for_turn_check=10 if smart_turn is not None else 12,
+        max_silence_chunks_fallback=24 if smart_turn is not None else 28,
     )
     return clap_detector, branch
 

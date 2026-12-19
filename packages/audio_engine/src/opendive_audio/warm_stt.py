@@ -7,7 +7,6 @@ import importlib
 import importlib.util
 import io
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -57,17 +56,7 @@ def is_allowlisted_stt_model_path(path: Path | str, *, license_spdx: str | None 
 
 def find_whisper_server_binary(override: Path | None = None) -> Path | None:
     """Locate ``whisper-server`` across OpenDive, Homebrew (``/opt/homebrew/bin``, ``/usr/local/bin``), Switchboard, and PATH."""
-    if override is not None and override.is_file():
-        return override
-    names = ("whisper-server.exe", "whisper-server") if sys.platform == "win32" else ("whisper-server",)
-    for d in _whisper_stt._search_dirs():
-        for name in names:
-            if (cand := d / name).is_file():
-                return cand
-    for name in names:
-        if found := shutil.which(name):
-            return Path(found)
-    return None
+    return _whisper_stt.find_whisper_server_binary(override=override)
 
 
 def find_bilingual_whisper_model(
