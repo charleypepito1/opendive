@@ -26,6 +26,14 @@ $ReleaseBin = Join-Path $TauriSrc "target\release\opendive-overlay.exe"
 if ($NoAudio) { $env:OPENDIVE_NO_AUDIO = "1" }
 if ($DryRun) { $env:OPENDIVE_DRY_RUN = "1" }
 
+$RunningOverlay = Get-Process -Name "opendive-overlay" -ErrorAction SilentlyContinue
+if ($RunningOverlay) {
+    Write-Host "[opendive] Stopping running OpenDive instance(s)..."
+    $RunningOverlay | Stop-Process -Force -ErrorAction SilentlyContinue
+    $RunningOverlay | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+}
+
 if (-not (Test-Path $VenvDaemon)) {
     if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
         throw "Required tool 'uv' not found. Install from https://docs.astral.sh/uv/ and retry."
