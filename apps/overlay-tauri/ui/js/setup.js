@@ -440,6 +440,8 @@
   on("btn-test-mic", "click", () => void testMic()); on("btn-rescan", "click", () => void runScan());
   on("btn-install", "click", () => void startInstall()); on("btn-launch", "click", () => void launchOpenDive());
   on("btn-copy-bridge-token", "click", () => void copyBridgeToken());
+  on("btn-open-gemini-credits", "click", () => { if (typeof invoke === "function") void invoke("open_setup_link", { target: "gemini_credits" }); });
+  on("btn-open-gemini-apikey", "click", () => { if (typeof invoke === "function") void invoke("open_setup_link", { target: "gemini_apikey" }); });
   if (typeof listen === "function") listen("setup-event", ({ payload }) => handleSetupEvent(payload));
   void runScan();
 })();

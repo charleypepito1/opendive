@@ -165,9 +165,10 @@ pub mod commands {
 
     #[tauri::command]
     pub fn start_setup_install(app: AppHandle, request: SetupInstallRequest) -> Result<(), String> { spawn_setup_install(app, request) }
-
     #[tauri::command]
     pub fn open_setup_wizard(app: AppHandle) -> Result<(), String> { open_setup_window(&app) }
+    #[tauri::command]
+    pub fn open_setup_link(target: String) -> Result<(), String> { crate::setup::open_setup_link(&target) }
 
     /// Restart the daemon sidecar with newly installed models/config, close Setup, and show HUD.
     /// Fails honestly without closing Setup or emitting `sidecar-restarted` if sidecar restart fails.
@@ -400,7 +401,7 @@ pub fn run() {
             commands::get_browser_pairing_token, commands::show_hud_pill, commands::hide_hud_pill,
             commands::set_hud_focus, commands::resize_hud_pill, commands::set_escape_dismiss,
             commands::scan_pc_setup, commands::test_microphone, commands::start_setup_install,
-            commands::open_setup_wizard, commands::finish_setup_and_launch
+            commands::open_setup_wizard, commands::open_setup_link, commands::finish_setup_and_launch
         ])
         .setup(|app| {
             let handle = app.handle();

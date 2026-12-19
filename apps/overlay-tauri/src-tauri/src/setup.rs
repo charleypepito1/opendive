@@ -294,3 +294,58 @@ pub fn start_setup_install<R: Runtime>(
 
     Ok(())
 }
+
+/// Resolve strictly allowlisted external Setup documentation/billing URLs.
+pub fn resolve_setup_link(target: &str) -> Option<&'static str> {
+    match target.trim() {
+        "gemini_credits" => Some("https://aistudio.google.com"),
+        "gemini_benefits" => Some("https://developers.google.com/program/my-benefits"),
+        "gemini_apikey" => Some("https://aistudio.google.com/apikey"),
+        _ => None,
+    }
+}
+
+/// Open a strictly allowlisted Setup link in the user's default system browser.
+pub fn open_setup_link(target: &str) -> Result<(), String> {
+    let url = resolve_setup_link(target)
+        .ok_or_else(|| format!("unsupported setup link target: {}", target))?;
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        configure_hidden_command(&mut c);
+        c
+    };
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("failed to open browser: {}", err))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_setup_link;
+
+    #[test]
+    fn setup_link_allowlist_only_permits_known_google_targets() {
+        assert_eq!(resolve_setup_link("gemini_credits"), Some("https://aistudio.google.com"));
+        assert_eq!(resolve_setup_link("gemini_apikey"), Some("https://aistudio.google.com/apikey"));
+        assert_eq!(resolve_setup_link("gemini_benefits"), Some("https://developers.google.com/program/my-benefits"));
+        assert_eq!(resolve_setup_link("https://evil.example"), None);
+        assert_eq!(resolve_setup_link(""), None);
+    }
+}
