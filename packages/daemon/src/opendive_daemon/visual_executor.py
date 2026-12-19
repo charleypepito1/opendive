@@ -43,8 +43,8 @@ from opendive_router.structured_router import scrub_secrets
 
 _POINTER_VERIFY_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "type"})
 _RECROP_CLICK_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click"})
-_NAV_ACTIONS: frozenset[str] = frozenset({"open_url", "focus_tab", "open_app", "focus_app"})
-_FOCUS_SHIFT_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "press", "type", "open_url", "focus_tab", "open_app", "focus_app"})
+_NAV_ACTIONS: frozenset[str] = frozenset({"open_url", "focus_tab", "open_app", "focus_app", "window_manage"})
+_FOCUS_SHIFT_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "press", "type", "open_url", "focus_tab", "open_app", "focus_app", "window_manage"})
 
 
 def _extract_question_options(step: VisualPlanStep) -> tuple[str, ...]:
@@ -98,12 +98,10 @@ def _execute_visual_action(
         return (r.ok, f"Opened {target_url}" if r.ok else r.message)
     if act == "focus_tab":
         return ((r := focus_browser_tab(step.text or step.label)).ok, r.message)
-    if act in {"open_app", "focus_app"}:
-        return _v36.execute_app_switch_action(act, step.text or step.label or "", adapter)
+    if act in {"open_app", "focus_app", "window_manage"}:
+        return _v36.execute_window_manage_action(step.text or "minimize", step.label or "", adapter) if act == "window_manage" else _v36.execute_app_switch_action(act, step.text or step.label or "", adapter)
     if act == "read_clipboard":
-        if adapter is None:
-            return (False, "No OSAdapter available to read clipboard")
-        return ((r := adapter.clipboard_read()).ok, f"Clipboard content: {(r.message or '').strip()[:800]}" if r.ok else r.message)
+        return (False, "No OSAdapter available to read clipboard") if adapter is None else ((r := adapter.clipboard_read()).ok, f"Clipboard content: {(r.message or '').strip()[:800]}" if r.ok else r.message)
     return (True, step.reasoning or act)
 
 

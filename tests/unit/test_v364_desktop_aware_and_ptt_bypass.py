@@ -196,3 +196,61 @@ def test_ptt_force_finalize_bypasses_ns_vad_suppression() -> None:
     assert res is not None
     assert res.text == "captured 10240 samples"
     assert res.stt_ms == 42.0
+
+
+@pytest.mark.asyncio
+async def test_command_form_stage_falls_through_on_blind_llm_miss_and_executes_window_manage() -> None:
+    from opendive_daemon.form_executor import run_command_form_stage
+    from opendive_daemon.v36_runtime_wiring import execute_window_manage_action
+    from opendive_os.base import WindowCommand
+    from opendive_protocol.command_form import CommandAction, CommandForm, ExecutionMethod
+    from opendive_protocol.config import SafetyConfig
+
+    class _BlindLlmFiller:
+        def __init__(self, form: CommandForm) -> None:
+            self._form = form
+
+        async def fill(self, *args: Any, **kwargs: Any) -> CommandForm:
+            _ = (args, kwargs)
+            return self._form
+
+    class _MinAdapter:
+        def __init__(self) -> None:
+            self.wm_calls: list[tuple[WindowCommand, str | None]] = []
+
+        def open_app(self, name: str) -> AdapterResult:
+            return AdapterResult(ok=False, code="app_not_found", message=f"App not found: {name}")
+
+        def window_manage(self, cmd: WindowCommand, target: str | None = None) -> AdapterResult:
+            self.wm_calls.append((cmd, target))
+            return AdapterResult(ok=True, message=f"Executed {cmd.value}")
+
+    probe = ContextProbe(utterance="can you minimize the powershell window", active_app="brave.exe")
+    adapter = _MinAdapter()
+
+    # 1. Blind LLM guessing open_app("minimize") must fall through to Vision instead of returning blocked!
+    hallucinated_app = CommandForm(
+        utterance=probe.utterance, action=CommandAction.OPEN_APP, target="minimize",
+        method=ExecutionMethod.OS_ADAPTER, filled_by="tier1_local_llm",
+    )
+    res_app, _ = await run_command_form_stage(
+        probe.utterance, probe.utterance, probe=probe, browser_bridge=None,
+        adapter=adapter, form_filler=_BlindLlmFiller(hallucinated_app), safety=SafetyConfig(),  # type: ignore[arg-type]
+    )
+    assert res_app is None
+
+    # 2. Blind LLM asking "What is the application minimize?" without seeing screen must fall through to Vision!
+    blind_ask = CommandForm(
+        utterance=probe.utterance, action=CommandAction.ASK_USER, missing_info="What is the application minimized?",
+        method=ExecutionMethod.CONTROL, filled_by="tier1_local_llm",
+    )
+    res_ask, _ = await run_command_form_stage(
+        probe.utterance, probe.utterance, probe=probe, browser_bridge=None,
+        adapter=adapter, form_filler=_BlindLlmFiller(blind_ask), safety=SafetyConfig(),  # type: ignore[arg-type]
+    )
+    assert res_ask is None
+
+    # 3. Vision planner window_manage primitive executes OSAdapter.window_manage directly!
+    ok, msg = execute_window_manage_action("minimize", "PowerShell", adapter)
+    assert ok is True and "minimize" in msg.lower()
+    assert adapter.wm_calls == [(WindowCommand.MINIMIZE, "PowerShell")]

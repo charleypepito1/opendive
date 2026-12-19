@@ -398,9 +398,25 @@ def execute_app_switch_action(action: str, target: str, adapter: Any | None) -> 
     return (bool(res.ok), str(res.message))
 
 
+def execute_window_manage_action(command_name: str, target: str, adapter: Any | None) -> tuple[bool, str]:
+    """Execute OS ``window_manage`` (minimize/maximize/close/tile_left/tile_right/focus) via ``OSAdapter``."""
+    from opendive_os.base import WindowCommand
+
+    if adapter is None:
+        return (False, "No OSAdapter available for window_manage")
+    raw = command_name.strip().lower().replace("-", "_").replace(" ", "_")
+    alias = {"min": "minimize", "max": "maximize", "left": "tile_left", "right": "tile_right", "snap_left": "tile_left", "snap_right": "tile_right"}
+    try:
+        cmd = WindowCommand(alias.get(raw, raw))
+    except ValueError:
+        return (False, f"Unsupported window_manage command: {command_name!r}")
+    res = adapter.window_manage(cmd, target.strip() or None)
+    return (bool(res.ok), str(res.message))
+
+
 __all__ = [
     "V36LiveBundle", "attach_live_frame_gate_v36", "bootstrap_v36_live",
-    "build_turn_outcome_from_dispatch", "execute_app_switch_action",
+    "build_turn_outcome_from_dispatch", "execute_app_switch_action", "execute_window_manage_action",
     "format_open_windows_context", "ground_and_overlay_v36", "handle_client_v36_event",
     "handle_override_v36", "make_default_ring_v36", "make_initial_memory_status_v36",
     "make_live_capture_sample_fn", "make_memory_status_event", "prepare_turn_v36",

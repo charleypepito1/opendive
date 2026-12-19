@@ -47,7 +47,7 @@ TOP_VISION_CHOICES: tuple[str, ...] = ("gemini:gemini-helium", "codex:gpt-6.3-as
 
 VisualActionKind = Literal[
     "click", "double_click", "right_click", "move", "type", "press", "scroll", "slow_scroll",
-    "open_url", "focus_tab", "open_app", "focus_app", "read_clipboard", "wait", "ask_user", "done",
+    "open_url", "focus_tab", "open_app", "focus_app", "window_manage", "read_clipboard", "wait", "ask_user", "done",
 ]
 
 _VISION_MODEL_HINTS: tuple[str, ...] = (
@@ -62,7 +62,7 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "Choose the best next action (or a short JSON array of up to 4 predictable compound actions, "
     "such as click search box -> type query -> press enter) to accomplish the user's goal. "
     "Respond ONLY with a JSON object or JSON array of objects:\n"
-    '{"action": "click|double_click|right_click|move|type|press|scroll|slow_scroll|open_url|focus_tab|open_app|focus_app|read_clipboard|wait|ask_user|done", '
+    '{"action": "click|double_click|right_click|move|type|press|scroll|slow_scroll|open_url|focus_tab|open_app|focus_app|window_manage|read_clipboard|wait|ask_user|done", '
     '"x": number|null, "y": number|null, "target_ref": string|null, '
     '"text": string|null, "direction": "down"|"up"|null, "amount": integer|null, '
     '"submit": boolean, "label": string, "reasoning": string, "is_destructive_ui": boolean, "options": string[]}.\n'
@@ -81,7 +81,7 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "- For 'move the pointer/cursor to ...' without clicking, use action='move' with (x, y) and emit a 2-step batch [{\"action\": \"move\", \"x\": ..., \"y\": ..., \"label\": \"...\"}, {\"action\": \"done\", \"text\": \"Moved pointer ...\"}] so it finishes immediately.\n"
     "- When asking a clarifying question (action='ask_user'), keep text crisp and short (1 sentence) and populate \"options\": [\"Option 1\", \"Option 2\", ...] with 2-4 short clickable/speakable choices.\n"
     "- Set is_destructive_ui=true for send, delete, purchase, pay, submit, publish, or security actions.\n"
-    "- DESKTOP APP AWARENESS: Check the active app and any listed open desktop windows BEFORE clicking. If the user names another app/window (e.g. 'click Play on GeForce NOW', 'open GeForce NOW', 'pause Spotify') and it is NOT the active app shown in the screenshot, NEVER click a similar button (like Play) in the wrong app/browser tab—emit action='focus_app' (if open) or 'open_app' with text='<App Name>' first, then act on the next screenshot.\n"
+    "- DESKTOP APP & WINDOW CONTROL: Check the active app and any listed open desktop windows BEFORE clicking. If the user names another app/window (e.g. 'click Play on GeForce NOW', 'open GeForce NOW') and it is NOT active, emit action='focus_app' or 'open_app' with text='<App Name>' first—never click in the wrong app. To minimize/maximize/close/tile a window (active or named, e.g. 'minimize PowerShell'), emit a 2-step batch [{\"action\": \"window_manage\", \"text\": \"minimize|maximize|close|tile_left|tile_right\", \"label\": \"<Window Name or empty>\"}, {\"action\": \"done\", \"text\": \"...\"}].\n"
     "- When the goal is visibly complete on screen, emit action='done' with a concise summary in text."
 )
 

@@ -324,15 +324,23 @@ async def run_command_form_stage(
     utterance: str, goal: str, *, probe: ContextProbe, browser_bridge: BrowserBridgeServer | None,
     adapter: OSAdapter | None, form_filler: CommandFormFiller | None, safety: SafetyConfig, dry_run: bool = False,
 ) -> tuple[AgentRunResult | None, str]:
-    """Run CommandForm resolution inside LiveAgentLoop before Vision planner escalation."""
+    """Run CommandForm resolution inside LiveAgentLoop; fall through to Vision on blind text misses."""
     form, res = await try_resolve_command_form(
         utterance, probe=probe, browser_bridge=browser_bridge, adapter=adapter,
         form_filler=form_filler, safety=safety, dry_run=dry_run,
     )
     if res is not None:
-        return (AgentRunResult(status="ok" if res[0] else "blocked", message=res[1], tier=ExecutionTier.TIER1_5, steps_taken=1, history=[res[1]]), goal)
+        if res[0]:
+            return (AgentRunResult(status="ok", message=res[1], tier=ExecutionTier.TIER1_5, steps_taken=1, history=[res[1]]), goal)
+        if "blindfold" in res[1].lower() or "sensitive_app" in res[1].lower():
+            return (AgentRunResult(status="blocked", message=res[1], tier=ExecutionTier.TIER1_5, steps_taken=1, history=[res[1]]), goal)
+        log_diag(f"command_form_fallthrough: reason={res[1]!r} -> escalating to visual planner")
+        return (None, goal)
     if form is not None and (form.action == CommandAction.ASK_USER or form.missing_info):
-        return (AgentRunResult(status="ask_user", message=form.missing_info or form.summary or "Could you clarify?", tier=ExecutionTier.TIER1_5, steps_taken=0, question_options=tuple(form.question_options)), goal)
+        if form.filled_by == "tier0_deterministic" or bool(form.question_options):
+            return (AgentRunResult(status="ask_user", message=form.missing_info or form.summary or "Could you clarify?", tier=ExecutionTier.TIER1_5, steps_taken=0, question_options=tuple(form.question_options)), goal)
+        log_diag(f"command_form_skip_blind_ask: filled_by={form.filled_by} q={form.missing_info!r} -> escalating to visual planner")
+        return (None, goal)
     if form is not None and form.method == ExecutionMethod.VISION and form.window and form.must_be_visible and adapter is not None and form.window.lower() != (probe.active_app or "").lower():
         goal = f"{goal}\n[Target window: {form.window}]"
     return (None, goal)
