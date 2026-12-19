@@ -185,10 +185,38 @@
               </div>
               <small class="muted">OpenDive cascades automatically: Local shortcuts &amp; Browser DOM (~0 ms, free) → Local AI (if running) → your chosen Vision Brain below.</small>
               <div class="vision-grid" id="vision-grid"></div>
+              <div class="field" id="secrets-byom" hidden>
+                <div class="secrets-box">
+                  <label class="field">
+                    <span class="field-label">Cloud API Provider</span>
+                    <select id="byom-provider">
+                      <option value="gemini">Google Gemini (GEMINI_API_KEY)</option>
+                      <option value="anthropic">Anthropic Claude (ANTHROPIC_API_KEY)</option>
+                      <option value="openai">OpenAI (OPENAI_API_KEY)</option>
+                      <option value="openrouter">OpenRouter (OPENROUTER_API_KEY)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span class="field-label" id="byom-key-label">Gemini API Key (GEMINI_API_KEY)</span>
+                    <input id="byom-key" type="password" placeholder="Paste key (e.g. AIza…) — saved locally in .env" autocomplete="off">
+                  </label>
+                </div>
+                <div class="note-banner" id="gemini-credits-note" hidden>
+                  <strong>Already have Google AI Pro or Ultra?</strong><br>
+                  Unlike Codex CLI, OpenDive can’t use your Google AI subscription to sign in. Google requires a Gemini API key here.<br>
+                  <strong>Monthly API credits</strong> — Pro $10 · Ultra $40–$100 (USD).
+                  Sign in with your Pro/Ultra Gmail at Google AI Studio → Claim monthly credits, enable Auto-apply (first-time Prepay billing needs a one-time $5 deposit; Google spends monthly credits first), then copy your Paid API key.<br>
+                  <strong>Screenshot privacy</strong> — Google doesn’t train on screenshots sent through a Paid project. Free-tier screenshots may be used for training.
+                  <div class="footer-actions" style="margin-top:8px; flex-wrap:wrap;">
+                    <button id="btn-open-gemini-credits" class="btn-secondary" type="button">Get credits here (AI Studio) ↗</button>
+                    <button id="btn-open-gemini-apikey" class="btn-secondary" type="button">Get API key ↗</button>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <p class="muted">
-              Step 2 — Text Router &amp; API Key (auto-selected when you pick Helium or Codex above):
+              Step 2 — Everyday Text Router (optional; stays local if Ollama/LM Studio is running, or pick another provider key):
             </p>
             <div class="router-grid" id="router-grid"></div>
 
@@ -201,35 +229,6 @@
                 <span class="field-label">Cloudflare API Token</span>
                 <input id="cf-token" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
               </label>
-            </div>
-
-            <div class="field" id="secrets-byom" hidden>
-              <div class="secrets-box">
-                <label class="field">
-                  <span class="field-label">Cloud API Provider</span>
-                  <select id="byom-provider">
-                    <option value="gemini">Google Gemini (GEMINI_API_KEY)</option>
-                    <option value="anthropic">Anthropic Claude (ANTHROPIC_API_KEY)</option>
-                    <option value="openai">OpenAI (OPENAI_API_KEY)</option>
-                    <option value="openrouter">OpenRouter (OPENROUTER_API_KEY)</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span class="field-label" id="byom-key-label">Gemini API Key (GEMINI_API_KEY)</span>
-                  <input id="byom-key" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
-                </label>
-              </div>
-              <div class="note-banner" id="gemini-credits-note" hidden>
-                <strong>Already have Google AI Pro or Ultra?</strong><br>
-                Unlike Codex CLI, OpenDive can’t use your Google AI subscription to sign in. Google requires a Gemini API key here.<br>
-                <strong>Monthly API credits</strong> — Pro $10 · Ultra $40–$100 (USD).
-                Sign in with your Pro/Ultra Gmail at Google AI Studio → Claim monthly credits, enable Auto-apply (first-time Prepay billing needs a one-time $5 deposit; Google spends monthly credits first), then copy your Paid API key.<br>
-                <strong>Screenshot privacy</strong> — Google doesn’t train on screenshots sent through a Paid project. Free-tier screenshots may be used for training.
-                <div class="footer-actions" style="margin-top:8px; flex-wrap:wrap;">
-                  <button id="btn-open-gemini-credits" class="btn-secondary" type="button">Get credits here (AI Studio) ↗</button>
-                  <button id="btn-open-gemini-apikey" class="btn-secondary" type="button">Get API key ↗</button>
-                </div>
-              </div>
             </div>
 
             <div class="note-banner" id="privacy-matrix">

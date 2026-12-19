@@ -74,7 +74,7 @@
   function updateRouterUi() {
     hide("secrets-cloudflare", selectedRouter !== "cloudflare");
     hide("secrets-openrouter", true);
-    hide("secrets-byom", selectedRouter !== "byom_api");
+    hide("secrets-byom", selectedRouter !== "byom_api" && selectedVisionModel !== "gemini:gemini-helium");
     if ($("byom-provider")) $("byom-provider").value = selectedByomProvider;
     txt("byom-key-label", BYOM_LABELS[selectedByomProvider] || "API Key");
     if ($("gemini-credits-note")) $("gemini-credits-note").hidden = selectedByomProvider !== "gemini";
@@ -92,9 +92,9 @@
       card.onclick = () => {
         if (installing) return;
         selectedVisionModel = opt.id;
-        if (opt.id === "gemini:gemini-helium") { selectedRouter = "byom_api"; selectedByomProvider = "gemini"; updateRouterUi(); }
-        else if (opt.id.startsWith("codex:")) { selectedRouter = "codex"; updateRouterUi(); }
-        renderVisionCards(); syncSummaryReceipt();
+        if (opt.id === "gemini:gemini-helium") selectedByomProvider = "gemini";
+        else if (opt.id.startsWith("codex:")) selectedRouter = "codex";
+        updateRouterUi(); renderVisionCards(); syncSummaryReceipt();
       };
       return card;
     }));
@@ -277,7 +277,7 @@
       : cfgVis === "gpt-6.1-terra" ? "codex:gpt-6.1-terra" : "";
 
     const hasLocal = Boolean(b.ollama_running || b.lm_studio_running || b.local_llama_running || b.ollama_installed || b.local_llama_bin);
-    if (b.gemini_configured) selectedByomProvider = "gemini";
+    if (selectedVisionModel === "gemini:gemini-helium" || b.gemini_configured) selectedByomProvider = "gemini";
     else if (b.anthropic_configured) selectedByomProvider = "anthropic";
     else if (b.openai_configured) selectedByomProvider = "openai";
     else if (b.openrouter_configured) selectedByomProvider = "openrouter";
