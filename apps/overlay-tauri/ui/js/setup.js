@@ -19,7 +19,7 @@
   ];
   const BYOM_LABELS = { gemini: "Gemini API Key (GEMINI_API_KEY)", anthropic: "Anthropic API Key (ANTHROPIC_API_KEY)", openai: "OpenAI API Key (OPENAI_API_KEY)", openrouter: "OpenRouter API Key (OPENROUTER_API_KEY)" };
   const BYOM_ENV_KEYS = { gemini: "GEMINI_API_KEY", anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY" };
-  const WB_TABS = ["overview", "voice", "brain", "storage", "browser", "doctor", "advanced"];
+  const WB_TABS = ["overview", "voice", "brain", "browser", "doctor", "storage"];
 
   let scan = null, selectedProfile = "free_hybrid", selectedVoiceEngine = "whisper_server";
   let selectedMoonshine = "small", includeMoonshine = false, selectedRouter = "local_ai";
@@ -39,7 +39,8 @@
   const visionLabel = () => VISION_OPTIONS.find((o) => o.id === selectedVisionModel)?.label || selectedVisionModel || "Auto / Local First";
 
   function setTab(tab) {
-    activeTab = WB_TABS.includes(tab) ? tab : "overview";
+    const mapped = tab === "advanced" ? "storage" : tab;
+    activeTab = WB_TABS.includes(mapped) ? mapped : "overview";
     for (const t of WB_TABS) hide(`tab-${t}`, t !== activeTab);
     document.querySelectorAll(".wb-nav").forEach((el) => el.classList.toggle("active", el.dataset?.tab === activeTab));
   }
@@ -48,7 +49,7 @@
     hide("view-summary", activeMode !== "summary"); hide("view-workbench", activeMode !== "workbench");
     txt("mode-tag", activeMode === "workbench" ? "SETTINGS & DOCTOR" : "SETUP");
     txt("btn-mode-toggle", activeMode === "workbench" ? "Summary" : "Workbench");
-    if (tab && WB_TABS.includes(tab)) setTab(tab);
+    if (tab) setTab(tab);
   }
 
   function syncSummaryReceipt() {
@@ -297,9 +298,10 @@
     $("frontier-cap").value = [0, 2, 5, 10].includes(cap) ? String(cap) : "0";
     updateFrontierUi();
     const ocuChk = $("chk-ocu");
-    if (b.ocu_installed) { ocuChk.checked = false; ocuChk.disabled = true; txt("ocu-badge", "Installed"); cls("ocu-badge", "badge ok"); }
-    else if (b.npm_available) { ocuChk.disabled = false; txt("ocu-badge", "Optional"); cls("ocu-badge", "badge"); }
-    else { ocuChk.checked = false; ocuChk.disabled = true; txt("ocu-badge", "Needs Node/npm"); cls("ocu-badge", "badge"); }
+    if (h.browser_extension_dir) txt("bridge-ext-path", h.browser_extension_dir);
+    if (b.ocu_installed) { ocuChk.checked = true; ocuChk.disabled = true; cls("ocu-row", "check-row is-done"); txt("ocu-badge", "Installed ✓"); cls("ocu-badge", "badge ok"); }
+    else if (b.npm_available) { ocuChk.disabled = false; cls("ocu-row", "check-row"); txt("ocu-badge", "Optional"); cls("ocu-badge", "badge"); }
+    else { ocuChk.checked = false; ocuChk.disabled = true; cls("ocu-row", "check-row"); txt("ocu-badge", "Needs Node/npm"); cls("ocu-badge", "badge"); }
     const vr = data.visual_redactor || {};
     if ($("chk-redactor")) {
       $("chk-redactor").checked = Boolean(vr.enabled);
@@ -381,7 +383,7 @@
           include_moonshine: selectedVoiceEngine === "moonshine" ? true : includeMoonshine,
           input_device: $("mic-select").value || null, allow_bluetooth_hfp: Boolean(micObj && micObj.is_bluetooth_hfp),
           provider_mode: resolvedProvider, frontier_cap_usd: Number($("frontier-cap").value || 0),
-          cache_dir: $("cache-dir-input").value.trim() || customCacheDir || null, install_ocu: Boolean($("chk-ocu").checked),
+          cache_dir: $("cache-dir-input").value.trim() || customCacheDir || null, install_ocu: Boolean($("chk-ocu").checked && !$("chk-ocu").disabled),
           visual_redactor_enabled: Boolean($("chk-redactor")?.checked),
           relax_blindfold: Boolean($("chk-redactor")?.checked && $("chk-relax-blindfold")?.checked),
           visual_redactor_dir: ($("redactor-dir-input")?.value || "").trim() || null, secrets,
@@ -424,10 +426,8 @@
   }
   on("btn-why-toggle", "click", () => { const b = $("why-hardware-box"); if (b) { b.hidden = !b.hidden; txt("btn-why-toggle", b.hidden ? "Why this setup? +" : "Why this setup? −"); } });
   on("btn-mode-toggle", "click", () => { userPinnedMode = true; setMode(activeMode === "workbench" ? "summary" : "workbench"); });
-  on("btn-back-summary", "click", () => { userPinnedMode = true; setMode("summary"); });
-  on("btn-open-doctor", "click", () => { userPinnedMode = true; setMode("workbench", "doctor"); });
-  on("btn-doctor-recheck", "click", () => void runScan());
-  on("btn-quick-mic", "click", () => { userPinnedMode = true; setMode("workbench", "voice"); void testMic(); });
+  on("btn-back-summary", "click", () => { userPinnedMode = true; setMode("summary"); }); on("btn-open-doctor", "click", () => { userPinnedMode = true; setMode("workbench", "doctor"); });
+  on("btn-doctor-recheck", "click", () => void runScan()); on("btn-quick-mic", "click", () => { userPinnedMode = true; setMode("workbench", "voice"); void testMic(); });
   document.querySelectorAll("[data-open-tab]").forEach((el) => el.addEventListener("click", () => { userPinnedMode = true; setMode("workbench", el.dataset.openTab); }));
   document.querySelectorAll(".wb-nav").forEach((el) => el.addEventListener("click", () => setTab(el.dataset.tab)));
   on("chk-redactor", "change", () => syncRedactorUi());
@@ -440,8 +440,9 @@
   on("btn-test-mic", "click", () => void testMic()); on("btn-rescan", "click", () => void runScan());
   on("btn-install", "click", () => void startInstall()); on("btn-launch", "click", () => void launchOpenDive());
   on("btn-copy-bridge-token", "click", () => void copyBridgeToken());
-  on("btn-open-gemini-credits", "click", () => { if (typeof invoke === "function") void invoke("open_setup_link", { target: "gemini_credits" }); });
-  on("btn-open-gemini-apikey", "click", () => { if (typeof invoke === "function") void invoke("open_setup_link", { target: "gemini_apikey" }); });
+  const openLink = (target) => { if (typeof invoke === "function") void invoke("open_setup_link", { target }); };
+  on("btn-open-gemini-credits", "click", () => openLink("gemini_credits")); on("btn-open-gemini-apikey", "click", () => openLink("gemini_apikey")); on("btn-open-ext-folder", "click", () => openLink("browser_extension_folder"));
+  on("btn-copy-ext-path", "click", () => { const p = ($("bridge-ext-path")?.textContent || "").trim(); if (p && navigator?.clipboard?.writeText) void navigator.clipboard.writeText(p).then(() => { txt("btn-copy-ext-path", "Copied!"); setTimeout(() => txt("btn-copy-ext-path", "Copy Folder Path"), 1600); }); });
   if (typeof listen === "function") listen("setup-event", ({ payload }) => handleSetupEvent(payload));
   void runScan();
 })();

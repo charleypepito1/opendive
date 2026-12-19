@@ -289,6 +289,7 @@ def scan_pc(
     )
 
     red_status = OnnxVisualRedactor(model_dir=cfg.vision.visual_redactor_model_dir or str(models_dir / "visual_redactor")).status()
+    ext_dir = Path(__file__).resolve().parents[4] / "apps" / "browser-extension"
     os_label = f"{platform.system()} {platform.release()} ({platform.machine()})"
     return {
         "needs_setup": (not audio_ready) or (not cfg_exists), "audio_models_ready": audio_ready, "voice": voice, "best_for_pc": best_for_pc,
@@ -306,6 +307,7 @@ def scan_pc(
             "cpu": platform.processor() or platform.machine(), "cpu_cores": psutil.cpu_count(logical=True) or 1,
             "ram_total_gb": round(ram_total_gb, 1), "ram_available_gb": ram_avail_gb, "gpu": gpu,
             "disk_free_gb": disk_free_gb, "cache_root": str(cache_root), "models_dir": str(models_dir),
+            "browser_extension_dir": str(ext_dir) if ext_dir.is_dir() else "apps/browser-extension",
             "config_path": str(cfg_path), "config_exists": cfg_exists, "configured_profile": cfg.profile,
             "configured_stt_engine": cfg.audio.stt_engine, "configured_mic": cfg.audio.input_device,
             "configured_vision_model": env.get("OPENDIVE_VISION_MODEL", "").strip() or cfg.vision.cloud_vlm_model,

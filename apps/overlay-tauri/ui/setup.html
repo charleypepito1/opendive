@@ -92,14 +92,13 @@
           <button class="wb-nav active" type="button" data-tab="overview"><span>Overview</span></button>
           <button class="wb-nav" type="button" data-tab="voice"><span>Voice &amp; mic</span></button>
           <button class="wb-nav" type="button" data-tab="brain"><span>AI brain</span></button>
-          <button class="wb-nav" type="button" data-tab="storage"><span>Storage</span></button>
           <button class="wb-nav" type="button" data-tab="browser"><span>Browser Turbo</span></button>
-          <div class="wb-sep"></div>
           <button class="wb-nav" type="button" data-tab="doctor">
             <span>Doctor</span>
             <span class="rail-count mono" id="rail-doctor-count" hidden>0</span>
           </button>
-          <button class="wb-nav" type="button" data-tab="advanced"><span>Advanced</span></button>
+          <div class="wb-sep"></div>
+          <button class="wb-nav" type="button" data-tab="storage"><span>Storage &amp; more</span></button>
           <div class="wb-rail-foot">
             <button class="btn-secondary wb-foot-btn" id="btn-back-summary" type="button">Summary sheet</button>
           </div>
@@ -239,34 +238,24 @@
             </div>
           </section>
 
-          <!-- TAB: STORAGE -->
-          <section class="wb-pane" id="tab-storage" hidden aria-labelledby="h-storage">
-            <div class="panel-head">
-              <h2 class="pane-h2" id="h-storage">Profile &amp; Model Storage</h2>
-              <span class="badge" id="storage-free-badge">—</span>
-            </div>
-            <div class="profile-grid" id="profile-grid"></div>
-            <div class="drive-box">
-              <div class="field-label">Where should OpenDive download models? (Click any drive or enter a folder, e.g. <code>E:\OpenDive</code>)</div>
-              <div class="drive-chips" id="drive-chips"></div>
-              <div class="path-row">
-                <input id="cache-dir-input" type="text" placeholder="e.g. E:\OpenDive" autocomplete="off">
-                <button id="btn-apply-dir" class="btn-secondary" type="button">Use Folder</button>
-              </div>
-            </div>
-          </section>
-
           <!-- TAB: BROWSER TURBO -->
           <section class="wb-pane" id="tab-browser" hidden aria-labelledby="h-bridge">
             <div class="panel-head">
               <h2 class="pane-h2" id="h-bridge">Browser Turbo Extension</h2>
-              <span class="badge" id="bridge-pair-badge">1-Click Pair</span>
+              <span class="badge ok" id="bridge-pair-badge">Already on your PC</span>
             </div>
             <p class="muted">
-              Load unpacked folder <code id="bridge-ext-path">apps/browser-extension</code> in Chrome/Edge/Brave
-              (<code>chrome://extensions</code> → Developer mode → Load unpacked), then open the extension popup and paste your pairing token.
+              No Chrome Web Store download needed — the extension is already bundled inside your OpenDive folder for ~50 ms DOM clicks.
             </p>
             <div class="drive-box">
+              <div class="step-line"><strong>1.</strong> Open <code>chrome://extensions</code> (or <code>brave://extensions</code> / <code>edge://extensions</code>) and turn on <strong>Developer mode</strong> (top right).</div>
+              <div class="step-line"><strong>2.</strong> Click <strong>Load unpacked</strong> and select this bundled folder:</div>
+              <code class="mono path-pill" id="bridge-ext-path">apps/browser-extension</code>
+              <div class="footer-actions" style="flex-wrap:wrap;">
+                <button id="btn-open-ext-folder" class="btn-secondary" type="button">Open Extension Folder ↗</button>
+                <button id="btn-copy-ext-path" class="btn-secondary" type="button">Copy Folder Path</button>
+              </div>
+              <div class="step-line" style="margin-top:4px;"><strong>3.</strong> Click the OpenDive extension icon in your browser toolbar, paste your pairing token below, and click <strong>Save &amp; Pair</strong>:</div>
               <div class="footer-actions" style="align-items:center; flex-wrap:wrap;">
                 <button id="btn-copy-bridge-token" class="btn-secondary" type="button">Copy Pairing Token</button>
                 <span class="muted mono" id="bridge-token-status">Loopback 127.0.0.1 · CSWSH-hardened 256-bit token</span>
@@ -287,58 +276,75 @@
             <div class="c-list" id="doctor-verified"></div>
           </section>
 
-          <!-- TAB: ADVANCED -->
-          <section class="wb-pane" id="tab-advanced" hidden aria-labelledby="h-frontier">
+          <!-- TAB: STORAGE & MORE -->
+          <section class="wb-pane" id="tab-storage" hidden aria-labelledby="h-storage">
             <div class="panel-head">
-              <h2 class="pane-h2" id="h-frontier">Frontier Fallback &amp; Add-ons</h2>
-              <span class="badge" id="frontier-badge">Off ($0)</span>
+              <h2 class="pane-h2" id="h-storage">Storage &amp; Optional Add-ons</h2>
+              <span class="badge" id="storage-free-badge">—</span>
             </div>
-            <p class="muted">
-              Optional budget-capped frontier escalation if local screen reading fails twice (defaults to <strong>Off</strong>).
-            </p>
-            <div class="form-grid">
-              <label class="field">
-                <span class="field-label">Monthly Frontier Fallback Cap</span>
-                <select id="frontier-cap">
-                  <option value="0">Off ($0 / mo — Local Only)</option>
-                  <option value="2">Light Safety Net (Cap at $2 / mo)</option>
-                  <option value="5">Standard Fallback (Cap at $5 / mo)</option>
-                  <option value="10">Power User (Cap at $10 / mo)</option>
-                </select>
-              </label>
-              <label class="field" id="frontier-key-wrap" hidden>
-                <span class="field-label">Frontier / Vision API Key (Gemini or OpenRouter)</span>
-                <input id="frontier-key" type="password" placeholder="Paste Gemini key (or reuse OpenRouter key)" autocomplete="off">
-              </label>
+            <div class="profile-grid" id="profile-grid"></div>
+            <div class="drive-box">
+              <div class="field-label">Where should OpenDive download models? (Click any drive or enter a folder, e.g. <code>E:\OpenDive</code>)</div>
+              <div class="drive-chips" id="drive-chips"></div>
+              <div class="path-row">
+                <input id="cache-dir-input" type="text" placeholder="e.g. E:\OpenDive" autocomplete="off">
+                <button id="btn-apply-dir" class="btn-secondary" type="button">Use Folder</button>
+              </div>
             </div>
-            <div class="secrets-box" id="groq-box" hidden>
-              <label class="field">
-                <span class="field-label">Optional Groq API Key (Free fast multi-step planner)</span>
-                <input id="groq-key" type="password" placeholder="gsk_… (optional)" autocomplete="off">
-              </label>
-            </div>
-            <label class="check-row" id="ocu-row">
-              <input type="checkbox" id="chk-ocu">
-              <span>Also install <code>open-computer-use</code> (<code>ocu</code>) desktop control MCP via npm</span>
-              <span class="badge" id="ocu-badge">Checking…</span>
-            </label>
-            <div class="drive-box" id="redactor-box">
-              <label class="check-row" id="redactor-row">
-                <input type="checkbox" id="chk-redactor">
-                <span>Enable BYO Local Visual Privacy Redactor (e.g. Blink-4.3M ONNX — user-supplied, at your own risk)</span>
-                <span class="badge" id="redactor-badge">Off</span>
-              </label>
-              <div id="redactor-options" hidden>
-                <label class="field" style="margin-top:8px;">
-                  <span class="field-label">BYO ONNX Weights Folder (drop your own <code>.onnx</code> files here)</span>
-                  <input id="redactor-dir-input" type="text" placeholder="e.g. E:\OpenDive\models\visual_redactor" autocomplete="off">
+
+            <div class="drive-box" id="tab-advanced">
+              <div class="panel-head">
+                <strong style="font-size:13px;" id="h-frontier">Backup Cloud Safety Net (Only for 100% Local AI)</strong>
+                <span class="badge" id="frontier-badge">Off ($0)</span>
+              </div>
+              <p class="muted">
+                Only needed if you run a small offline Local AI and want a budget-capped cloud rescue when it misses twice.
+                <strong>Already using Gemini Helium or Codex Astra/Terra? Leave this Off ($0).</strong>
+              </p>
+              <div class="form-grid">
+                <label class="field">
+                  <span class="field-label">Monthly Backup Safety-Net Cap</span>
+                  <select id="frontier-cap">
+                    <option value="0">Off ($0 / mo — Recommended with Helium/Astra)</option>
+                    <option value="2">Light Safety Net (Cap at $2 / mo)</option>
+                    <option value="5">Standard Fallback (Cap at $5 / mo)</option>
+                    <option value="10">Power User (Cap at $10 / mo)</option>
+                  </select>
                 </label>
-                <label class="check-row" id="relax-blindfold-row">
-                  <input type="checkbox" id="chk-relax-blindfold">
-                  <span>Relax Blindfold on personal tabs when local redactor weights are loaded (RED confirmations &amp; kill switches stay ON)</span>
+                <label class="field" id="frontier-key-wrap" hidden>
+                  <span class="field-label">Backup Vision API Key (Gemini or OpenRouter)</span>
+                  <input id="frontier-key" type="password" placeholder="Paste Gemini key (or reuse key above)" autocomplete="off">
                 </label>
-                <div class="note-banner warn" id="redactor-note" style="margin-top:8px;">
-                  <strong>Third-party BYO model (at your own risk):</strong> OpenDive bundles zero proprietary weights. Fail-closed: if weights are missing or fail to load, full Blindfold stays ON.
+              </div>
+              <div class="secrets-box" id="groq-box" hidden>
+                <label class="field">
+                  <span class="field-label">Optional Groq API Key (Free fast multi-step planner)</span>
+                  <input id="groq-key" type="password" placeholder="gsk_… (optional)" autocomplete="off">
+                </label>
+              </div>
+              <label class="check-row" id="ocu-row">
+                <input type="checkbox" id="chk-ocu">
+                <span id="ocu-label">Also install <code>open-computer-use</code> (<code>ocu</code>) desktop control MCP via npm</span>
+                <span class="badge" id="ocu-badge">Checking…</span>
+              </label>
+              <div id="redactor-box">
+                <label class="check-row" id="redactor-row">
+                  <input type="checkbox" id="chk-redactor">
+                  <span>Enable BYO Local Visual Privacy Redactor (e.g. Blink-4.3M ONNX — optional, advanced)</span>
+                  <span class="badge" id="redactor-badge">Off</span>
+                </label>
+                <div id="redactor-options" hidden>
+                  <label class="field" style="margin-top:8px;">
+                    <span class="field-label">BYO ONNX Weights Folder (drop your own <code>.onnx</code> files here)</span>
+                    <input id="redactor-dir-input" type="text" placeholder="e.g. E:\OpenDive\models\visual_redactor" autocomplete="off">
+                  </label>
+                  <label class="check-row" id="relax-blindfold-row">
+                    <input type="checkbox" id="chk-relax-blindfold">
+                    <span>Relax Blindfold on personal tabs when local redactor weights are loaded (RED confirmations &amp; kill switches stay ON)</span>
+                  </label>
+                  <div class="note-banner warn" id="redactor-note" style="margin-top:8px;">
+                    <strong>Third-party BYO model (at your own risk):</strong> OpenDive bundles zero proprietary weights. Fail-closed: if weights are missing or fail to load, full Blindfold stays ON.
+                  </div>
                 </div>
               </div>
             </div>

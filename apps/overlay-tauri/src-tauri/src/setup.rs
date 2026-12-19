@@ -305,8 +305,41 @@ pub fn resolve_setup_link(target: &str) -> Option<&'static str> {
     }
 }
 
-/// Open a strictly allowlisted Setup link in the user's default system browser.
+/// Locate the bundled `apps/browser-extension` folder relative to the executable or working directory.
+fn resolve_browser_extension_dir() -> Option<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(cwd) = env::current_dir() {
+        roots.push(cwd);
+    }
+    if let Ok(exe) = env::current_exe() {
+        for anc in exe.ancestors().take(6) {
+            roots.push(anc.to_path_buf());
+        }
+    }
+    for root in roots {
+        let cand = root.join("apps").join("browser-extension");
+        if cand.is_dir() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Open a strictly allowlisted Setup link or bundled folder in the user's browser / file manager.
 pub fn open_setup_link(target: &str) -> Result<(), String> {
+    if target.trim() == "browser_extension_folder" {
+        let dir = resolve_browser_extension_dir()
+            .ok_or_else(|| "Could not find apps/browser-extension folder on disk.".to_string())?;
+        #[cfg(target_os = "macos")]
+        let mut cmd = { let mut c = Command::new("open"); c.arg(&dir); c };
+        #[cfg(target_os = "windows")]
+        let mut cmd = { let mut c = Command::new("explorer"); c.arg(&dir); c };
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        let mut cmd = { let mut c = Command::new("xdg-open"); c.arg(&dir); c };
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn().map_err(|err| format!("failed to open folder: {}", err))?;
+        return Ok(());
+    }
     let url = resolve_setup_link(target)
         .ok_or_else(|| format!("unsupported setup link target: {}", target))?;
     #[cfg(target_os = "macos")]
