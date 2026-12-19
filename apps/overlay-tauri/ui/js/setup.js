@@ -212,7 +212,8 @@
       card.type = "button";
       const top = mk("div", "profile-top"), meta = mk("div", "profile-meta");
       top.appendChild(mk("span", "profile-title", p.title));
-      if (p.recommended || p.models_ready) top.appendChild(mk("span", "badge " + (p.recommended ? "ok" : ""), p.recommended ? "Recommended" : "Installed"));
+      if (p.recommended) top.appendChild(mk("span", "badge ok", "Recommended"));
+      if (p.models_ready) top.appendChild(mk("span", "badge ok is-installed", "Installed ✓"));
       meta.append(mk("span", "", p.models_ready ? `Core cached (${p.total_human})` : `Core download ${p.missing_human}`), mk("span", "", p.cost));
       card.append(top, mk("p", "muted", p.tagline), meta);
       card.onclick = () => {
@@ -299,7 +300,7 @@
     updateFrontierUi();
     const ocuChk = $("chk-ocu");
     if (h.browser_extension_dir) txt("bridge-ext-path", h.browser_extension_dir);
-    if (b.ocu_installed) { ocuChk.checked = true; ocuChk.disabled = true; cls("ocu-row", "check-row is-done"); txt("ocu-badge", "Installed ✓"); cls("ocu-badge", "badge ok"); }
+    if (b.ocu_installed) { ocuChk.checked = true; ocuChk.disabled = true; cls("ocu-row", "check-row is-done"); txt("ocu-badge", "Installed ✓"); cls("ocu-badge", "badge ok is-installed"); }
     else if (b.npm_available) { ocuChk.disabled = false; cls("ocu-row", "check-row"); txt("ocu-badge", "Optional"); cls("ocu-badge", "badge"); }
     else { ocuChk.checked = false; ocuChk.disabled = true; cls("ocu-row", "check-row"); txt("ocu-badge", "Needs Node/npm"); cls("ocu-badge", "badge"); }
     const vr = data.visual_redactor || {};
@@ -309,7 +310,7 @@
       if ($("redactor-dir-input") && vr.model_dir) $("redactor-dir-input").value = vr.model_dir;
       syncRedactorUi(Boolean(vr.ready));
     }
-    updateVoiceUi(); renderVisionCards(); renderProfiles(); renderDrives(); renderMicrophones(); renderRouterCards(); updateFooterButton();
+    updateVoiceUi(); renderVisionCards(); renderProfiles(); renderDrives(); renderMicrophones(); renderRouterCards(); updateFooterButton(); window.__OPENDIVE_SETUP_POLISH__?.sync?.();
     if (!userPinnedMode) setMode(data.needs_setup ? "summary" : "workbench", "overview");
   }
 

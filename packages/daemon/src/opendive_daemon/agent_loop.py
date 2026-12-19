@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import shutil
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
 
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v37_runtime_wiring as _v37
+from opendive_daemon import v38_overlay_feedback as _v38
 from opendive_daemon.agent_backends import (
     AgentRunResult,
     ObservationSnapshot,
@@ -22,19 +24,20 @@ from opendive_daemon.app_notes import AppNotesStore
 from opendive_daemon.browser_bridge import BrowserBridgeServer
 from opendive_daemon.desktop_gbuffer import DesktopGBuffer
 from opendive_daemon.direct_hit_resolver import DirectHitResolver
-from opendive_daemon.form_executor import run_command_form_stage
+from opendive_daemon.form_executor import _utterance_targets_other_app, run_command_form_stage
 from opendive_daemon.speculative_capture import SpeculativeCaptureBuffer, capture_via_win_rpc
 from opendive_daemon.telemetry import LatencyLogger
 from opendive_daemon.verification import OutcomeLedger, WhylineLog
 from opendive_daemon.visual_executor import run_visual_task
 from opendive_mcp.ax_pruner import prune_ax_snapshot
 from opendive_mcp.cascading_vision import build_visual_planner_client
-from opendive_mcp.codex_app_server import close_all_codex_clients, warm_start_codex_client
+from opendive_mcp.codex_app_server import close_all_codex_clients
 from opendive_mcp.line_parser import build_byom_planner_endpoints
 from opendive_mcp.ocu_client import OcuClient
 from opendive_mcp.planner_llm import PlannerLlmClient, PlannerLlmError
 from opendive_mcp.playwright_client import PlaywrightClient
 from opendive_mcp.qa_steer import MidTaskSteerer, ScreenQaEngine
+from opendive_mcp.system1_grounded_planner import System1GroundedPlanner
 from opendive_mcp.vision_helpers import ChangeGate
 from opendive_mcp.vision_tier3 import FrontierBurstBudget, capture_active_window_ram
 from opendive_mcp.visual_planner import VisualPlannerClient, resolve_vision_planner_endpoint
@@ -86,6 +89,7 @@ class LiveAgentLoop:
         keyframe_ring: Any | None = None, keyframe_watcher: Any | None = None,
         mog_grounder: Any | None = None, learning_runtime: Any | None = None,
         desktop_gbuffer: DesktopGBuffer | None = None, direct_hit_resolver: DirectHitResolver | None = None,
+        system1_planner: System1GroundedPlanner | None = None,
         on_event: Callable[[Any], None] | None = None, max_steps: int = 12,
     ) -> None:
         self.config = config or OpenDiveConfig()
@@ -106,6 +110,7 @@ class LiveAgentLoop:
         self._ocu_started, self._pw_started = False, False
         self.keyframe_ring, self.keyframe_watcher, self.mog_grounder, self.learning_runtime = keyframe_ring, keyframe_watcher, mog_grounder, learning_runtime
         self.desktop_gbuffer, self.direct_hit_resolver = desktop_gbuffer or DesktopGBuffer(), direct_hit_resolver or DirectHitResolver()
+        self._system1_planner, self._gbuffer_refresh_lock, self._last_gbuffer_refresh_thread = system1_planner, threading.Lock(), None
         self.speculative_capture = SpeculativeCaptureBuffer(keyframe_ring=keyframe_ring, keyframe_watcher=keyframe_watcher, mog_grounder=mog_grounder)
         self.visual_redactor: VisualRedactor | None = visual_redactor if visual_redactor is not None else build_visual_redactor(self.config)
 
@@ -176,6 +181,11 @@ class LiveAgentLoop:
             lambda: capture_via_win_rpc(self.win_native_rpc, self.config) or capture_active_window_ram(None),
             self.config, app_name=probe.active_app if probe is not None else "", visual_redactor=self.visual_redactor,
         )
+        self._last_gbuffer_refresh_thread = _v38.start_speculative_gbuffer_refresh(
+            self.desktop_gbuffer, probe, config=self.config, adapter=self._adapter,
+            win_native_rpc=self.win_native_rpc, visual_redactor_ready=self.visual_redactor_ready,
+            in_flight_lock=self._gbuffer_refresh_lock,
+        )
         return True
 
     def notify_user_override(self, reason: str, chord: str, turn: Any, *, blindfold_active: bool = False) -> list[Any]:
@@ -183,9 +193,11 @@ class LiveAgentLoop:
         return _v36.handle_override_v36(self.learning_runtime, reason, chord, turn, self._emit, blindfold_active=blindfold_active)
 
     async def warm_start_vision(self) -> bool:
-        """Pre-warm persistent ``codex app-server`` in background while user speaks."""
-        ep = resolve_vision_planner_endpoint(self.config, probe_local=False)
-        return await warm_start_codex_client(ep.url) if (ep is not None and ep.wire_format == "codex_cli") else False
+        """Pre-warm persistent ``codex app-server`` or HTTP/2 vision pool while user speaks."""
+        ok, warmed = await _v37.warm_start_vision_client(self.config, self._visual_planner)
+        if warmed is not None and self._visual_planner is None and not self._planner_explicit:
+            self._visual_planner = warmed
+        return ok
 
     async def close(self) -> None:
         self.speculative_capture.clear()
@@ -231,11 +243,7 @@ class LiveAgentLoop:
                     snap = prune_ax_snapshot("\n".join(lines), max_tokens=self.config.mcp.max_ax_tokens, max_nodes=self.config.mcp.max_tree_nodes)
                     bounds = node_bounds or [e.bounds for e in snap.elements.values() if e.bounds is not None]
                     self.last_observed_bounds = bounds
-                    return ObservationSnapshot(
-                        source="ax", snapshot=snap, bounds=bounds,
-                        observation_ms=(time.perf_counter() - t0) * 1000.0,
-                        owner_app=probe.active_app or None, owner_pid=None,
-                    )
+                    return ObservationSnapshot(source="ax", snapshot=snap, bounds=bounds, observation_ms=(time.perf_counter() - t0) * 1000.0, owner_app=probe.active_app or None, owner_pid=None)
         use_playwright = prefer_browser or (self._is_browser_probe(probe) and self.config.mcp.browser_mode in {"extension", "cdp"})
         if use_playwright and (pw := await self._ensure_playwright()) is not None:
             with contextlib.suppress(Exception):
@@ -269,15 +277,9 @@ class LiveAgentLoop:
                     state = await ocu.get_app_state(target_app)
                     if target_pid is None:
                         target_pid = _extract_pid(state.raw.structured_content)
-                    bounds = list(state.bounds) + [
-                        e.bounds for e in state.snapshot.elements.values() if e.bounds is not None
-                    ]
+                    bounds = list(state.bounds) + [e.bounds for e in state.snapshot.elements.values() if e.bounds is not None]
                     self.last_observed_bounds = bounds
-                    return ObservationSnapshot(
-                        source="ax", snapshot=state.snapshot, bounds=bounds,
-                        observation_ms=(time.perf_counter() - t0) * 1000.0,
-                        owner_app=target_app, owner_pid=target_pid,
-                    )
+                    return ObservationSnapshot(source="ax", snapshot=state.snapshot, bounds=bounds, observation_ms=(time.perf_counter() - t0) * 1000.0, owner_app=target_app, owner_pid=target_pid)
         fallback_text = f"App: {probe.active_app or 'unknown'}\nWindow: {probe.active_window_title or 'unknown'}\nURL: {probe.active_url or 'none'}"
         snap = prune_ax_snapshot(fallback_text, max_tokens=self.config.mcp.max_ax_tokens)
         return ObservationSnapshot(source="empty", snapshot=snap, bounds=[], observation_ms=(time.perf_counter() - t0) * 1000.0, owner_app=probe.active_app or None, owner_pid=None)
@@ -320,35 +322,42 @@ class LiveAgentLoop:
         eff_filler = self._form_filler if (self._form_filler_explicit or (not (self._planner_explicit or self._visual_planner_explicit) and self._is_browser_probe(probe))) else None
         form_res, goal = await run_command_form_stage(
             utterance, goal, probe=probe, browser_bridge=self.browser_bridge, adapter=self._adapter,
-            form_filler=eff_filler, safety=self.config.safety, dry_run=(mode == ev.ExecutionMode.DRY_RUN),
+            form_filler=eff_filler, safety=self.config.safety, dry_run=(mode == ev.ExecutionMode.DRY_RUN), emit=self._emit,
         )
         if form_res is not None:
             return form_res
 
         # Turbo Browser Mode: try zero-screenshot loopback MV3 DOM bridge first on browser tabs.
-        if self.browser_bridge is not None and self.browser_bridge.is_connected and mode != ev.ExecutionMode.DRY_RUN and self._is_browser_probe(probe):
+        if (
+            self.browser_bridge is not None and self.browser_bridge.is_connected
+            and mode != ev.ExecutionMode.DRY_RUN and self._is_browser_probe(probe)
+            and not _utterance_targets_other_app(utterance, probe)
+        ):
             with contextlib.suppress(Exception):
                 fast_dom = await self.browser_bridge.try_fast_browser_goal(utterance, probe, safety=self.config.safety, adapter=self._adapter)
                 if fast_dom is not None:
                     dom_ok, dom_msg = fast_dom
                     return AgentRunResult(status="ok" if dom_ok else "blocked", message=dom_msg, tier=ev.ExecutionTier.TIER2, steps_taken=1, history=[dom_msg])
 
-        # System-1 Direct-Hit Resolver (20-60 ms, 0 VLM calls) + 3-Level Foveated Escalation.
+        # System-1 Direct-Hit Resolver (0 ms) + Spatial Anchor Crop + 0-Image Text-Only G-Buffer Planning.
+        use_vision = self.config.vision.enabled or self._visual_planner_explicit
         v37_esc = None
         if not self._planner_explicit and (self.win_native_rpc is not None or self.desktop_gbuffer.snapshot().elements):
+            sys1 = self._system1_planner or (self._visual_planner if (use_vision and isinstance(self._visual_planner, VisualPlannerClient)) else None)
             dh_res, v37_esc = await _v37.try_direct_hit_stage(
                 utterance, probe, gbuffer=self.desktop_gbuffer, resolver=self.direct_hit_resolver, config=self.config,
-                adapter=self._adapter, win_native_rpc=self.win_native_rpc, mode=mode, human_approved=human_approved, emit=self._emit,
+                adapter=self._adapter, win_native_rpc=self.win_native_rpc, mode=mode, human_approved=human_approved,
+                emit=self._emit, system1_planner=sys1,
             )
             if dh_res is not None:
                 return dh_res
 
-        v_planner = self._visual_planner
-        if v_planner is None and not self._planner_explicit:
+        v_planner = self._visual_planner if use_vision else None
+        if use_vision and v_planner is None and not self._planner_explicit:
             v_planner = build_visual_planner_client(self.config, probe_local=True)
             if v_planner is not None:
                 self._visual_planner = v_planner
-        if v_planner is not None:
+        if use_vision and v_planner is not None:
             return await run_visual_task(
                 goal, probe, visual_planner=v_planner, config=self.config, mode=mode, max_steps=self.max_steps,
                 observe_fn=self.observe, adapter=self._adapter, change_gate=self.change_gate, telemetry=self.telemetry,
@@ -375,10 +384,7 @@ class LiveAgentLoop:
                     current_goal = self.steerer.build_updated_goal() or goal
                     outcome = await planner.plan_step(current_goal, obs.snapshot.text, history=history)
                 except PlannerLlmError as exc:
-                    return AgentRunResult(
-                        status="error", message=scrub_secrets(f"Planner LLM unavailable: {exc}"),
-                        tier=last_tier, steps_taken=step_idx - 1, history=history,
-                    )
+                    return AgentRunResult(status="error", message=scrub_secrets(f"Planner LLM unavailable: {exc}"), tier=last_tier, steps_taken=step_idx - 1, history=history)
                 inference_ms = (time.perf_counter() - t_inf0) * 1000.0
                 step = outcome.step
 
@@ -398,21 +404,12 @@ class LiveAgentLoop:
                 bounds = step.target_bounds or (elem.bounds if elem is not None else None)
                 label = (elem.label if elem and elem.label else step.target_ref or step.action)[:48]
                 if bounds is not None:
-                    self._emit(ev.OverlayHighlightEvent(
-                        target_id=f"step-{step_idx}", bounds=bounds,
-                        label=f"[dry-run] {label}" if mode == ev.ExecutionMode.DRY_RUN else label,
-                        step_index=step_idx, total_steps=self.max_steps,
-                        style="box" if step.action == "type" else "ring", ttl_ms=self.config.overlay.highlight_ttl_ms,
-                    ))
+                    self._emit(ev.OverlayHighlightEvent(target_id=f"step-{step_idx}", bounds=bounds, label=f"[dry-run] {label}" if mode == ev.ExecutionMode.DRY_RUN else label, step_index=step_idx, total_steps=self.max_steps, style="box" if step.action == "type" else "ring", ttl_ms=self.config.overlay.highlight_ttl_ms))
 
                 if step.text and _sg.is_denied_shell_text(step.text):
                     return AgentRunResult(status="blocked", message=f"Blocked by DENY_TEXT safety rule: {step.text[:60]}", tier=last_tier, steps_taken=step_idx, history=history)
 
-                needs_red = (
-                    step.is_destructive_ui
-                    or _sg.check_name_floor_override(elem.label if elem is not None else step.target_ref)
-                    or (self.config.safety.confirm_clipboard_paste and _sg.is_clipboard_paste_action(step.action, step.text))
-                )
+                needs_red = step.is_destructive_ui or _sg.check_name_floor_override(elem.label if elem is not None else step.target_ref) or (self.config.safety.confirm_clipboard_paste and _sg.is_clipboard_paste_action(step.action, step.text))
                 if needs_red and not human_approved:
                     return AgentRunResult(status="needs_confirmation", message=f"Confirm irreversible action: {step.action} {label}", tier=last_tier, steps_taken=step_idx - 1, history=history, pending_step=step, target_bounds=bounds)
 

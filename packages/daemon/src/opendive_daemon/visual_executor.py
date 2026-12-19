@@ -15,6 +15,7 @@ from PIL import Image
 
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v37_runtime_wiring as _v37
+from opendive_daemon import v38_overlay_feedback as _v38
 from opendive_daemon import verification as _ver
 from opendive_daemon.agent_backends import AgentRunResult, ObservationSnapshot
 from opendive_daemon.diag_log import log_diag
@@ -71,8 +72,8 @@ def _execute_visual_action(
     if act == "move":
         return (False, "Vision planner omitted (x, y) for move") if logical_xy is None else ((r := move_pointer(logical_xy[0], logical_xy[1])).ok, f"move {step.label or r.message}".strip() if r.ok else r.message)
     if act == "type":
-        if logical_xy is not None:
-            click_point(logical_xy[0], logical_xy[1])
+        if logical_xy is not None and not (click_res := click_point(logical_xy[0], logical_xy[1])).ok:
+            return (False, click_res.message)
         if adapter is None:
             return (False, "No OSAdapter available to type text")
         text, res = step.text or "", adapter.inject_text(step.text or "")
@@ -92,7 +93,7 @@ def _execute_visual_action(
         raw_url = step.text.strip()
         target_url = raw_url if raw_url.lower().startswith(("http://", "https://")) else f"https://{raw_url}"
         r = adapter.open_url(target_url)
-        log_diag(f"visual_open_url: url={target_url} ok={r.ok} msg={r.message}")
+        log_diag(f"visual_open_url: ok={r.ok}")
         return (r.ok, f"Opened {target_url}" if r.ok else r.message)
     if act == "focus_tab":
         return ((r := focus_browser_tab(step.text or step.label)).ok, r.message)
@@ -125,14 +126,15 @@ class VisualActionExecutor:
         self.last_mog_marks: tuple[Any, ...] = ()
         self.last_temporal_frames: list[Any] = []
         self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _execute_visual_action
-        self.max_recrop_retries, self.roi_size = max(0, int(max_recrop_retries)), max(16, int(roi_size))
-        self.batch_delay_s, self.step_delay_s = max(0.0, float(batch_delay_s)), max(0.0, float(step_delay_s))
-        self._supports_content_bounds, self._supports_temporal_frames = False, False
+        self.max_recrop_retries, self.roi_size, self.batch_delay_s, self.step_delay_s = max(0, int(max_recrop_retries)), max(16, int(roi_size)), max(0.0, float(batch_delay_s)), max(0.0, float(step_delay_s))
+        self._supports_content_bounds, self._supports_temporal_frames, self._supports_media_resolution = False, False, False
         with contextlib.suppress(TypeError, ValueError):
             fn = getattr(visual_planner, "plan_visual_step", None)
             params = inspect.signature(fn).parameters if callable(fn) else {}
             has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
-            self._supports_content_bounds, self._supports_temporal_frames = "content_bounds" in params or has_var_kw, "temporal_frames" in params or has_var_kw
+            self._supports_content_bounds, self._supports_temporal_frames, self._supports_media_resolution = (
+                "content_bounds" in params or has_var_kw, "temporal_frames" in params or has_var_kw, "media_resolution" in params or has_var_kw,
+            )
 
     def _active_app_name(self) -> str:
         with contextlib.suppress(Exception):
@@ -190,16 +192,19 @@ class VisualActionExecutor:
         is_stale = "epoch" in reason_str or "stale" in reason_str
         return self._record_gate_veto(status="aborted", message=f"Aborted by actuator gate: {reason_str}", outcome=_ver.OutcomeCode.TARGET_STALE if is_stale else _ver.OutcomeCode.NO_PERMISSION, reason=_ver.WhylineReasonCode.EPOCH_STALE if is_stale else _ver.WhylineReasonCode.UNKNOWN, detail=reason_str, evidence={"gate_reason": reason_str}, task_id=task_id, epoch=epoch, step_idx=step_idx, history=history)
 
-    def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None) -> Any:
+    def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None) -> Any:
         kw: dict[str, Any] = {"screenshot_png": frame_bytes, "ax_text": _v37.format_v37_visual_context(self.adapter, self.desktop_gbuffer, self.escalation), "history": list(history), "active_app": active_app, "image_mime": image_mime}
         if self._supports_content_bounds:
             kw["content_bounds"] = _vt.content_bounds_normalized(transform)
+        if media_resolution is not None and self._supports_media_resolution:
+            kw["media_resolution"] = media_resolution
         if temporal_frames and len(temporal_frames) >= 2:
             kw["temporal_frames" if self._supports_temporal_frames else "history"] = temporal_frames if self._supports_temporal_frames else [f"[Temporal context: {len(temporal_frames)} keyframes]", *kw["history"]]
         return self.visual_planner.plan_visual_step(goal, **kw)
 
-    async def _request_native_recrop(self, *, goal: str, probe: ContextProbe, base_img: Image.Image, norm_x: float, norm_y: float, transform: _vt.LetterboxTransform, history: list[str], reason_note: str) -> tuple[VisualPlanStep, _vt.LetterboxTransform]:
-        zoom_canvas, zoom_tx = _vt.crop_zoom_quadrant(base_img, norm_x, norm_y, transform)
+    async def _request_native_recrop(self, *, goal: str, probe: ContextProbe, base_img: Image.Image, norm_x: float, norm_y: float, transform: _vt.LetterboxTransform, history: list[str], reason_note: str, window_bounds: ScreenRect | None = None) -> tuple[VisualPlanStep, _vt.LetterboxTransform]:
+        rx, ry, aligned_tx = _v38.realign_recrop_transform(base_img, norm_x, norm_y, transform, window_bounds=window_bounds, canvas_size=self.config.vision.letterbox_size)
+        zoom_canvas, zoom_tx = _vt.crop_zoom_quadrant(base_img, rx, ry, aligned_tx)
         zoom_bytes, zoom_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(zoom_canvas, zoom_tx))
         outcome = await self._plan_step(goal, frame_bytes=zoom_bytes, history=[*history, reason_note], active_app=probe.active_app, image_mime=zoom_mime, transform=zoom_tx)
         return (outcome.steps[0] if outcome.steps else outcome.step, zoom_tx)
@@ -225,39 +230,39 @@ class VisualActionExecutor:
 
     async def _try_recrop_after_miss(
         self, *, goal: str, probe: ContextProbe, step: VisualPlanStep, active_transform: _vt.LetterboxTransform,
-        cur_img: Image.Image, step_idx: int, mode: ExecutionMode, human_approved: bool,
+        cur_img: Image.Image, cur_bounds: ScreenRect | None, step_idx: int, mode: ExecutionMode, human_approved: bool,
         task_id: str, epoch: int, recrop_attempt: int, abort_check: Callable[[], bool] | None,
         history: list[str], verified_major_clicks: dict[str, int],
-    ) -> tuple[AgentRunResult | None, Image.Image, bool, str]:
+    ) -> tuple[AgentRunResult | None, Image.Image, ScreenRect | None, bool, str]:
         assert step.x is not None and step.y is not None
         if (veto := self._check_control_gates(step=step, step_idx=step_idx, task_id=task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
-            return (veto, cur_img, False, "")
-        retry_step, zoom_tx = await self._request_native_recrop(goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform, history=history, reason_note="Previous click produced no visual change; zoomed 2x2 native recrop around target.")
+            return (veto, cur_img, cur_bounds, False, "")
+        retry_step, zoom_tx = await self._request_native_recrop(goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform, history=history, reason_note="Previous click produced no visual change; zoomed 2x2 native recrop around target.", window_bounds=cur_bounds)
         if retry_step.action == "done":
-            return (AgentRunResult(status="ok", message=retry_step.text or retry_step.reasoning or "Done", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img, False, "")
+            return (AgentRunResult(status="ok", message=retry_step.text or retry_step.reasoning or "Done", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img, cur_bounds, False, "")
         r_xy, r_bounds = None, None
         if retry_step.x is not None and retry_step.y is not None:
             try:
                 rpt = _vt.unmap_normalized_point(retry_step.x, retry_step.y, zoom_tx, strict_content_bounds=True)
             except _vt.OutOfContentBoundsError as exc:
                 self._record_oob(exc, task_id, epoch, step_idx, recrop_attempt)
-                return (None, cur_img, False, "")
-            r_xy, r_bounds = (rpt.x, rpt.y), ScreenRect(x=max(0.0, rpt.x - 18.0), y=max(0.0, rpt.y - 18.0), width=36.0, height=36.0)
+                return (None, cur_img, cur_bounds, False, "")
+            r_xy, r_bounds = (rpt.x, rpt.y), ScreenRect(x=rpt.x - 18.0, y=rpt.y - 18.0, width=36.0, height=36.0)
         for early in (self._check_safety(retry_step, step_idx=step_idx, mode=mode, human_approved=human_approved, history=history, target_bounds=r_bounds), self._check_control_gates(step=retry_step, step_idx=step_idx, task_id=task_id, epoch=epoch, abort_check=abort_check, history=history)):
             if early is not None:
-                return (early, cur_img, False, "")
+                return (early, cur_img, cur_bounds, False, "")
         r_ok, r_desc = await asyncio.to_thread(self._action_runner, retry_step, logical_xy=r_xy, adapter=self.adapter, abort_check=abort_check)
         history.append(f"[recrop] {r_desc}")
         if not r_ok:
             self.outcome_ledger.record(_ver.OutcomeCode.TOOL_ERROR, task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", detail=r_desc)
-            return (AgentRunResult(status="error", message=r_desc, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img, False, "")
+            return (AgentRunResult(status="error", message=r_desc, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img, cur_bounds, False, "")
         if self.batch_delay_s > 0:
             await asyncio.sleep(self.batch_delay_s)
         retry_cap, retry_img = self._capture_screen()
         _, r_major, r_note = self._verify_and_record(before_img=cur_img, after_cap=retry_cap, after_img=retry_img, logical_xy=r_xy, task_id=task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_attempt)
         history[-1] = f"{history[-1]} {r_note}"
         rec_hit, rec_lbl = self._record_major_click(retry_step, step.label, r_major, verified_major_clicks, history)
-        return (None, retry_img, rec_hit, rec_lbl)
+        return (None, retry_img, retry_cap.window_bounds, rec_hit, rec_lbl)
 
     async def run(
         self, goal: str, probe: ContextProbe, *, mode: ExecutionMode = ExecutionMode.BACKGROUND,
@@ -282,35 +287,37 @@ class VisualActionExecutor:
                 prev_nav_action, step_pre_app, step_may_shift = False, "", False
                 t_step = time.perf_counter()
                 self._emit(_ev.StatusUpdateEvent(phase="seeing", detail=f"Seeing {probe.active_app or 'screen'}…", step_index=step_idx, total_steps=max_steps))
-                prefetched = self.speculative_capture.consume_fresh() if (step_idx == 1 and self.speculative_capture is not None) else None
+                prefetched = (await self.speculative_capture.consume_fresh_async() if hasattr(self.speculative_capture, "consume_fresh_async") else self.speculative_capture.consume_fresh()) if (step_idx == 1 and self.speculative_capture is not None) else None
                 if prefetched is not None:
-                    captured, base_img, transform = prefetched.captured, prefetched.base_img, prefetched.transform
-                    frame_bytes, image_mime = prefetched.frame_bytes, prefetched.image_mime
+                    captured, base_img = prefetched.captured, prefetched.base_img
                     self.last_mog_marks = tuple(prefetched.mog_marks) if prefetched.mog_marks else _v36.ground_and_overlay_v36(base_img, self.mog_grounder)[1]
-                    self.change_gate.check(base_img, window_bounds=captured.window_bounds)
                 else:
                     captured, base_img = self._capture_screen()
-                    self.change_gate.check(base_img, window_bounds=captured.window_bounds)
+                self.change_gate.check(base_img, window_bounds=captured.window_bounds)
+                _v38.emit_action_animation(self._emit, "seeing", window_bounds=captured.window_bounds, label=probe.active_app or "screen", target_id=f"vis-see-{step_idx}", step_index=step_idx, total_steps=max_steps)
+                fov = _v37.prepare_foveated_step_frame(base_img, captured, self.config, escalation=self.escalation, encode_fn=self._encode_frame) if step_idx == 1 else None
+                media_res: str | None = "low" if fov is not None else None
+                if fov is not None:
+                    frame_bytes, image_mime, transform = fov
+                elif prefetched is not None:
+                    frame_bytes, image_mime, transform = prefetched.frame_bytes, prefetched.image_mime, prefetched.transform
+                else:
                     vlm_src, marks = _v36.ground_and_overlay_v36(base_img, self.mog_grounder)
-                    if marks:
-                        self.last_mog_marks = marks
+                    self.last_mog_marks = marks or self.last_mog_marks
                     padded, transform = _vt.letterbox_pad_image(vlm_src, canvas_size=self.config.vision.letterbox_size, window_bounds=captured.window_bounds)
                     frame_bytes, image_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(padded, transform))
-                if step_idx == 1 and (fov := _v37.prepare_foveated_step_frame(base_img, captured, self.config, escalation=self.escalation, encode_fn=self._encode_frame)) is not None:
-                    frame_bytes, image_mime, transform = fov
                 t_frames = _v36.select_temporal_frames_v36(self.keyframe_ring, goal) if step_idx == 1 else []
-                if len(t_frames) >= 2:
-                    self.last_temporal_frames = t_frames
+                self.last_temporal_frames = t_frames if len(t_frames) >= 2 else self.last_temporal_frames
                 obs_ms, t_inf0 = (time.perf_counter() - t_step) * 1000.0, time.perf_counter()
                 try:
                     live_app = self._active_app_name() or probe.active_app
-                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=history, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None)
+                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=history, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res)
                 except Exception as exc:
                     return AgentRunResult(status="error", message=scrub_secrets(f"Visual planner failed: {exc}"), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 inf_ms = (time.perf_counter() - t_inf0) * 1000.0
                 batch = outcome.steps if outcome.steps else (outcome.step,)
                 log_diag(f"visual_step: step={step_idx} obs_ms={obs_ms:.0f} inf_ms={inf_ms:.0f} kb={len(frame_bytes)//1024} provider={outcome.provider} act={batch[0].action}")
-                recrop_used, cur_img, post_click_settle = 0, base_img, False
+                recrop_used, cur_img, cur_bounds, post_click_settle = 0, base_img, captured.window_bounds, False
 
                 for b_idx, raw_step in enumerate(batch):
                     step, active_transform = raw_step, transform
@@ -319,8 +326,7 @@ class VisualActionExecutor:
                     if step.action == "done":
                         return AgentRunResult(status="ok", message=step.text or step.reasoning or "Done", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
                     if step.action == "ask_user":
-                        question = step.text or step.reasoning or "Needs user input"
-                        return AgentRunResult(status="ask_user", message=question, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history, question_options=_extract_question_options(step))
+                        return AgentRunResult(status="ask_user", message=step.text or step.reasoning or "Needs user input", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history, question_options=_extract_question_options(step))
                     if step.action == "wait":
                         prev_step_was_major_click = False
                         await asyncio.sleep(0.5)
@@ -345,10 +351,7 @@ class VisualActionExecutor:
                             recrop_used += 1
                             if (veto := self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
                                 return veto
-                            step, active_transform = await self._request_native_recrop(
-                                goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform,
-                                history=history, reason_note="Previous point landed in letterbox padding; zoomed native 2x2 content quadrant.",
-                            )
+                            step, active_transform = await self._request_native_recrop(goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform, history=history, reason_note="Previous point landed in letterbox padding; zoomed native 2x2 content quadrant.", window_bounds=cur_bounds)
                             if step.action == "done":
                                 return AgentRunResult(status="ok", message=step.text or step.reasoning or "Done", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
                             if step.x is not None and step.y is not None:
@@ -360,15 +363,13 @@ class VisualActionExecutor:
                                     history.append(f"Rejected recropped out-of-content point ({exc2.norm_x:.1f}, {exc2.norm_y:.1f})")
                                     continue
 
-                    target_bounds = ScreenRect(x=max(0.0, logical_xy[0] - 18.0), y=max(0.0, logical_xy[1] - 18.0), width=36.0, height=36.0) if logical_xy is not None else None
-                    if target_bounds is not None:
-                        is_click = step.action in _RECROP_CLICK_ACTIONS
-                        self._emit(_ev.OverlayHighlightEvent(target_id=f"vis-{step_idx}-{b_idx}", bounds=target_bounds, label=f"[dry-run] {step.label or step.action}" if mode == ExecutionMode.DRY_RUN else (step.label or step.action), step_index=step_idx, total_steps=max_steps, style="preview" if is_click else ("box" if step.action == "type" else "ring"), ttl_ms=(0 if mode == ExecutionMode.DRY_RUN else 180) if is_click else self.config.overlay.highlight_ttl_ms))
+                    target_bounds = ScreenRect(x=logical_xy[0] - 18.0, y=logical_xy[1] - 18.0, width=36.0, height=36.0) if logical_xy is not None else None
+                    _v38.emit_action_animation(self._emit, step.action, bounds=target_bounds, logical_xy=logical_xy, window_bounds=cur_bounds, label=(step.text or step.label or step.action) if step.action == "window_manage" else (step.label or step.text or step.action), direction=step.direction, target_id=f"vis-{step_idx}-{b_idx}", step_index=step_idx, total_steps=max_steps, dry_run=(mode == ExecutionMode.DRY_RUN))
                     for early in (self._check_safety(step, step_idx=step_idx, mode=mode, human_approved=human_approved, history=history, target_bounds=target_bounds), self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)):
                         if early is not None:
                             return early
 
-                    if logical_xy is not None and (sv := _v37.verify_visual_click_stencil(cur_img, logical_xy, action=step.action, window_bounds=captured.window_bounds, config=self.config, win_native_rpc=self.win_native_rpc, capture_fn=self._stencil_capture_fn)) is not None and not sv.passed:
+                    if logical_xy is not None and (sv := _v37.verify_visual_click_stencil(cur_img, logical_xy, action=step.action, window_bounds=cur_bounds, config=self.config, win_native_rpc=self.win_native_rpc, capture_fn=self._stencil_capture_fn)) is not None and not sv.passed:
                         history.append(f"[STENCIL DRIFT (l1={sv.l1_drift:.2f}): target shifted before click — re-planning]")
                         break
                     self._emit(_ev.StatusUpdateEvent(phase="acting", detail=f"{step.action.replace('_', ' ').title()} {step.label or step.text or ''}".strip(), step_index=step_idx, total_steps=max_steps))
@@ -392,13 +393,13 @@ class VisualActionExecutor:
                         after_cap, after_img = self._capture_screen()
                         changed, major_jump, note = self._verify_and_record(before_img=cur_img, after_cap=after_cap, after_img=after_img, logical_xy=logical_xy, task_id=resolved_task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_used)
                         history[-1] = f"{history[-1]} {note}"
-                        cur_img = after_img
+                        cur_img, cur_bounds = after_img, after_cap.window_bounds
                         hit_major, hit_lbl = self._record_major_click(step, "", major_jump, verified_major_clicks, history)
                         if hit_major:
                             prev_step_was_major_click, last_verified_label = True, hit_lbl
                         elif not changed and step.action in _RECROP_CLICK_ACTIONS and step.x is not None and step.y is not None and recrop_used < self.max_recrop_retries:
                             recrop_used += 1
-                            early, cur_img, rec_hit, rec_lbl = await self._try_recrop_after_miss(goal=goal, probe=probe, step=step, active_transform=active_transform, cur_img=cur_img, step_idx=step_idx, mode=mode, human_approved=human_approved, task_id=resolved_task_id, epoch=epoch, recrop_attempt=recrop_used, abort_check=abort_check, history=history, verified_major_clicks=verified_major_clicks)
+                            early, cur_img, cur_bounds, rec_hit, rec_lbl = await self._try_recrop_after_miss(goal=goal, probe=probe, step=step, active_transform=active_transform, cur_img=cur_img, cur_bounds=cur_bounds, step_idx=step_idx, mode=mode, human_approved=human_approved, task_id=resolved_task_id, epoch=epoch, recrop_attempt=recrop_used, abort_check=abort_check, history=history, verified_major_clicks=verified_major_clicks)
                             if early is not None:
                                 return early
                             if rec_hit:

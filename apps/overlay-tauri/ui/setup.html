@@ -183,7 +183,10 @@
                 <span class="field-label">Step 1 — Pick Your Complex-Screen Vision Brain (Everyday Commands Always Stay 100% Local)</span>
                 <span class="badge ok" id="vision-choice-badge">Auto</span>
               </div>
-              <small class="muted">OpenDive cascades automatically: Local shortcuts &amp; Browser DOM (~0 ms, free) → Local AI (if running) → your chosen Vision Brain below.</small>
+              <div class="speed-note" id="system1-speed-note">
+                <span class="speed-tag mono">v3.8 SPEED</span>
+                <span><strong>Direct clicks use 0-VRAM OS OCR (~230 ms, $0)</strong> → <strong>Gemini Helium</strong> (or Astra) handles complex visual steps automatically using your Google AI Pro/Ultra credits (or API key).</span>
+              </div>
               <div class="vision-grid" id="vision-grid"></div>
               <div class="field" id="secrets-byom" hidden>
                 <div class="secrets-box">
@@ -207,7 +210,7 @@
                   <strong>Monthly API credits</strong> — Pro $10 · Ultra $40–$100 (USD).
                   Sign in with your Pro/Ultra Gmail at Google AI Studio → Claim monthly credits, enable Auto-apply (first-time Prepay billing needs a one-time $5 deposit; Google spends monthly credits first), then copy your Paid API key.<br>
                   <strong>Screenshot privacy</strong> — Google doesn’t train on screenshots sent through a Paid project. Free-tier screenshots may be used for training.
-                  <div class="footer-actions" style="margin-top:8px; flex-wrap:wrap;">
+                  <div class="footer-actions mt-8 wrap-actions">
                     <button id="btn-open-gemini-credits" class="btn-secondary" type="button">Get credits here (AI Studio) ↗</button>
                     <button id="btn-open-gemini-apikey" class="btn-secondary" type="button">Get API key ↗</button>
                   </div>
@@ -244,20 +247,35 @@
               <span class="badge ok" id="bridge-pair-badge">Already on your PC</span>
             </div>
             <p class="muted">
-              No Chrome Web Store download needed — the extension is already bundled inside your OpenDive folder for ~50 ms DOM clicks.
+              No Chrome Web Store download needed — bundled locally in your OpenDive folder for ~50 ms DOM clicks. Follow these 3 quick steps:
             </p>
-            <div class="drive-box">
-              <div class="step-line"><strong>1.</strong> Open <code>chrome://extensions</code> (or <code>brave://extensions</code> / <code>edge://extensions</code>) and turn on <strong>Developer mode</strong> (top right).</div>
-              <div class="step-line"><strong>2.</strong> Click <strong>Load unpacked</strong> and select this bundled folder:</div>
-              <code class="mono path-pill" id="bridge-ext-path">apps/browser-extension</code>
-              <div class="footer-actions" style="flex-wrap:wrap;">
-                <button id="btn-open-ext-folder" class="btn-secondary" type="button">Open Extension Folder ↗</button>
-                <button id="btn-copy-ext-path" class="btn-secondary" type="button">Copy Folder Path</button>
+            <div class="drive-box micro-guide" id="browser-install-steps">
+              <div class="guide-step" data-guide-step="1">
+                <span class="step-num mono">01</span>
+                <div class="step-body">
+                  <div class="step-line">Open <code>brave://extensions</code> or <code>chrome://extensions</code> and enable <strong>Developer mode</strong> (top right).</div>
+                </div>
               </div>
-              <div class="step-line" style="margin-top:4px;"><strong>3.</strong> Click the OpenDive extension icon in your browser toolbar, paste your pairing token below, and click <strong>Save &amp; Pair</strong>:</div>
-              <div class="footer-actions" style="align-items:center; flex-wrap:wrap;">
-                <button id="btn-copy-bridge-token" class="btn-secondary" type="button">Copy Pairing Token</button>
-                <span class="muted mono" id="bridge-token-status">Loopback 127.0.0.1 · CSWSH-hardened 256-bit token</span>
+              <div class="guide-step" data-guide-step="2">
+                <span class="step-num mono">02</span>
+                <div class="step-body">
+                  <div class="step-line">Click <strong>Load unpacked</strong> → select <code>apps/browser-extension</code> inside your OpenDive folder:</div>
+                  <code class="mono path-pill" id="bridge-ext-path">apps/browser-extension</code>
+                  <div class="footer-actions wrap-actions">
+                    <button id="btn-open-ext-folder" class="btn-secondary" type="button">Open Extension Folder ↗</button>
+                    <button id="btn-copy-ext-path" class="btn-secondary" type="button">Copy Folder Path</button>
+                  </div>
+                </div>
+              </div>
+              <div class="guide-step" data-guide-step="3">
+                <span class="step-num mono">03</span>
+                <div class="step-body">
+                  <div class="step-line">Paste the pairing token below (<strong>Copy Pairing Token</strong> button) into the extension popup and click <strong>Save &amp; Pair</strong>:</div>
+                  <div class="footer-actions wrap-actions align-center">
+                    <button id="btn-copy-bridge-token" class="btn-secondary" type="button">Copy Pairing Token</button>
+                    <span class="muted mono" id="bridge-token-status">Loopback 127.0.0.1 · CSWSH-hardened 256-bit token</span>
+                  </div>
+                </div>
               </div>
             </div>
           </section>
@@ -293,7 +311,7 @@
 
             <div class="drive-box" id="tab-advanced">
               <div class="panel-head">
-                <strong style="font-size:13px;" id="h-frontier">Backup Cloud Safety Net (Only for 100% Local AI)</strong>
+                <strong class="section-title-sm" id="h-frontier">Backup Cloud Safety Net (Only for 100% Local AI)</strong>
                 <span class="badge" id="frontier-badge">Off ($0)</span>
               </div>
               <p class="muted">
@@ -323,25 +341,25 @@
               </div>
               <label class="check-row" id="ocu-row">
                 <input type="checkbox" id="chk-ocu">
-                <span id="ocu-label">Also install <code>open-computer-use</code> (<code>ocu</code>) desktop control MCP via npm</span>
+                <span class="check-row-label" id="ocu-label">Also install <code>open-computer-use</code> (<code>ocu</code>) desktop control MCP via npm</span>
                 <span class="badge" id="ocu-badge">Checking…</span>
               </label>
               <div id="redactor-box">
                 <label class="check-row" id="redactor-row">
                   <input type="checkbox" id="chk-redactor">
-                  <span>Enable BYO Local Visual Privacy Redactor (e.g. Blink-4.3M ONNX — optional, advanced)</span>
+                  <span class="check-row-label">Enable BYO Local Visual Privacy Redactor (e.g. Blink-4.3M ONNX — optional, advanced)</span>
                   <span class="badge" id="redactor-badge">Off</span>
                 </label>
                 <div id="redactor-options" hidden>
-                  <label class="field" style="margin-top:8px;">
+                  <label class="field mt-8">
                     <span class="field-label">BYO ONNX Weights Folder (drop your own <code>.onnx</code> files here)</span>
                     <input id="redactor-dir-input" type="text" placeholder="e.g. E:\OpenDive\models\visual_redactor" autocomplete="off">
                   </label>
                   <label class="check-row" id="relax-blindfold-row">
                     <input type="checkbox" id="chk-relax-blindfold">
-                    <span>Relax Blindfold on personal tabs when local redactor weights are loaded (RED confirmations &amp; kill switches stay ON)</span>
+                    <span class="check-row-label">Relax Blindfold on personal tabs when local redactor weights are loaded (RED confirmations &amp; kill switches stay ON)</span>
                   </label>
-                  <div class="note-banner warn" id="redactor-note" style="margin-top:8px;">
+                  <div class="note-banner warn mt-8" id="redactor-note">
                     <strong>Third-party BYO model (at your own risk):</strong> OpenDive bundles zero proprietary weights. Fail-closed: if weights are missing or fail to load, full Blindfold stays ON.
                   </div>
                 </div>
@@ -376,5 +394,6 @@
     </footer>
   </div>
   <script src="./js/setup.js"></script>
+  <script src="./js/setup_polish.js"></script>
 </body>
 </html>

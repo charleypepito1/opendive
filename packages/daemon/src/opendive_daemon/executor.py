@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, Literal
 
 from opendive_os import (
     AdapterResult,
@@ -17,7 +20,7 @@ from opendive_os import (
 )
 from opendive_protocol.actions import ActionKind, ActionPlan, MacrosFile, PlannedStep
 from opendive_protocol.config import OpenDiveConfig, load_config, load_macros
-from opendive_protocol.events import TriggerSource
+from opendive_protocol.events import OverlayHighlightEvent, ScreenRect, TriggerSource
 from opendive_router import (
     looks_like_app_launch,
     match_fastpath,
@@ -58,6 +61,58 @@ _WINDOW_ALIASES: dict[str, WindowCommand] = {
     "tile_right": WindowCommand.TILE_RIGHT,
     "close": WindowCommand.CLOSE,
 }
+
+_DEFAULT_VIEWPORT_RECT = ScreenRect(x=0.0, y=0.0, width=1280.0, height=800.0)
+_DEFAULT_TYPE_RECT = ScreenRect(x=440.0, y=340.0, width=400.0, height=36.0)
+_KineticStyle = Literal["scroll_down", "scroll_up", "slow_scroll", "window_manage", "focus", "type"]
+
+
+def _emit_step_animation(
+    step: PlannedStep, *, step_idx: int, total_steps: int, emit: Callable[[Any], None] | None
+) -> None:
+    """Emit a Zero-Blue Bone Plate kinetic overlay cue for Tier-0 / Tier-1.5 fast-path steps."""
+    if emit is None:
+        return
+    style: _KineticStyle | None = None
+    label = step.target or step.summary
+    bounds = step.target_bounds or _DEFAULT_VIEWPORT_RECT
+
+    if step.kind == ActionKind.OPEN_APP:
+        style, label = "focus", str(step.params.get("app_name") or step.target or "Open")
+    elif step.kind == ActionKind.FOCUS_WINDOW:
+        style = "focus"
+        label = str(step.params.get("tab_query") or step.params.get("app_name") or step.target or "Focus")
+    elif step.kind == ActionKind.DICTATE_TEXT:
+        style, label, bounds = "type", "Type", step.target_bounds or _DEFAULT_TYPE_RECT
+    elif step.kind == ActionKind.WINDOW_MANAGE:
+        raw_cmd = str(step.params.get("command") or step.target).strip().lower()
+        if raw_cmd == "scroll":
+            direction = str(step.params.get("direction") or step.target or "down").strip().lower()
+            style, label = ("scroll_up" if direction == "up" else "scroll_down"), f"Scroll {direction}"
+        elif raw_cmd == "slow_scroll":
+            direction = str(step.params.get("direction") or step.target or "down").strip().lower()
+            style, label = "slow_scroll", f"Slow-scroll {direction}"
+        elif raw_cmd == "scroll_top":
+            style, label = "scroll_up", "Scroll up"
+        elif raw_cmd == "scroll_bottom":
+            style, label = "scroll_down", "Scroll down"
+        elif raw_cmd in _WINDOW_ALIASES:
+            style = "focus" if _WINDOW_ALIASES[raw_cmd] == WindowCommand.FOCUS else "window_manage"
+            label = raw_cmd
+
+    if style is None:
+        return
+    with contextlib.suppress(Exception):
+        emit(
+            OverlayHighlightEvent(
+                target_id=f"tier0-{style}-{step_idx}",
+                bounds=bounds,
+                label=label,
+                step_index=step_idx,
+                total_steps=max(1, total_steps),
+                style=style,
+            )
+        )
 
 
 def _execute_step(step: PlannedStep, adapter: OSAdapter) -> AdapterResult:
@@ -190,6 +245,9 @@ def execute_plan(
     plan: ActionPlan,
     adapter: OSAdapter | None,
     dry_run: bool = False,
+    *,
+    on_event: Callable[[Any], None] | None = None,
+    emit: Callable[[Any], None] | None = None,
 ) -> AdapterResult:
     """Execute a Tier-0/1/1.5 ``ActionPlan`` via ``OSAdapter`` (no-op when ``dry_run=True``)."""
     if dry_run:
@@ -224,8 +282,11 @@ def execute_plan(
             message="An OSAdapter instance is required when dry_run=False",
         )
 
+    sink = emit or on_event
     last_result = AdapterResult(ok=True, code="ok", message=plan.summary)
-    for step in plan.steps:
+    total = len(plan.steps)
+    for idx, step in enumerate(plan.steps, start=1):
+        _emit_step_animation(step, step_idx=idx, total_steps=total, emit=sink)
         last_result = _execute_step(step, adapter)
         if not last_result.ok:
             return last_result
@@ -276,6 +337,8 @@ def run_exec(
     macros_path: Path | None = None,
     config_path: Path | None = None,
     adapter: OSAdapter | None = None,
+    on_event: Callable[[Any], None] | None = None,
+    emit: Callable[[Any], None] | None = None,
 ) -> tuple[int, str]:
     """Route and execute a single utterance through Tier-0 / Tier-1.5 fast-paths."""
     t0 = time.perf_counter()
@@ -332,7 +395,7 @@ def run_exec(
     if not dry_run and resolved_adapter is None:
         resolved_adapter = get_os_adapter()
 
-    result = execute_plan(plan, resolved_adapter, dry_run=dry_run)
+    result = execute_plan(plan, resolved_adapter, dry_run=dry_run, on_event=on_event, emit=emit)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
     if as_json:

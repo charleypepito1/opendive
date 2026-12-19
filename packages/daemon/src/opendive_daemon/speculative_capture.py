@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import io
 import threading
@@ -267,16 +268,9 @@ class SpeculativeCaptureBuffer:
                     )
                 else:
                     captured = capture_fn()
-                    if self.keyframe_ring is not None:
-                        b = captured.window_bounds
-                        with contextlib.suppress(Exception):
-                            self.keyframe_ring.push_live(
-                                captured.image,
-                                trigger_event="speech_onset",
-                                app_id=app_name,
-                                logical_bounds=(b.x, b.y, b.width, b.height),
-                                timestamp=self._clock(),
-                            )
+                    with self._lock:
+                        if self._generation != gen:
+                            return
                     prepared = prepare_visual_frame(
                         captured,
                         config,
@@ -287,9 +281,25 @@ class SpeculativeCaptureBuffer:
                         from_ring=False,
                         clock=self._clock,
                     )
-                with self._lock:
-                    if self._generation == gen:
+                    with self._lock:
+                        if self._generation != gen:
+                            return
+                        if self.keyframe_ring is not None:
+                            b = prepared.captured.window_bounds
+                            with contextlib.suppress(Exception):
+                                self.keyframe_ring.push_live(
+                                    prepared.base_img,
+                                    trigger_event="speech_onset",
+                                    app_id=app_name,
+                                    logical_bounds=(b.x, b.y, b.width, b.height),
+                                    timestamp=prepared.captured_at,
+                                )
                         self._frame = prepared
+                    return
+                with self._lock:
+                    if self._generation != gen:
+                        return
+                    self._frame = prepared
             except Exception:
                 pass
             finally:
@@ -320,6 +330,15 @@ class SpeculativeCaptureBuffer:
         if max_age_s <= 0.0 or (self._clock() - frame.captured_at) > max_age_s:
             return None
         return frame
+
+    async def consume_fresh_async(
+        self,
+        *,
+        max_age_s: float = 8.0,
+        wait_s: float = 0.6,
+    ) -> PrefetchedVisualFrame | None:
+        """Non-blocking async wrapper around ``consume_fresh`` so callers never stall the event loop."""
+        return await asyncio.to_thread(self.consume_fresh, max_age_s=max_age_s, wait_s=wait_s)
 
     def clear(self) -> None:
         """Discard any cached or in-flight speculative frame immediately."""

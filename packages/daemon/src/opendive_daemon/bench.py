@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import importlib
 import json
@@ -22,6 +23,11 @@ from opendive_audio.warm_stt import (
     find_whisper_server_binary,
 )
 from opendive_audio.whisper_stt import find_whisper_cli_and_model
+from opendive_daemon.bench_v38 import (
+    LEGACY_BASELINE_MS,
+    format_v38_bench_table,
+    run_v38_perception_benchmark,
+)
 from opendive_daemon.hardware_probe import probe_gpu_info
 from opendive_mcp.vision_helpers import image_to_jpeg_bytes
 from opendive_mcp.vision_tier3 import image_to_png_bytes, letterbox_pad_image
@@ -31,6 +37,7 @@ from opendive_protocol.config import OpenDiveConfig
 from opendive_protocol.events import TriggerSource
 from opendive_router import match_fastpath
 
+BenchMode = Literal["all", "v2", "perception"]
 BenchStatus = Literal["measured", "missing"]
 COLD_MIC_BUDGET_MS = 100.0
 
@@ -217,8 +224,12 @@ def run_benchmark(
     iterations: int = 20,
     probe_live_stt: bool = False,
     probe_mic: bool = False,
+    mode: BenchMode = "all",
 ) -> dict[str, Any]:
-    """Measure local bilingual Tier-0 routing, JPEG vs PNG encoding, STT readiness/bench, and cold mic open."""
+    """Measure local bilingual Tier-0 routing, JPEG vs PNG encoding, STT readiness/bench, cold mic open, and v3.8 perception."""
+    if mode == "perception":
+        return run_v38_perception_benchmark(iterations=max(1, int(iterations)))
+
     cfg = config or OpenDiveConfig()
     iters = max(3, int(iterations))
     gpu = probe_gpu_info()
@@ -254,7 +265,7 @@ def run_benchmark(
     bilingual_model = find_bilingual_whisper_model() or w_model
     vision_ep = resolve_vision_planner_endpoint(cfg, probe_local=False)
 
-    return {
+    report: dict[str, Any] = {
         "hardware": {
             "os": platform.system(), "arch": platform.machine(), "ram_gb": ram_gb,
             "gpu_name": gpu.get("name"), "gpu_vram_gb": gpu.get("vram_gb"),
@@ -282,6 +293,9 @@ def run_benchmark(
             "browser_bridge_port": cfg.mcp.browser_bridge_port if cfg.mcp.browser_bridge_enabled else None,
         },
     }
+    if mode == "all":
+        report["v38_perception"] = run_v38_perception_benchmark(iterations=min(iters, 25))
+    return report
 
 
 def _fmt_stt_entry(entry: dict[str, Any]) -> str:
@@ -292,6 +306,8 @@ def _fmt_stt_entry(entry: dict[str, Any]) -> str:
 
 def format_benchmark_report(report: dict[str, Any]) -> str:
     """Render a concise plain-English latency & readiness report."""
+    if report.get("mode") == "v38_perception":
+        return format_v38_bench_table(report)
     hw, t0, enc = report["hardware"], report["tier0_ms"], report["capture_encode"]
     stt, br = report["stt_readiness"], report["brain_readiness"]
     stt_b = report.get("stt_benchmarks", {}).get("engines", {})
@@ -314,6 +330,8 @@ def format_benchmark_report(report: dict[str, Any]) -> str:
         f"  Vision Brain: {br['vision_provider'] or 'none'}:{br['vision_model'] or 'none'} ({br['vision_wire_format'] or '-'}) · skip_kev4b_explicit={br['skip_systemone_on_explicit_trigger']}",
         f"  Turbo Browser Bridge: ws://127.0.0.1:{br['browser_bridge_port']}/browser" if br["browser_bridge_port"] else "  Turbo Browser Bridge: disabled",
     ]
+    if isinstance(report.get("v38_perception"), dict):
+        lines.extend(["", format_v38_bench_table(report["v38_perception"])])
     return "\n".join(lines)
 
 
@@ -321,7 +339,27 @@ def dump_benchmark_json(report: dict[str, Any]) -> str:
     return json.dumps(report, indent=2)
 
 
+def main(argv: list[str] | None = None) -> int:
+    """Standalone CLI entrypoint supporting ``--mode perception`` and ``--json``."""
+    parser = argparse.ArgumentParser(description="OpenDive latency benchmark harness")
+    parser.add_argument("--mode", choices=("all", "v2", "perception"), default="all", help="Benchmark suite to run.")
+    parser.add_argument("--perception", action="store_true", help="Shorthand for --mode perception.")
+    parser.add_argument("--iterations", type=int, default=20, help="Benchmark iterations.")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON benchmark report.")
+    args = parser.parse_args(argv)
+    selected_mode: BenchMode = "perception" if args.perception else args.mode
+    report = run_benchmark(iterations=int(args.iterations), mode=selected_mode)
+    print(dump_benchmark_json(report) if args.as_json else format_benchmark_report(report))
+    return 0
+
+
 __all__ = [
-    "COLD_MIC_BUDGET_MS", "BenchStatus", "bench_cold_mic_open", "bench_stt_engines",
-    "dump_benchmark_json", "format_benchmark_report", "make_synthetic_speech_buffer", "run_benchmark",
+    "COLD_MIC_BUDGET_MS", "LEGACY_BASELINE_MS", "BenchMode", "BenchStatus",
+    "bench_cold_mic_open", "bench_stt_engines", "dump_benchmark_json",
+    "format_benchmark_report", "format_v38_bench_table", "main",
+    "make_synthetic_speech_buffer", "run_benchmark", "run_v38_perception_benchmark",
 ]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

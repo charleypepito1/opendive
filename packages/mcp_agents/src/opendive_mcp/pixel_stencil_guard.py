@@ -128,16 +128,34 @@ def verify_pre_click_stencil(
     logical_xy: tuple[float, float],
     *,
     window_bounds: ScreenRect | None = None,
+    before_bounds: ScreenRect | None = None,
+    after_bounds: ScreenRect | None = None,
     max_l1_drift: float = DEFAULT_MAX_L1_DRIFT,
     patch_size: int = STENCIL_PATCH_SIZE,
 ) -> StencilVerification:
     """Verify the 64x64 pixel neighborhood around ``logical_xy`` has not drifted before clicking."""
     t0 = time.perf_counter()
+    if before_bounds is not None and after_bounds is not None and (
+        abs(after_bounds.x - before_bounds.x) > 4.0
+        or abs(after_bounds.y - before_bounds.y) > 4.0
+        or abs(after_bounds.width - before_bounds.width) > 4.0
+        or abs(after_bounds.height - before_bounds.height) > 4.0
+    ):
+        return StencilVerification(
+            passed=False,
+            l1_drift=1.0,
+            max_delta=1.0,
+            patch_size=patch_size,
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            reason="window_moved",
+        )
+    eff_before = before_bounds if before_bounds is not None else window_bounds
+    eff_after = after_bounds if after_bounds is not None else window_bounds
     before_patch = capture_patch_64(
-        before_img, logical_xy, window_bounds=window_bounds, patch_size=patch_size
+        before_img, logical_xy, window_bounds=eff_before, patch_size=patch_size
     )
     after_patch = capture_patch_64(
-        after_img, logical_xy, window_bounds=window_bounds, patch_size=patch_size
+        after_img, logical_xy, window_bounds=eff_after, patch_size=patch_size
     )
     result = compare_stencil(before_patch, after_patch, max_l1_drift=max_l1_drift)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0

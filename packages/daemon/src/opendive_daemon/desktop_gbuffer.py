@@ -30,6 +30,26 @@ _UIA_ROLE_MAP: dict[int, str] = {
 }
 _PUNCT_RE = re.compile(r"[^\w\s]", re.UNICODE)
 _REDACTED = "[REDACTED]"
+_PRIVATE_WINDOW_TITLE_RE = re.compile(
+    r"(?i)(?:incognito|inprivate|private\s+browsing|private\s+window|"
+    r"1password|bitwarden|keychain|keepass|lastpass|dashlane|proton\s*pass|password|passkey|sign[\s-]?in)"
+)
+
+
+def _is_private_window_title(title: str) -> bool:
+    return bool(_PRIVATE_WINDOW_TITLE_RE.search(title))
+
+
+def _boxes_intersect(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+    ax1, ay1, aw, ah = a
+    bx1, by1, bw, bh = b
+    if aw <= 0.0 or ah <= 0.0 or bw <= 0.0 or bh <= 0.0:
+        return False
+    return ax1 < (bx1 + bw) and (ax1 + aw) > bx1 and ay1 < (by1 + bh) and (ay1 + ah) > by1
+
+
+def _has_valid_bounds(el: GBufferElement) -> bool:
+    return el.bounds[2] > 0.0 and el.bounds[3] > 0.0 and all(math.isfinite(v) for v in el.bounds)
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,7 +277,7 @@ def query_snapshot_candidates(
     needle = re.sub(r"[^a-z0-9]+", "", (app_filter or "").lower())
     scored: list[tuple[GBufferElement, float, int, int]] = []
     for el in snapshot.elements:
-        if el.label.strip() == _REDACTED or (not include_disabled and not el.enabled):
+        if el.label.strip() == _REDACTED or not _has_valid_bounds(el) or (not include_disabled and not el.enabled):
             continue
         if needle and not any(
             (n := re.sub(r"[^a-z0-9]+", "", s.lower())) and (needle in n or (len(n) >= 3 and n in needle))
@@ -291,7 +311,23 @@ class DesktopGBuffer:
     ) -> GBufferSnapshot:
         ts = time.monotonic() if now is None else float(now)
         source_inputs: tuple[tuple[ElementSource, Sequence[Any]], ...] = (("uia", uia_nodes), ("ax", ax_elements), ("dom", dom_elements), ("ocr", ocr_elements), ("mog", mog_marks))
-        normalized = {src: [el for i, raw in enumerate(items) if (el := _normalize_element(raw, src, i, app_id=app_id, window_title=window_title, ts=ts)).label or el.area > 0.0] for src, items in source_inputs}
+        normalized = {
+            src: [
+                el for i, raw in enumerate(items)
+                if _has_valid_bounds(el := _normalize_element(raw, src, i, app_id=app_id, window_title=window_title, ts=ts))
+            ]
+            for src, items in source_inputs
+        }
+        pw_boxes = [
+            el.bounds for src in ("uia", "ax", "dom") for el in normalized[src]
+            if el.label == _REDACTED or el.role.lower() in _PASSWORD_ROLES
+        ]
+        if pw_boxes:
+            for v_src in ("ocr", "mog"):
+                normalized[v_src] = [
+                    el for el in normalized[v_src]
+                    if not any(_boxes_intersect(el.bounds, pb) for pb in pw_boxes)
+                ]
         sources_used = tuple(src for src in SOURCE_PRIORITY if normalized[src])
         native, visual = normalized["uia"] + normalized["ax"] + normalized["dom"], [el for el in (normalized["ocr"] + normalized["mog"]) if el.label or el.area > 0.0]
         ax_coverage = 1.0 if not visual else 0.0 if not native else round(sum(1 for v in visual if any(bbox_iou(v.bounds, n.bounds) >= 0.35 or center_distance(v.bounds, n.bounds) <= 16.0 for n in native)) / len(visual), 4)
@@ -301,12 +337,18 @@ class DesktopGBuffer:
                 cn = normalize_label(cand.label)
                 if not any(bbox_iou(cand.bounds, ex.bounds) >= 0.45 or (center_distance(cand.bounds, ex.bounds) <= 14.0 and (ex.label == _REDACTED or (cn and (en := normalize_label(ex.label)) and (cn == en or fuzz.ratio(cn, en) >= 75.0)))) for ex in kept):
                     kept.append(cand)
+        safe_windows = tuple(w_s for w in open_windows if (w_s := str(w).strip()) and not _is_private_window_title(w_s))
         with self._lock:
             self._epoch += 1
-            snap = GBufferSnapshot(self._epoch, ts, app_id, window_title, tuple(str(w) for w in open_windows if str(w).strip()), tuple(kept), ax_coverage, sources_used, quiescent)
+            snap = GBufferSnapshot(self._epoch, ts, app_id, window_title, safe_windows, tuple(kept), ax_coverage, sources_used, quiescent)
             self._current = snap
             self._history.append(snap)
             return snap
+
+    def invalidate(self) -> None:
+        """Mark the current scene snapshot stale after an action mutates the UI."""
+        with self._lock:
+            self._current = GBufferSnapshot(self._epoch, 0.0, "", "", (), (), 1.0, (), True)
 
     def diff_since(self, prev_epoch: int) -> GBufferDiff:
         with self._lock:
@@ -326,7 +368,8 @@ class DesktopGBuffer:
 
     def format_scene_summary(self, *, max_elements: int = 45, max_chars: int = 2400) -> str:
         snap = self.snapshot()
-        wins = ", ".join(snap.open_windows[:12]) if snap.open_windows else "none"
+        safe_wins = [w for w in snap.open_windows if w and not _is_private_window_title(w)]
+        wins = ", ".join(safe_wins[:12]) if safe_wins else "none"
         ranked = sorted(snap.elements, key=lambda e: (-int(e.role.lower() in _INTERACTIVE_ROLES or e.supports_invoke), -_SOURCE_RANK.get(e.source, 0), round(e.bounds[1]), round(e.bounds[0])))[: max(0, max_elements)]
         header = f"Active app: {snap.app_id or 'unknown'} | Window: {snap.window_title or 'untitled'} | Epoch: {snap.epoch} | AX coverage: {snap.ax_coverage_ratio:.2f} | Quiescent: {snap.quiescent}\nOpen windows: {wins}\nElements ({len(ranked)}/{len(snap.elements)}):"
         lines, total_len = [header], len(header)
