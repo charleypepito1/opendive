@@ -234,7 +234,7 @@ def test_setup_wizard_gemini_credits_helper_banner() -> None:
     setup_js = (UI_ROOT / "js" / "setup.js").read_text(encoding="utf-8")
     assert 'id="gemini-credits-note"' in setup_html
     assert "Google AI Studio → Claim monthly credits" in setup_html
-    assert "Pro $10" in setup_html and "Ultra $40–$100" in setup_html
+    assert "Pro $10" in setup_html and "Ultra $40\u2013$100" in setup_html
     assert "http://" not in setup_html and "https://" not in setup_html
     assert 'if ($("gemini-credits-note")) $("gemini-credits-note").hidden = selectedByomProvider !== "gemini";' in setup_js
     assert len(setup_js.splitlines()) <= 450
