@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from opendive_daemon.headless import HeadlessDaemon
 
 _BROWSER_APP_HINTS = ("chrome", "chromium", "brave", "edge", "safari", "firefox", "arc", "opera")
-_BROWSER_QUERY_HINTS = ("tab", "onglet", "browser", "brave", "chrome", "youtube", "click", "clique", "press", "home", "link", "button")
+_BROWSER_QUERY_HINTS = ("tab", "onglet", "browser", "brave", "chrome", "edge", "firefox", "safari", "youtube")
 _DOM_QUERY_HINTS = ("click", "clique", "press", "tap", "youtube", "home", "button", "link", "open", "ouvre")
 _PASSTHROUGH_STATES = frozenset({DaemonState.DICTATING, DaemonState.HELD, DaemonState.AWAITING_CONFIRM})
 _HANDOFF_ACTIONS = frozenset({CommandAction.VISION_TASK, CommandAction.QA_SCREEN, CommandAction.ASK_USER, CommandAction.NOOP})
@@ -170,14 +170,14 @@ async def _exec_browser_action(
         return (True, tab_res.message) if tab_res.ok else None
 
     if form.action == CommandAction.CLICK_DOM:
-        if not bridge_ok or not (query := str(form.params.get("query") or form.target).strip()):
+        if not bridge_ok or not _is_browser_probe(probe) or not (query := str(form.params.get("query") or form.target).strip()):
             return None
         assert browser_bridge is not None
         res = await browser_bridge.call("click_text", {"query": query}, safety=safety, probe=probe)
         return (True, f"Clicked '{res.get('label', form.target)}' via Turbo Browser DOM") if res.get("clicked") else None
 
     if form.action == CommandAction.TYPE_DOM:
-        if not bridge_ok:
+        if not bridge_ok or not _is_browser_probe(probe):
             return None
         assert browser_bridge is not None
         sel, qry = form.params.get("selector"), form.params.get("query")
@@ -284,8 +284,10 @@ async def try_resolve_command_form(
     open_tabs: list[Mapping[str, Any]] = []
     dom_elements: list[Mapping[str, Any]] = []
     utt_low = utterance.lower()
+    active_is_browser = _is_browser_probe(probe)
+    explicit_browser = any(tok in utt_low for tok in _BROWSER_QUERY_HINTS)
 
-    if bridge_ok and (_is_browser_probe(probe) or any(tok in utt_low for tok in _BROWSER_QUERY_HINTS)):
+    if bridge_ok and (active_is_browser or explicit_browser):
         assert browser_bridge is not None
         with contextlib.suppress(Exception):
             async with asyncio.timeout(0.35):
@@ -294,19 +296,20 @@ async def try_resolve_command_form(
                     raw_tabs = tabs_res.get("tabs", tabs_res.get("value"))
                     if isinstance(raw_tabs, list):
                         open_tabs = [t for t in raw_tabs if isinstance(t, Mapping)]
-                if _is_browser_probe(probe) or any(tok in utt_low for tok in _DOM_QUERY_HINTS):
+                if active_is_browser and (any(tok in utt_low for tok in _DOM_QUERY_HINTS) or not explicit_browser):
                     with contextlib.suppress(Exception):
                         dom_res = await browser_bridge.dom_snapshot(probe=probe, safety=safety, timeout_s=0.3)
                         if isinstance((raw_els := dom_res.get("elements")), list):
                             dom_elements = [e for e in raw_els if isinstance(e, Mapping)]
 
+    bridge_for_form = bridge_ok and (active_is_browser or explicit_browser)
     form = fill_command_form_deterministic(
-        utterance, probe=probe, browser_bridge_connected=bridge_ok,
+        utterance, probe=probe, browser_bridge_connected=bridge_for_form,
         dom_elements=dom_elements, open_tabs=open_tabs, apps=apps, macros=macros,
     )
     if form is None and form_filler is not None:
         form = await form_filler.fill(
-            utterance, probe=probe, browser_bridge_connected=bridge_ok,
+            utterance, probe=probe, browser_bridge_connected=bridge_for_form,
             dom_elements=dom_elements, open_tabs=open_tabs,
             installed_apps=[a.name for a in apps] if apps else probe.installed_apps_sample,
         )

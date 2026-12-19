@@ -254,3 +254,55 @@ async def test_command_form_stage_falls_through_on_blind_llm_miss_and_executes_w
     ok, msg = execute_window_manage_action("minimize", "PowerShell", adapter)
     assert ok is True and "minimize" in msg.lower()
     assert adapter.wm_calls == [(WindowCommand.MINIMIZE, "PowerShell")]
+
+
+@pytest.mark.asyncio
+async def test_native_app_click_cancel_never_queries_background_browser_dom_or_false_matches() -> None:
+    from opendive_daemon.form_executor import run_command_form_stage
+    from opendive_protocol.command_form import CommandAction, CommandForm, ExecutionMethod
+    from opendive_protocol.config import SafetyConfig
+
+    class _SpyBrowserBridge:
+        is_connected = True
+
+        def __init__(self) -> None:
+            self.dom_calls = 0
+            self.click_calls = 0
+
+        async def call(self, method: str, params: dict[str, Any], **kw: Any) -> dict[str, Any]:
+            _ = (params, kw)
+            if method == "click_text":
+                self.click_calls += 1
+            return {"tabs": [{"title": "Switchboard", "url": "http://localhost:8765"}]}
+
+        async def dom_snapshot(self, **kw: Any) -> dict[str, Any]:
+            _ = kw
+            self.dom_calls += 1
+            return {"elements": [{"ref": 1, "label": "Needs you 46"}, {"ref": 2, "label": "Ask"}]}
+
+    class _BadBrowserFiller:
+        async def fill(self, *args: Any, **kw: Any) -> CommandForm:
+            assert kw.get("dom_elements") == []
+            assert kw.get("browser_bridge_connected") is False
+            return CommandForm(
+                utterance="Can you click Cancel?", window="obs64.exe",
+                action=CommandAction.CLICK_DOM, target="Ask",
+                method=ExecutionMethod.BROWSER_BRIDGE, filled_by="tier1_cloud_llm",
+            )
+
+    bridge = _SpyBrowserBridge()
+    obs_probe = ContextProbe(utterance='Can you click "Cancel"?', active_app="obs64.exe", active_window_title="OBS Studio")
+    res, _ = await run_command_form_stage(
+        'Can you click "Cancel"?', 'Can you click "Cancel"?', probe=obs_probe,
+        browser_bridge=bridge, adapter=None, form_filler=_BadBrowserFiller(), safety=SafetyConfig(),  # type: ignore[arg-type]
+    )
+    assert res is None
+    assert bridge.dom_calls == 0
+    assert bridge.click_calls == 0
+
+    # Even inside Brave, "Can you open the... Can you click cancel on..." must NEVER false-match "Needs you 46".
+    brave_probe = ContextProbe(utterance="Can you open the... Can you click cancel on...", active_app="brave.exe", active_url="http://localhost:8765")
+    assert fill_command_form_deterministic(
+        "Can you open the... Can you click cancel on...", probe=brave_probe,
+        browser_bridge_connected=True, dom_elements=[{"ref": 1, "label": "Needs you 46"}],
+    ) is None

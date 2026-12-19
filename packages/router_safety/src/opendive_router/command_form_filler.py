@@ -136,7 +136,7 @@ def _click_dom_form(
         if not (label := _dom_label(el)):
             continue
         low = label.lower()
-        score = 100.0 if q == low else (92.0 if word_re and word_re.search(low) else (float(fuzz.WRatio(q, low)) if len(q) >= 3 and len(low) >= 2 else 0.0))
+        score = 100.0 if q == low else (92.0 if word_re and word_re.search(low) else (float(fuzz.ratio(q, low)) if len(q) >= 3 and len(low) >= 2 else 0.0))
         if score >= 85.0 and (best is None or (score, -len(label)) > (best[0], best[1])):
             best = (score, -len(label), label, el.get("ref"))
     if best is None:
