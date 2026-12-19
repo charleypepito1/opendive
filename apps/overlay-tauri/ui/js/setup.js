@@ -1,4 +1,4 @@
-// OpenDive Friendly PC Scanner, Whisper Voice Setup & 1-Click Installer UI.
+// OpenDive Setup & Doctor UI — A + C Combo (Recommendation Sheet + Workbench).
 (function initSetupWizard() {
   const $ = (id) => document.getElementById(id);
   const invoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
@@ -11,119 +11,190 @@
     { id: "byom_api", title: "Gemini / Claude / OpenAI / OpenRouter", badge: "Pay-as-you-go API Key", cls: "", desc: "Optional cloud fallback using your own API key (Gemini, Claude, OpenAI, or OpenRouter) for fast complex visual screen tasks.", left: "Optional cloud fallback", right: "Pay-as-you-go" },
     { id: "cloudflare", title: "Cloudflare Workers AI", badge: "Free Cloud Tier", cls: "ok", desc: "Optional fast cloud routing on Cloudflare Workers AI's free tier (10k requests/day with a free Cloudflare account key).", left: "Optional cloud fallback", right: "Free Cloud Tier" },
   ];
+  const VISION_OPTIONS = [
+    { id: "gemini:gemini-helium", label: "Gemini Helium", badge: "Fastest", cls: "ok", desc: "251 tok/s · Native Computer Use · Minimal thinking (~4.5k–5.8k clicks / $10 Pro credit)" },
+    { id: "codex:gpt-6.3-astra", label: "Codex · GPT-6.3 Astra", badge: "Top Accuracy", cls: "ok", desc: "Highest desktop precision via ChatGPT Codex CLI login (low reasoning effort)" },
+    { id: "codex:gpt-6.1-terra", label: "Codex · GPT-6.1 Terra", badge: "Fast Codex", cls: "", desc: "~3.0 s warm steady-state turns via ChatGPT Codex CLI login (none reasoning)" },
+    { id: "", label: "Auto / Local First", badge: "Auto", cls: "", desc: "Uses available local vision or configured provider automatically" },
+  ];
   const BYOM_LABELS = { gemini: "Gemini API Key (GEMINI_API_KEY)", anthropic: "Anthropic API Key (ANTHROPIC_API_KEY)", openai: "OpenAI API Key (OPENAI_API_KEY)", openrouter: "OpenRouter API Key (OPENROUTER_API_KEY)" };
   const BYOM_ENV_KEYS = { gemini: "GEMINI_API_KEY", anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY" };
+  const WB_TABS = ["overview", "voice", "brain", "storage", "browser", "doctor", "advanced"];
 
   let scan = null, selectedProfile = "free_hybrid", selectedVoiceEngine = "whisper_server";
   let selectedMoonshine = "small", includeMoonshine = false, selectedRouter = "local_ai";
-  let selectedByomProvider = "gemini", customCacheDir = "", installing = false;
+  let selectedByomProvider = "gemini", selectedVisionModel = "", customCacheDir = "", installing = false;
+  let activeMode = "summary", activeTab = "overview", userPinnedMode = false;
 
-  const showError = (msg) => { $("error-message").textContent = msg; $("error-panel").hidden = false; };
-  const clearError = () => { $("error-panel").hidden = true; $("error-message").textContent = ""; };
-  const mk = (tag, cls, text) => {
-    const el = document.createElement(tag);
-    if (cls) el.className = cls;
-    if (text !== undefined) el.textContent = text;
-    return el;
-  };
+  const mk = (tag, cls, text) => { const el = document.createElement(tag); if (cls) el.className = cls; if (text !== undefined) el.textContent = text; return el; };
+  const txt = (id, v) => { if ($(id)) $(id).textContent = v; };
+  const hide = (id, v) => { if ($(id)) $(id).hidden = v; };
+  const cls = (id, v) => { if ($(id)) $(id).className = v; };
+  const on = (id, ev, fn) => $(id)?.addEventListener(ev, fn);
+  const showError = (msg) => { txt("error-message", msg); hide("error-panel", false); };
+  const clearError = () => { hide("error-panel", true); txt("error-message", ""); };
   const formatMb = (b) => b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GiB` : b >= 1024 ** 2 ? `${(b / 1024 ** 2).toFixed(1)} MiB` : `${(b / 1024).toFixed(0)} KiB`;
   const selectedMicObj = () => (scan?.microphones || []).find((m) => m.name === $("mic-select").value) || null;
-  const updateMicWarning = () => { const mic = selectedMicObj(); $("bt-note").hidden = !(mic && mic.is_bluetooth_hfp); };
+  const updateMicWarning = () => { const mic = selectedMicObj(); hide("bt-note", !(mic && mic.is_bluetooth_hfp)); };
+  const visionLabel = () => VISION_OPTIONS.find((o) => o.id === selectedVisionModel)?.label || selectedVisionModel || "Auto / Local First";
+
+  function setTab(tab) {
+    activeTab = WB_TABS.includes(tab) ? tab : "overview";
+    for (const t of WB_TABS) hide(`tab-${t}`, t !== activeTab);
+    document.querySelectorAll(".wb-nav").forEach((el) => el.classList.toggle("active", el.dataset?.tab === activeTab));
+  }
+  function setMode(mode, tab = null) {
+    activeMode = mode === "workbench" ? "workbench" : "summary";
+    hide("view-summary", activeMode !== "summary"); hide("view-workbench", activeMode !== "workbench");
+    txt("mode-tag", activeMode === "workbench" ? "SETTINGS & DOCTOR" : "SETUP");
+    txt("btn-mode-toggle", activeMode === "workbench" ? "Summary" : "Workbench");
+    if (tab && WB_TABS.includes(tab)) setTab(tab);
+  }
+
+  function syncSummaryReceipt() {
+    const v = scan?.voice || {};
+    const vTitle = selectedVoiceEngine === "moonshine" ? "Moonshine (English-only)"
+      : selectedVoiceEngine === "whisper_cpp" ? "Whisper large-v3-turbo CLI" : "Whisper large-v3-turbo (EN/FR)";
+    const vSub = v.ready ? "Ready · 0 MB download" : v.download_mb ? `${v.download_mb} MB download` : "Ready to configure";
+    txt("rec-voice-val", vTitle); txt("rec-voice-sub", vSub); txt("ov-voice", `${vTitle} · ${v.ready ? "Ready" : "1-click"}`);
+    const routerObj = ROUTER_OPTIONS.find((r) => r.id === selectedRouter);
+    const brainVal = selectedVisionModel ? visionLabel() : (routerObj?.title || "Local AI First");
+    txt("rec-brain-val", brainVal);
+    txt("rec-brain-sub", selectedVisionModel === "gemini:gemini-helium" ? "Uses Google AI Pro $10/mo API credits" : "Everyday commands stay 100% local");
+    txt("ov-brain", visionLabel());
+    const micName = $("mic-select")?.value || scan?.recommended_mic || "System Default Microphone";
+    txt("rec-mic-val", micName); txt("ov-mic", micName);
+    const drivePath = customCacheDir || scan?.host?.cache_root || scan?.host?.models_dir || "~/.cache/opendive";
+    const freeGb = scan?.host?.disk_free_gb !== undefined ? `${scan.host.disk_free_gb} GB free` : "";
+    txt("rec-drive-val", drivePath); txt("rec-drive-sub", freeGb);
+    txt("ov-drive", freeGb ? `${drivePath} (${freeGb})` : drivePath); txt("storage-free-badge", freeGb || "—");
+  }
 
   function updateRouterUi() {
-    if ($("secrets-cloudflare")) $("secrets-cloudflare").hidden = selectedRouter !== "cloudflare";
-    if ($("secrets-openrouter")) $("secrets-openrouter").hidden = true;
-    if ($("secrets-byom")) $("secrets-byom").hidden = selectedRouter !== "byom_api";
+    hide("secrets-cloudflare", selectedRouter !== "cloudflare");
+    hide("secrets-openrouter", true);
+    hide("secrets-byom", selectedRouter !== "byom_api");
     if ($("byom-provider")) $("byom-provider").value = selectedByomProvider;
-    if ($("byom-key-label")) $("byom-key-label").textContent = BYOM_LABELS[selectedByomProvider] || "API Key";
+    txt("byom-key-label", BYOM_LABELS[selectedByomProvider] || "API Key");
     if ($("gemini-credits-note")) $("gemini-credits-note").hidden = selectedByomProvider !== "gemini";
     document.querySelectorAll(".router-card").forEach((el) => el.classList.toggle("selected", el.dataset.router === selectedRouter));
-  }
-  function updateFrontierUi() {
-    const cap = Number($("frontier-cap").value || 0), on = cap > 0;
-    $("frontier-key-wrap").hidden = !on;
-    $("groq-box").hidden = !on;
-    $("frontier-badge").textContent = on ? `Capped at $${cap}/mo` : "Off ($0)";
-    $("frontier-badge").className = "badge " + (on ? "ok" : "");
+    syncSummaryReceipt();
   }
 
+  function renderVisionCards() {
+    const grid = $("vision-grid"); if (!grid) return;
+    grid.replaceChildren(...VISION_OPTIONS.map((opt) => {
+      const card = mk("button", "vision-card" + (opt.id === selectedVisionModel ? " selected" : "")), top = mk("div", "profile-top");
+      card.type = "button"; card.dataset.vision = opt.id;
+      top.append(mk("span", "profile-title", opt.label), mk("span", "badge " + opt.cls, opt.badge));
+      card.append(top, mk("p", "muted", opt.desc));
+      card.onclick = () => {
+        if (installing) return;
+        selectedVisionModel = opt.id;
+        if (opt.id === "gemini:gemini-helium") { selectedRouter = "byom_api"; selectedByomProvider = "gemini"; updateRouterUi(); }
+        else if (opt.id.startsWith("codex:")) { selectedRouter = "codex"; updateRouterUi(); }
+        renderVisionCards(); syncSummaryReceipt();
+      };
+      return card;
+    }));
+    txt("vision-choice-badge", visionLabel());
+  }
+  function updateFrontierUi() {
+    const cap = Number($("frontier-cap").value || 0), onCap = cap > 0;
+    hide("frontier-key-wrap", !onCap); hide("groq-box", !onCap);
+    txt("frontier-badge", onCap ? `Capped at $${cap}/mo` : "Off ($0)"); cls("frontier-badge", "badge " + (onCap ? "ok" : ""));
+  }
   function updateVoiceUi() {
-    const badge = $("voice-status-badge"), text = $("voice-status-text"), optRow = $("moonshine-opt-row");
     const v = scan?.voice || null;
     if (selectedVoiceEngine === "moonshine") {
-      if (badge) { badge.textContent = "English Only"; badge.className = "badge"; }
-      if (text) text.textContent = "Lighter ~142 MB English-only download (lower accuracy than Whisper large-v3-turbo).";
-      if (optRow) optRow.hidden = true;
-      return;
+      txt("voice-status-badge", "English Only"); cls("voice-status-badge", "badge");
+      txt("voice-status-text", "Lighter ~142 MB English-only download (lower accuracy than Whisper large-v3-turbo).");
+      hide("moonshine-opt-row", true); syncSummaryReceipt(); return;
     }
-    if (optRow) optRow.hidden = false;
-    if (v?.ready) {
-      if (badge) { badge.textContent = "Already Installed"; badge.className = "badge ok"; }
-      if (text) text.textContent = v.status_text || "Already installed — zero download";
-    } else if (v?.binary_found) {
-      if (badge) { badge.textContent = `${v.download_mb || 574} MB Model`; badge.className = "badge"; }
-      if (text) text.textContent = v.status_text || "Found whisper-server on your PC — just downloads the 574 MB model";
-    } else {
-      if (badge) { badge.textContent = "1-Click Download"; badge.className = "badge"; }
-      if (text) text.textContent = v?.status_text || "1-click download (~610 MB) for bilingual EN/FR accuracy";
-    }
+    hide("moonshine-opt-row", false);
+    const badgeTxt = v?.ready ? "Already Installed" : v?.binary_found ? `${v.download_mb || 574} MB Model` : "1-Click Download";
+    const statusTxt = v?.ready ? (v.status_text || "Already installed — zero download") : v?.binary_found ? (v.status_text || "Found whisper-server on your PC — just downloads the 574 MB model") : (v?.status_text || "1-click download (~610 MB) for bilingual EN/FR accuracy");
+    txt("voice-status-badge", badgeTxt); cls("voice-status-badge", "badge" + (v?.ready ? " ok" : "")); txt("voice-status-text", statusTxt);
+    syncSummaryReceipt();
   }
 
   function renderBestForPc(data) {
-    const best = data.best_for_pc, banner = $("rec-banner");
-    if (!banner) return;
-    if ($("best-headline")) $("best-headline").textContent = best?.headline || "Best setup for your PC";
-    if ($("rec-rationale")) $("rec-rationale").textContent = best?.rationale || data.recommendation?.rationale || "";
-    const readyWrap = $("already-ready-wrap"), readyList = $("already-ready-badges");
-    if (readyWrap && readyList) {
+    const best = data.best_for_pc;
+    if (!$("rec-banner")) return;
+    txt("best-headline", best?.headline || "Best setup for your PC");
+    const rationale = best?.rationale || data.recommendation?.rationale || "";
+    txt("rec-rationale", rationale); txt("ov-rationale", rationale);
+    const readyList = $("already-ready-badges");
+    if (readyList) {
       readyList.replaceChildren();
       const items = best?.already_ready || [];
       for (const item of items) readyList.appendChild(mk("span", "badge ok", item));
-      readyWrap.hidden = items.length === 0;
+      hide("already-ready-wrap", items.length === 0);
     }
-    const actionWrap = $("needs-action-wrap"), actionText = $("needs-action-text");
-    if (actionWrap && actionText) {
-      const actions = best?.needs_action || [];
-      actionText.textContent = actions.length ? `1 click away: ${actions.join(" · ")}` : "Everything is already installed on your PC!";
-      actionWrap.hidden = false;
+    const actions = best?.needs_action || [];
+    txt("needs-action-text", actions.length ? `1 click away: ${actions.join(" · ")}` : "Everything is already installed on your PC!");
+    hide("needs-action-wrap", false); hide("rec-banner", false);
+  }
+
+  const fmtCheck = (name) => String(name || "Check").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()).replace(/\bStt\b/g, "STT").replace(/\bApi\b/g, "API").replace(/\bMcp\b/g, "MCP").replace(/\bVad\b/g, "VAD");
+
+  function renderDoctor(checks) {
+    const list = Array.isArray(checks) ? checks : [];
+    const issues = list.filter((c) => c && c.status !== "ok" && c.status !== "skip");
+    const verified = list.filter((c) => c && (c.status === "ok" || c.status === "skip"));
+    const failCount = issues.filter((c) => c.status === "fail").length;
+    for (const [id, base] of [["doctor-pill-count", "pill-count mono"], ["rail-doctor-count", "rail-count mono"]]) {
+      if (!$(id)) continue;
+      hide(id, issues.length === 0); txt(id, String(issues.length)); cls(id, base + (failCount ? " bad" : ""));
     }
-    banner.hidden = false;
+    txt("doctor-eyebrow", issues.length ? `${issues.length} ${issues.length === 1 ? "ITEM NEEDS" : "ITEMS NEED"} ATTENTION` : "ALL CHECKS VERIFIED");
+    cls("doctor-eyebrow", "rec-tag " + (failCount ? "status-bad" : issues.length ? "status-warn" : "status-ok"));
+    if ($("doctor-issues")) {
+      $("doctor-issues").replaceChildren(...issues.map((c) => {
+        const card = mk("div", "doc-issue" + (c.status === "fail" ? " fail" : "")), left = mk("div", "");
+        left.append(mk("strong", "", fmtCheck(c.name)), mk("p", "", c.summary || ""));
+        if (c.remediation) left.append(mk("span", "doc-fix", `Fix: ${c.remediation}`));
+        card.append(left);
+        const tab = /mic|audio|whisper|voice/i.test(c.name || "") ? "voice" : /model|disk|storage/i.test(c.name || "") ? "storage" : /brain|vision|router|api|key/i.test(c.name || "") ? "brain" : null;
+        if (tab) { const btn = mk("button", "btn-secondary", "Fix"); btn.type = "button"; btn.onclick = () => { userPinnedMode = true; setMode("workbench", tab); }; card.append(btn); }
+        return card;
+      }));
+    }
+    if ($("doctor-verified")) {
+      $("doctor-verified").replaceChildren(...verified.map((c) => {
+        const row = mk("div", "c-item"), left = mk("div", "");
+        left.append(mk("span", "", fmtCheck(c.name))); if (c.summary) left.append(mk("span", "c-item-sub", c.summary));
+        row.append(left, mk("span", "mono status-ok", c.status === "skip" ? "SKIP" : "VERIFIED"));
+        return row;
+      }));
+    }
   }
 
   function updateFooterButton() {
     if (!scan || installing) return;
     const p = scan.profiles.find((item) => item.id === selectedProfile);
     if (!p) return;
-    const btn = $("btn-install");
-    btn.disabled = false;
-    btn.hidden = false;
+    const btn = $("btn-install"); btn.disabled = false; btn.removeAttribute?.("disabled"); btn.hidden = false;
     const dest = customCacheDir || scan.host.models_dir, v = scan.voice || {};
     const whisperMb = selectedVoiceEngine === "moonshine" ? 0 : Number(v.download_mb || 0);
     const wantsMoonshine = includeMoonshine || selectedVoiceEngine === "moonshine";
     if (Boolean(p.models_ready) && whisperMb === 0 && !wantsMoonshine) {
       btn.textContent = "All Ready — Launch OpenDive";
-      $("footer-summary").textContent = `All models ready (${p.id} + Whisper) in ${dest} — zero download`;
+      txt("footer-summary", `All models ready (${p.id} + Whisper) in ${dest} — zero download`);
       return;
     }
     btn.textContent = "Download Missing Models & Launch OpenDive";
-    const parts = [
-      whisperMb > 0 ? `Whisper ${whisperMb} MB` : null,
-      p.missing_bytes > 0 ? `Core ${p.missing_human}` : null,
-      wantsMoonshine ? "Moonshine captions" : null,
-    ].filter(Boolean);
-    $("footer-summary").textContent = `1-click download (${parts.join(" + ") || p.missing_human}) → ${dest}`;
+    const parts = [whisperMb > 0 ? `Whisper ${whisperMb} MB` : null, p.missing_bytes > 0 ? `Core ${p.missing_human}` : null, wantsMoonshine ? "Moonshine captions" : null].filter(Boolean);
+    txt("footer-summary", `1-click download (${parts.join(" + ") || p.missing_human}) → ${dest}`);
   }
 
   function renderRouterCards() {
-    const grid = $("router-grid");
-    grid.replaceChildren();
+    const grid = $("router-grid"); grid.replaceChildren();
     for (const opt of ROUTER_OPTIONS) {
       const card = mk("button", "router-card" + (opt.id === selectedRouter ? " selected" : ""));
-      card.type = "button";
-      card.dataset.router = opt.id;
-      const top = mk("div", "profile-top");
+      card.type = "button"; card.dataset.router = opt.id;
+      const top = mk("div", "profile-top"), meta = mk("div", "profile-meta");
       top.append(mk("span", "profile-title", opt.title), mk("span", "badge " + opt.cls, opt.badge));
-      const meta = mk("div", "profile-meta");
       meta.append(mk("span", "", opt.left), mk("span", "", opt.right));
       card.append(top, mk("p", "muted", opt.desc), meta);
       card.onclick = () => { if (!installing) { selectedRouter = opt.id; updateRouterUi(); } };
@@ -133,18 +204,14 @@
   }
 
   function renderProfiles() {
-    const grid = $("profile-grid");
-    grid.replaceChildren();
+    const grid = $("profile-grid"); grid.replaceChildren();
     if (!scan) return;
     for (const p of scan.profiles) {
       const card = mk("button", "profile-card" + (p.id === selectedProfile ? " selected" : ""));
       card.type = "button";
-      const top = mk("div", "profile-top");
+      const top = mk("div", "profile-top"), meta = mk("div", "profile-meta");
       top.appendChild(mk("span", "profile-title", p.title));
-      if (p.recommended || p.models_ready) {
-        top.appendChild(mk("span", "badge " + (p.recommended ? "ok" : ""), p.recommended ? "Recommended" : "Installed"));
-      }
-      const meta = mk("div", "profile-meta");
+      if (p.recommended || p.models_ready) top.appendChild(mk("span", "badge " + (p.recommended ? "ok" : ""), p.recommended ? "Recommended" : "Installed"));
       meta.append(mk("span", "", p.models_ready ? `Core cached (${p.total_human})` : `Core download ${p.missing_human}`), mk("span", "", p.cost));
       card.append(top, mk("p", "muted", p.tagline), meta);
       card.onclick = () => {
@@ -152,16 +219,14 @@
         selectedProfile = p.id;
         if (p.id === "local_8gb" || p.id === "local_16gb") { selectedRouter = "local_ai"; updateRouterUi(); }
         else if (p.id === "paid_hybrid") { selectedRouter = "byom_api"; updateRouterUi(); }
-        renderProfiles();
-        updateFooterButton();
+        renderProfiles(); updateFooterButton();
       };
       grid.appendChild(card);
     }
   }
 
   function renderDrives() {
-    const chips = $("drive-chips");
-    chips.replaceChildren();
+    const chips = $("drive-chips"); chips.replaceChildren();
     const cur = (customCacheDir || scan.host.cache_root || "").toLowerCase();
     for (const d of scan.drives || []) {
       const btn = mk("button", "drive-chip" + (cur.startsWith(d.mount.toLowerCase()) || cur === d.suggested_path.toLowerCase() ? " active" : ""), `${d.label} (${d.free_gb} GB free)`);
@@ -173,16 +238,12 @@
   }
 
   function renderMicrophones() {
-    const sel = $("mic-select");
-    sel.replaceChildren();
+    const sel = $("mic-select"); sel.replaceChildren();
     const autoOpt = mk("option", "", scan.recommended_mic ? `Auto (${scan.recommended_mic})` : "System Default Microphone");
-    autoOpt.value = "";
-    sel.appendChild(autoOpt);
+    autoOpt.value = ""; sel.appendChild(autoOpt);
     for (const mic of scan.microphones || []) {
       const tag = mic.is_bluetooth_hfp ? " (Bluetooth - call-quality mode)" : mic.is_recommended ? " (Recommended)" : "";
-      const opt = mk("option", "", `${mic.name}${tag}`);
-      opt.value = mic.name;
-      sel.appendChild(opt);
+      const opt = mk("option", "", `${mic.name}${tag}`); opt.value = mic.name; sel.appendChild(opt);
     }
     if (scan.host.configured_mic) sel.value = scan.host.configured_mic;
     else if (scan.recommended_mic) sel.value = scan.recommended_mic;
@@ -192,20 +253,14 @@
   function renderScan(data) {
     scan = data;
     const h = data.host, b = data.backends || {};
-    $("hw-os").textContent = h.os_label;
-    $("hw-cpu").textContent = `${h.cpu_cores} logical cores`;
-    $("hw-ram").textContent = `${h.ram_total_gb} GB RAM`;
-    $("hw-ram-avail").textContent = `${h.ram_available_gb} GB available`;
-    $("hw-gpu").textContent = h.gpu?.name || "CPU";
-    $("hw-vram").textContent = h.gpu?.vram_gb ? `${h.gpu.vram_gb} GB VRAM` : "CPU ONNX execution";
-    $("hw-disk").textContent = `${h.disk_free_gb} GB free`;
-    $("hw-cache").textContent = data.audio_models_ready ? "Voice & audio models ready here" : "1-click download ready";
-    $("scan-status").textContent = data.needs_setup ? "1 Click Away" : "All Ready";
-    $("scan-status").className = "badge " + (data.needs_setup ? "warn" : "ok");
-    $("subtitle").textContent = data.needs_setup ? "Local-first Whisper voice + zero-quota commands ready for your PC." : "Your PC is all set. Update drive, mic, or models anytime.";
+    txt("hw-os", h.os_label); txt("hw-cpu", `${h.cpu_cores} logical cores`);
+    txt("hw-ram", `${h.ram_total_gb} GB RAM`); txt("hw-ram-avail", `${h.ram_available_gb} GB available`);
+    txt("hw-gpu", h.gpu?.name || "CPU"); txt("hw-vram", h.gpu?.vram_gb ? `${h.gpu.vram_gb} GB VRAM` : "CPU ONNX execution");
+    txt("hw-disk", `${h.disk_free_gb} GB free`); txt("hw-cache", data.audio_models_ready ? "Voice & audio models ready here" : "1-click download ready");
+    txt("scan-status", data.needs_setup ? "1 Click Away" : "All Ready"); cls("scan-status", "badge " + (data.needs_setup ? "warn" : "ok"));
+    txt("subtitle", data.needs_setup ? "Local-first Whisper voice + zero-quota commands ready for your PC." : "Your PC is all set. Tune voice, AI brain, storage, or run Doctor anytime.");
 
-    renderBestForPc(data);
-
+    renderBestForPc(data); renderDoctor(data.doctor_checks);
     selectedProfile = h.config_exists ? h.configured_profile : data.recommendation.profile;
     selectedMoonshine = data.recommendation.moonshine || "small";
     const cfgStt = h.configured_stt_engine || "";
@@ -214,37 +269,37 @@
     if ($("voice-engine-select")) $("voice-engine-select").value = selectedVoiceEngine;
     if ($("chk-moonshine")) $("chk-moonshine").checked = includeMoonshine;
 
-    const hasLocalRuntime = Boolean(b.ollama_running || b.lm_studio_running || b.local_llama_running || b.ollama_installed || b.local_llama_bin);
+    const cfgVis = String(h.configured_vision_model || "").trim();
+    selectedVisionModel = VISION_OPTIONS.some((o) => o.id === cfgVis) ? cfgVis
+      : cfgVis === "gemini-helium" ? "gemini:gemini-helium"
+      : cfgVis === "gpt-6.3-astra" ? "codex:gpt-6.3-astra"
+      : cfgVis === "gpt-6.1-terra" ? "codex:gpt-6.1-terra" : "";
+
+    const hasLocal = Boolean(b.ollama_running || b.lm_studio_running || b.local_llama_running || b.ollama_installed || b.local_llama_bin);
     if (b.gemini_configured) selectedByomProvider = "gemini";
     else if (b.anthropic_configured) selectedByomProvider = "anthropic";
     else if (b.openai_configured) selectedByomProvider = "openai";
     else if (b.openrouter_configured) selectedByomProvider = "openrouter";
-
-    if (hasLocalRuntime || selectedProfile.startsWith("local_")) selectedRouter = "local_ai";
-    else if (b.gemini_configured || b.anthropic_configured || b.openai_configured || b.openrouter_configured) selectedRouter = "byom_api";
-    else if (b.cloudflare_configured) selectedRouter = "cloudflare";
-    else selectedRouter = "tier0_only";
+    selectedRouter = (hasLocal || selectedProfile.startsWith("local_")) ? "local_ai"
+      : (b.gemini_configured || b.anthropic_configured || b.openai_configured || b.openrouter_configured) ? "byom_api"
+      : b.cloudflare_configured ? "cloudflare" : "tier0_only";
 
     const rr = data.router_readiness;
     if (rr && $("router-status-badge")) {
-      const localUp = Boolean(b.ollama_running || b.lm_studio_running || b.local_llama_running);
-      const ok = localUp || Boolean(rr.ready);
-      $("router-status-badge").textContent = localUp ? "Local AI Ready" : ok ? "Ready" : "Local Commands Ready";
-      $("router-status-badge").className = "badge " + (ok ? "ok" : "");
-      $("router-readiness-title").textContent = rr.title + ": ";
-      $("router-readiness-detail").textContent = [rr.detail, rr.action_hint].filter(Boolean).join(" ");
-      $("router-readiness-banner").className = "note-banner " + (ok ? "" : "warn");
-      $("router-readiness-banner").hidden = false;
+      const localUp = Boolean(b.ollama_running || b.lm_studio_running || b.local_llama_running), ok = localUp || Boolean(rr.ready);
+      txt("router-status-badge", localUp ? "Local AI Ready" : ok ? "Ready" : "Local Commands Ready");
+      cls("router-status-badge", "badge " + (ok ? "ok" : ""));
+      txt("router-readiness-title", rr.title + ": "); txt("router-readiness-detail", [rr.detail, rr.action_hint].filter(Boolean).join(" "));
+      cls("router-readiness-banner", "note-banner " + (ok ? "" : "warn")); hide("router-readiness-banner", false);
     }
 
     const cap = Number(h.configured_frontier_cap_usd || 0);
     $("frontier-cap").value = [0, 2, 5, 10].includes(cap) ? String(cap) : "0";
     updateFrontierUi();
-
-    const ocuChk = $("chk-ocu"), ocuBadge = $("ocu-badge");
-    if (b.ocu_installed) { ocuChk.checked = false; ocuChk.disabled = true; ocuBadge.textContent = "Installed"; ocuBadge.className = "badge ok"; }
-    else if (b.npm_available) { ocuChk.disabled = false; ocuBadge.textContent = "Optional"; ocuBadge.className = "badge"; }
-    else { ocuChk.checked = false; ocuChk.disabled = true; ocuBadge.textContent = "Needs Node/npm"; ocuBadge.className = "badge"; }
+    const ocuChk = $("chk-ocu");
+    if (b.ocu_installed) { ocuChk.checked = false; ocuChk.disabled = true; txt("ocu-badge", "Installed"); cls("ocu-badge", "badge ok"); }
+    else if (b.npm_available) { ocuChk.disabled = false; txt("ocu-badge", "Optional"); cls("ocu-badge", "badge"); }
+    else { ocuChk.checked = false; ocuChk.disabled = true; txt("ocu-badge", "Needs Node/npm"); cls("ocu-badge", "badge"); }
     const vr = data.visual_redactor || {};
     if ($("chk-redactor")) {
       $("chk-redactor").checked = Boolean(vr.enabled);
@@ -252,162 +307,100 @@
       if ($("redactor-dir-input") && vr.model_dir) $("redactor-dir-input").value = vr.model_dir;
       syncRedactorUi(Boolean(vr.ready));
     }
-
-    updateVoiceUi();
-    renderProfiles();
-    renderDrives();
-    renderMicrophones();
-    renderRouterCards();
-    updateFooterButton();
+    updateVoiceUi(); renderVisionCards(); renderProfiles(); renderDrives(); renderMicrophones(); renderRouterCards(); updateFooterButton();
+    if (!userPinnedMode) setMode(data.needs_setup ? "summary" : "workbench", "overview");
   }
 
   async function runScan(overrideDir = null) {
-    clearError();
-    $("btn-rescan").disabled = true;
-    $("btn-install").disabled = true;
-    $("scan-status").textContent = "Scanning…";
+    clearError(); $("btn-rescan").disabled = true; $("btn-install").disabled = true; txt("scan-status", "Scanning…");
     try {
       if (typeof invoke !== "function") throw new Error("Tauri IPC unavailable (open inside the OpenDive desktop app).");
       renderScan(await invoke("scan_pc_setup", { cacheDir: overrideDir !== null ? overrideDir : customCacheDir || null }));
-    } catch (err) {
-      showError(String(err));
-      $("scan-status").textContent = "Scan Failed";
-      $("scan-status").className = "badge warn";
-    } finally {
-      $("btn-rescan").disabled = false;
-    }
+    } catch (err) { showError(String(err)); txt("scan-status", "Scan Failed"); cls("scan-status", "badge warn"); }
+    finally { $("btn-rescan").disabled = false; }
   }
 
   async function testMic() {
-    clearError();
-    const btn = $("btn-test-mic");
-    btn.disabled = true;
-    $("mic-test-box").hidden = false;
-    $("mic-test-status").textContent = "Recording 3 seconds — speak normally or clap twice…";
-    $("mic-test-db").textContent = "";
-    $("mic-test-verdict").textContent = "Right after recording, OpenDive will play your clip back so you can hear yourself.";
-    $("mic-meter-fill").style.width = "15%";
-    $("mic-meter-fill").className = "meter-fill";
+    clearError(); const btn = $("btn-test-mic"); btn.disabled = true; hide("mic-test-box", false);
+    txt("mic-test-status", "Recording 3 seconds — speak normally or clap twice…"); txt("mic-test-db", "");
+    txt("mic-test-verdict", "Right after recording, OpenDive will play your clip back so you can hear yourself.");
+    $("mic-meter-fill").style.width = "15%"; cls("mic-meter-fill", "meter-fill");
     try {
       const res = await invoke("test_microphone", { inputDevice: $("mic-select").value || null });
       if (!res?.ok) {
-        $("mic-test-status").textContent = "Microphone test failed";
-        $("mic-test-verdict").textContent = res?.error || "Could not open microphone.";
-        $("mic-meter-fill").style.width = "100%";
-        $("mic-meter-fill").className = "meter-fill bad";
+        txt("mic-test-status", "Microphone test failed"); txt("mic-test-verdict", res?.error || "Could not open microphone.");
+        $("mic-meter-fill").style.width = "100%"; cls("mic-meter-fill", "meter-fill bad");
       } else {
-        $("mic-test-status").textContent = `Tested: ${res.device}`;
-        $("mic-test-db").textContent = `Peak ${res.peak_db} dB · RMS ${res.rms_db} dB`;
-        $("mic-test-verdict").textContent = res.verdict;
+        txt("mic-test-status", `Tested: ${res.device}`); txt("mic-test-db", `Peak ${res.peak_db} dB · RMS ${res.rms_db} dB`);
+        txt("mic-test-verdict", res.verdict); txt("rec-mic-sub", `Verified · Peak ${res.peak_db} dB`);
         $("mic-meter-fill").style.width = `${Math.max(4, res.level_pct)}%`;
-        $("mic-meter-fill").className = "meter-fill " + (res.quality === "good" ? "good" : res.quality === "silent" ? "bad" : "warn");
+        cls("mic-meter-fill", "meter-fill " + (res.quality === "good" ? "good" : res.quality === "silent" ? "bad" : "warn"));
       }
-    } catch (err) {
-      showError(String(err));
-    } finally {
-      btn.disabled = false;
-    }
+    } catch (err) { showError(String(err)); } finally { btn.disabled = false; }
   }
 
   function handleSetupEvent(evt) {
     if (!evt || typeof evt !== "object") return;
-    if (evt.type === "stage") {
-      $("progress-panel").hidden = false;
-      $("progress-title").textContent = evt.message || "Working…";
-    } else if (evt.type === "progress") {
-      $("progress-panel").hidden = false;
+    if (evt.type === "stage") { hide("progress-panel", false); txt("progress-title", evt.message || "Working…"); }
+    else if (evt.type === "progress") {
+      hide("progress-panel", false);
       const pct = evt.overall_total > 0 ? Math.min(100, Math.round((evt.overall_done / evt.overall_total) * 100)) : 0;
-      $("progress-pct").textContent = `${pct}%`;
-      $("progress-fill").style.width = `${pct}%`;
-      $("progress-detail").textContent = `[${evt.index}/${evt.total}] ${evt.relpath} · ${evt.status} (${formatMb(evt.overall_done)} / ${formatMb(evt.overall_total)})`;
+      txt("progress-pct", `${pct}%`); $("progress-fill").style.width = `${pct}%`;
+      txt("progress-detail", `[${evt.index}/${evt.total}] ${evt.relpath} · ${evt.status} (${formatMb(evt.overall_done)} / ${formatMb(evt.overall_total)})`);
     } else if (evt.type === "done") {
-      installing = false;
-      $("progress-pct").textContent = "100%"; $("progress-fill").style.width = "100%";
-      $("progress-title").textContent = "Setup Complete";
-      $("progress-detail").textContent = `Saved ${evt.config_path} · Models verified in ${evt.models_dir}`;
-      $("btn-install").hidden = true; $("btn-launch").hidden = false; $("btn-launch").disabled = false; $("btn-rescan").disabled = false;
-      $("footer-summary").textContent = "All models ready. Click Start OpenDive to launch.";
+      installing = false; txt("progress-pct", "100%"); $("progress-fill").style.width = "100%";
+      txt("progress-title", "Setup Complete"); txt("progress-detail", `Saved ${evt.config_path} · Models verified in ${evt.models_dir}`);
+      hide("btn-install", true); hide("btn-launch", false); $("btn-launch").disabled = false; $("btn-rescan").disabled = false;
+      txt("footer-summary", "All models ready. Click Start OpenDive to launch.");
     } else if (evt.type === "error") {
-      installing = false; $("btn-install").disabled = false; $("btn-rescan").disabled = false;
-      showError(evt.message || "Installation failed.");
+      installing = false; $("btn-install").disabled = false; $("btn-rescan").disabled = false; showError(evt.message || "Installation failed.");
     }
   }
 
   async function startInstall() {
-    clearError();
-    installing = true;
-    $("btn-install").disabled = true;
-    $("btn-rescan").disabled = true;
-    $("btn-launch").hidden = true;
-    $("progress-panel").hidden = false;
-    $("progress-pct").textContent = "0%";
-    $("progress-fill").style.width = "0%";
-    $("progress-title").textContent = "Starting installation…";
-    $("progress-detail").textContent = "Checking existing Whisper & model cache…";
-
-    const secrets = {};
-    const addSecret = (id, key) => { const v = ($(id)?.value || "").trim(); if (v) secrets[key] = v; };
-    addSecret("cf-account", "CLOUDFLARE_ACCOUNT_ID");
-    addSecret("cf-token", "CLOUDFLARE_API_TOKEN");
+    clearError(); installing = true;
+    $("btn-install").disabled = true; $("btn-rescan").disabled = true; hide("btn-launch", true);
+    hide("progress-panel", false); txt("progress-pct", "0%"); $("progress-fill").style.width = "0%";
+    txt("progress-title", "Starting installation…"); txt("progress-detail", "Checking existing Whisper & model cache…");
+    const secrets = {}, addSecret = (id, k) => { const v = ($(id)?.value || "").trim(); if (v) secrets[k] = v; };
+    addSecret("cf-account", "CLOUDFLARE_ACCOUNT_ID"); addSecret("cf-token", "CLOUDFLARE_API_TOKEN"); addSecret("groq-key", "GROQ_API_KEY");
     const byomKey = ($("byom-key")?.value || "").trim();
-    if (byomKey && selectedRouter === "byom_api" && BYOM_ENV_KEYS[selectedByomProvider]) {
-      secrets[BYOM_ENV_KEYS[selectedByomProvider]] = byomKey;
-    }
+    if (byomKey && selectedRouter === "byom_api" && BYOM_ENV_KEYS[selectedByomProvider]) secrets[BYOM_ENV_KEYS[selectedByomProvider]] = byomKey;
     const frKey = ($("frontier-key")?.value || "").trim();
     if (frKey) secrets[frKey.startsWith("sk-or-") ? "OPENROUTER_API_KEY" : "GEMINI_PAID_API_KEY"] = frKey;
-    addSecret("groq-key", "GROQ_API_KEY");
+    if (selectedVisionModel) secrets.OPENDIVE_VISION_MODEL = selectedVisionModel;
 
-    const b = scan?.backends || {};
+    const b = scan?.backends || {}, micObj = selectedMicObj();
     const resolvedProvider = selectedRouter === "local_ai"
       ? (b.ollama_running ? "ollama" : b.lm_studio_running ? "lm_studio" : "local_llama")
       : (selectedRouter === "byom_api" ? selectedByomProvider : selectedRouter === "codex" ? "tier0_only" : selectedRouter);
-
-    const micObj = selectedMicObj();
     try {
       await invoke("start_setup_install", {
         request: {
-          profile: selectedProfile,
-          moonshine: selectedMoonshine,
-          voice_engine: selectedVoiceEngine,
+          profile: selectedProfile, moonshine: selectedMoonshine, voice_engine: selectedVoiceEngine,
           include_moonshine: selectedVoiceEngine === "moonshine" ? true : includeMoonshine,
-          input_device: $("mic-select").value || null,
-          allow_bluetooth_hfp: Boolean(micObj && micObj.is_bluetooth_hfp),
-          provider_mode: resolvedProvider,
-          frontier_cap_usd: Number($("frontier-cap").value || 0),
-          cache_dir: $("cache-dir-input").value.trim() || customCacheDir || null,
-          install_ocu: Boolean($("chk-ocu").checked),
+          input_device: $("mic-select").value || null, allow_bluetooth_hfp: Boolean(micObj && micObj.is_bluetooth_hfp),
+          provider_mode: resolvedProvider, frontier_cap_usd: Number($("frontier-cap").value || 0),
+          cache_dir: $("cache-dir-input").value.trim() || customCacheDir || null, install_ocu: Boolean($("chk-ocu").checked),
           visual_redactor_enabled: Boolean($("chk-redactor")?.checked),
           relax_blindfold: Boolean($("chk-redactor")?.checked && $("chk-relax-blindfold")?.checked),
-          visual_redactor_dir: ($("redactor-dir-input")?.value || "").trim() || null,
-          secrets,
+          visual_redactor_dir: ($("redactor-dir-input")?.value || "").trim() || null, secrets,
         },
       });
-    } catch (err) {
-      installing = false;
-      $("btn-install").disabled = false;
-      $("btn-rescan").disabled = false;
-      showError(String(err));
-    }
+    } catch (err) { installing = false; $("btn-install").disabled = false; $("btn-rescan").disabled = false; showError(String(err)); }
   }
 
   async function launchOpenDive() {
-    clearError();
-    $("btn-launch").disabled = true;
-    $("btn-launch").textContent = "Starting OpenDive…";
-    try {
-      await invoke("finish_setup_and_launch");
-    } catch (err) {
-      $("btn-launch").disabled = false;
-      $("btn-launch").textContent = "Retry Launch";
-      $("scan-status").textContent = "Launch Failed";
-      $("scan-status").className = "badge warn";
-      $("footer-summary").textContent = "Daemon failed to start — review the error above and retry.";
-      showError(String(err));
+    clearError(); $("btn-launch").disabled = true; txt("btn-launch", "Starting OpenDive…");
+    try { await invoke("finish_setup_and_launch"); } catch (err) {
+      $("btn-launch").disabled = false; txt("btn-launch", "Retry Launch");
+      txt("scan-status", "Launch Failed"); cls("scan-status", "badge warn");
+      txt("footer-summary", "Daemon failed to start — review the error above and retry."); showError(String(err));
     }
   }
 
   async function copyBridgeToken() {
-    const btn = $("btn-copy-bridge-token"), status = $("bridge-token-status"), badge = $("bridge-pair-badge");
+    const btn = $("btn-copy-bridge-token");
     if (!btn) return;
     btn.disabled = true;
     try {
@@ -416,35 +409,37 @@
       const token = (typeof res === "string" ? res : res?.token || "").trim();
       if (!token) throw new Error("Pairing token not created yet — start OpenDive once, then click Copy Pairing Token.");
       if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(token);
-      btn.textContent = "Copied!";
-      if (badge) { badge.textContent = "Token Copied"; badge.className = "badge ok"; }
-      if (status) status.textContent = "Copied! Click the Chrome extension icon → Save & Pair.";
+      btn.textContent = "Copied!"; txt("bridge-pair-badge", "Token Copied"); cls("bridge-pair-badge", "badge ok");
+      txt("bridge-token-status", "Copied! Click the Chrome extension icon → Save & Pair.");
       setTimeout(() => { btn.textContent = "Copy Pairing Token"; }, 1800);
     } catch (err) {
-      if (badge) { badge.textContent = "Not Ready"; badge.className = "badge warn"; }
-      if (status) status.textContent = err?.message ? String(err.message) : "Start OpenDive once to generate your pairing token, then retry.";
-    } finally {
-      btn.disabled = false;
-    }
+      txt("bridge-pair-badge", "Not Ready"); cls("bridge-pair-badge", "badge warn");
+      txt("bridge-token-status", err?.message ? String(err.message) : "Start OpenDive once to generate your pairing token, then retry.");
+    } finally { btn.disabled = false; }
   }
 
   function syncRedactorUi(ready = Boolean(scan?.visual_redactor?.ready)) {
-    const on = Boolean($("chk-redactor")?.checked), opts = $("redactor-options"), badge = $("redactor-badge");
-    if (opts) opts.hidden = !on;
-    if (badge) { badge.textContent = !on ? "Off" : (ready ? "Weights Ready" : "Drop Weights"); badge.className = "badge " + (!on ? "" : (ready ? "ok" : "warn")); }
+    const onRed = Boolean($("chk-redactor")?.checked); hide("redactor-options", !onRed);
+    txt("redactor-badge", !onRed ? "Off" : (ready ? "Weights Ready" : "Drop Weights")); cls("redactor-badge", "badge " + (!onRed ? "" : (ready ? "ok" : "warn")));
   }
-  $("chk-redactor")?.addEventListener("change", () => syncRedactorUi());
-  $("voice-engine-select")?.addEventListener("change", () => { if (!installing) { selectedVoiceEngine = $("voice-engine-select").value; updateVoiceUi(); updateFooterButton(); } });
-  $("chk-moonshine")?.addEventListener("change", () => { if (!installing) { includeMoonshine = Boolean($("chk-moonshine").checked); updateVoiceUi(); updateFooterButton(); } });
-  $("byom-provider")?.addEventListener("change", () => { if (!installing) { selectedByomProvider = $("byom-provider").value; updateRouterUi(); } });
-  $("mic-select").addEventListener("change", updateMicWarning);
-  $("frontier-cap").addEventListener("change", updateFrontierUi);
-  $("btn-apply-dir").addEventListener("click", () => { const v = $("cache-dir-input").value.trim(); if (v) { customCacheDir = v; void runScan(v); } });
-  $("btn-test-mic").addEventListener("click", () => void testMic());
-  $("btn-rescan").addEventListener("click", () => void runScan());
-  $("btn-install").addEventListener("click", () => void startInstall());
-  $("btn-launch").addEventListener("click", () => void launchOpenDive());
-  $("btn-copy-bridge-token")?.addEventListener("click", () => void copyBridgeToken());
+  on("btn-why-toggle", "click", () => { const b = $("why-hardware-box"); if (b) { b.hidden = !b.hidden; txt("btn-why-toggle", b.hidden ? "Why this setup? +" : "Why this setup? −"); } });
+  on("btn-mode-toggle", "click", () => { userPinnedMode = true; setMode(activeMode === "workbench" ? "summary" : "workbench"); });
+  on("btn-back-summary", "click", () => { userPinnedMode = true; setMode("summary"); });
+  on("btn-open-doctor", "click", () => { userPinnedMode = true; setMode("workbench", "doctor"); });
+  on("btn-doctor-recheck", "click", () => void runScan());
+  on("btn-quick-mic", "click", () => { userPinnedMode = true; setMode("workbench", "voice"); void testMic(); });
+  document.querySelectorAll("[data-open-tab]").forEach((el) => el.addEventListener("click", () => { userPinnedMode = true; setMode("workbench", el.dataset.openTab); }));
+  document.querySelectorAll(".wb-nav").forEach((el) => el.addEventListener("click", () => setTab(el.dataset.tab)));
+  on("chk-redactor", "change", () => syncRedactorUi());
+  on("voice-engine-select", "change", () => { if (!installing) { selectedVoiceEngine = $("voice-engine-select").value; updateVoiceUi(); updateFooterButton(); } });
+  on("chk-moonshine", "change", () => { if (!installing) { includeMoonshine = Boolean($("chk-moonshine").checked); updateVoiceUi(); updateFooterButton(); } });
+  on("byom-provider", "change", () => { if (!installing) { selectedByomProvider = $("byom-provider").value; updateRouterUi(); } });
+  on("mic-select", "change", () => { updateMicWarning(); syncSummaryReceipt(); });
+  on("frontier-cap", "change", updateFrontierUi);
+  on("btn-apply-dir", "click", () => { const v = $("cache-dir-input").value.trim(); if (v) { customCacheDir = v; void runScan(v); } });
+  on("btn-test-mic", "click", () => void testMic()); on("btn-rescan", "click", () => void runScan());
+  on("btn-install", "click", () => void startInstall()); on("btn-launch", "click", () => void launchOpenDive());
+  on("btn-copy-bridge-token", "click", () => void copyBridgeToken());
   if (typeof listen === "function") listen("setup-event", ({ payload }) => handleSetupEvent(payload));
   void runScan();
 })();

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -164,3 +165,71 @@ def test_write_user_config_persists_vision_model(tmp_path: Path) -> None:
     env_text = (cfg_path.parent / ".env").read_text(encoding="utf-8")
     assert "OPENDIVE_VISION_MODEL=gemini:gemini-helium" in env_text
     assert "GEMINI_API_KEY=gm-test-key" in env_text
+
+
+def test_setup_ac_combo_mode_doctor_and_vision_choice_in_node() -> None:
+    setup_js = Path("apps/overlay-tauri/ui/js/setup.js").read_text(encoding="utf-8")
+    assert len(setup_js.splitlines()) <= 450
+    script = f"""
+    const invoked = [];
+    let scanPayload = null;
+    const mk = (id) => ({{
+      id, textContent: "", value: "", hidden: false, disabled: false, checked: false, className: "",
+      style: {{}}, dataset: {{}}, children: [], evs: {{}}, classList: {{ toggle() {{}} }},
+      appendChild(c) {{ this.children.push(c); return c; }}, append(...kids) {{ this.children.push(...kids); }},
+      replaceChildren(...kids) {{ this.children = [...kids]; }}, addEventListener(t, fn) {{ (this.evs[t] ||= []).push(fn); }},
+    }});
+    const ids = [
+      "view-summary","view-workbench","mode-tag","btn-mode-toggle","btn-open-doctor","doctor-pill-count","rail-doctor-count",
+      "doctor-eyebrow","doctor-issues","doctor-verified","vision-grid","vision-choice-badge","router-grid","profile-grid",
+      "drive-chips","cache-dir-input","mic-select","bt-note","secrets-cloudflare","secrets-byom","byom-provider","byom-key-label",
+      "byom-key","gemini-credits-note","frontier-cap","frontier-key-wrap","groq-box","frontier-badge","btn-install","btn-launch",
+      "btn-rescan","btn-test-mic","btn-apply-dir","footer-summary","scan-status","subtitle","error-panel","error-message",
+      "rec-banner","best-headline","rec-rationale","already-ready-wrap","already-ready-badges","needs-action-wrap","needs-action-text",
+      "hw-os","hw-cpu","hw-ram","hw-ram-avail","hw-gpu","hw-vram","hw-disk","hw-cache","voice-status-badge","voice-engine-select",
+      "voice-status-text","moonshine-opt-row","chk-moonshine","chk-ocu","ocu-badge","progress-panel","progress-pct","progress-fill",
+      "progress-title","progress-detail","tab-overview","tab-voice","tab-brain","tab-storage","tab-browser","tab-doctor","tab-advanced",
+    ];
+    const els = Object.fromEntries(ids.map((id) => [id, mk(id)]));
+    globalThis.document = {{ getElementById: (id) => els[id] || null, querySelectorAll: () => [], createElement: (t) => mk(t) }};
+    const mkScan = (needsSetup) => ({{
+      needs_setup: needsSetup, audio_models_ready: !needsSetup,
+      voice: {{ recommended_engine: "whisper_server", binary_found: true, model_found: !needsSetup, ready: !needsSetup, download_mb: needsSetup ? 574 : 0 }},
+      best_for_pc: {{ headline: "Best setup", rationale: "Fast + accurate", already_ready: [], needs_action: [] }},
+      host: {{ os_label: "macOS", cpu_cores: 8, ram_total_gb: 8, ram_available_gb: 4, gpu: {{ name: "M1", vram_gb: 0 }}, disk_free_gb: 84, cache_root: "/tmp/od", models_dir: "/tmp/od/models", config_exists: !needsSetup, configured_profile: "free_hybrid", configured_stt_engine: "whisper_server", configured_vision_model: "", configured_frontier_cap_usd: 0 }},
+      recommendation: {{ profile: "free_hybrid", moonshine: "small", rationale: "Fast" }},
+      profiles: [{{ id: "free_hybrid", title: "Local-First", tagline: "Fast", cost: "Free", recommended: true, total_human: "140 MiB", missing_bytes: 0, missing_human: "0 KiB", models_ready: true }}],
+      microphones: [], recommended_mic: null, drives: [],
+      doctor_checks: [
+        {{ name: "screen_recording", status: "warn", summary: "Permission not verified", remediation: "Open System Settings" }},
+        {{ name: "audio_models", status: "ok", summary: "All verified" }},
+      ],
+      backends: {{ ollama_running: false, codex_logged_in: true, gemini_configured: true, ocu_installed: true, npm_available: true }},
+    }});
+    scanPayload = mkScan(true);
+    globalThis.window = {{ __TAURI__: {{ core: {{ async invoke(cmd, args) {{ invoked.push({{ cmd, args }}); if (cmd === "scan_pc_setup") return scanPayload; return null; }} }} }} }};
+    new Function({json.dumps(setup_js)})();
+    (async () => {{
+      await new Promise((r) => setTimeout(r, 20));
+      const firstRunSummary = !els["view-summary"].hidden && els["view-workbench"].hidden;
+      const docCount = els["doctor-pill-count"].textContent;
+      const docIssues = els["doctor-issues"].children.length;
+      const docOk = els["doctor-verified"].children.length;
+      els["vision-grid"].children[0].onclick();
+      els["byom-key"].value = "gm-live-key";
+      els["btn-install"].evs.click[0]();
+      await new Promise((r) => setTimeout(r, 15));
+      const req = invoked.find((x) => x.cmd === "start_setup_install").args.request;
+      scanPayload = mkScan(false);
+      els["btn-rescan"].evs.click[0]();
+      await new Promise((r) => setTimeout(r, 20));
+      const returningWorkbench = els["view-summary"].hidden && !els["view-workbench"].hidden;
+      console.log(JSON.stringify({{ firstRunSummary, returningWorkbench, docCount, docIssues, docOk, vis: req.secrets.OPENDIVE_VISION_MODEL, gemKey: req.secrets.GEMINI_API_KEY }}));
+    }})();
+    """
+    res = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", check=False)
+    assert res.returncode == 0, f"node failed: {res.stderr}"
+    out = json.loads(res.stdout)
+    assert out["firstRunSummary"] is True and out["returningWorkbench"] is True
+    assert out["docCount"] == "1" and out["docIssues"] == 1 and out["docOk"] == 1
+    assert out["vis"] == "gemini:gemini-helium" and out["gemKey"] == "gm-live-key"

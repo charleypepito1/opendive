@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OpenDive Setup</title>
+  <title>OpenDive Setup &amp; Doctor</title>
   <link rel="stylesheet" href="./styles/theme.css">
   <link rel="stylesheet" href="./styles/setup.css">
 </head>
@@ -11,243 +11,352 @@
   <div class="setup-shell">
     <header class="setup-header">
       <div class="brand-row">
-        <img src="./icons/opendive-icon.svg" width="24" height="24" alt="" aria-hidden="true">
+        <img src="./icons/opendive-icon.svg" width="22" height="22" alt="" aria-hidden="true">
         <div>
-          <h1>OpenDive Setup</h1>
-          <p class="muted" id="subtitle">Checking what’s already ready on your PC for local-first voice &amp; screen control…</p>
+          <div class="wordmark-line">
+            <h1>OpenDive</h1>
+            <span class="wordmark-tag mono" id="mode-tag">SETUP</span>
+            <span class="badge" id="scan-status">Scanning…</span>
+          </div>
+          <p class="muted" id="subtitle">Scanning hardware for the fastest, highest-accuracy local-first setup…</p>
         </div>
       </div>
       <div class="header-actions">
+        <button id="btn-mode-toggle" class="btn-secondary" type="button">Workbench</button>
+        <button id="btn-open-doctor" class="btn-secondary" type="button">
+          <span>Doctor</span>
+          <span class="pill-count mono" id="doctor-pill-count" hidden>0</span>
+        </button>
         <button id="btn-rescan" class="btn-secondary" type="button">Rescan PC</button>
       </div>
     </header>
 
-    <main class="setup-main">
-      <section class="panel" aria-labelledby="h-scan">
-        <div class="panel-head">
-          <h2 id="h-scan">1. Your PC Scan</h2>
-          <span class="badge" id="scan-status">Scanning…</span>
-        </div>
-        <div class="hw-grid">
-          <div class="hw-card"><span class="hw-label">System</span><strong id="hw-os">—</strong><small id="hw-cpu" class="muted">—</small></div>
-          <div class="hw-card"><span class="hw-label">Memory</span><strong id="hw-ram">—</strong><small id="hw-ram-avail" class="muted">—</small></div>
-          <div class="hw-card"><span class="hw-label">GPU</span><strong id="hw-gpu">—</strong><small id="hw-vram" class="muted">—</small></div>
-          <div class="hw-card"><span class="hw-label">Storage</span><strong id="hw-disk">—</strong><small id="hw-cache" class="muted">—</small></div>
-        </div>
-        <div class="rec-banner" id="rec-banner" hidden>
+    <div class="setup-viewport">
+      <!-- ==================== CONCEPT A: RECOMMENDATION SHEET (FIRST-RUN) ==================== -->
+      <section class="summary-view" id="view-summary" aria-label="Recommended Setup">
+        <div class="rec-banner hero-verdict" id="rec-banner">
           <span class="rec-tag">Recommended Best Setup for Your PC</span>
-          <strong id="best-headline"></strong>
-          <p id="rec-rationale"></p>
-          <div id="already-ready-wrap" hidden style="margin-top:7px;">
-            <span class="muted">Already on your PC:</span>
-            <div id="already-ready-badges" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;"></div>
+          <strong class="verdict-h1" id="best-headline">Scanning your hardware…</strong>
+          <p class="verdict-lead" id="rec-rationale"></p>
+          <div class="verdict-meta">
+            <button class="btn-link" id="btn-why-toggle" type="button">Why this setup? +</button>
+            <div id="needs-action-wrap" hidden><span class="muted mono" id="needs-action-text"></span></div>
           </div>
-          <div id="needs-action-wrap" hidden style="margin-top:6px;">
-            <span class="muted" id="needs-action-text"></span>
+        </div>
+
+        <div class="why-box" id="why-hardware-box" hidden>
+          <div class="hw-grid">
+            <div class="hw-card"><span class="hw-label">System</span><strong id="hw-os">—</strong><small id="hw-cpu" class="muted">—</small></div>
+            <div class="hw-card"><span class="hw-label">Memory</span><strong id="hw-ram">—</strong><small id="hw-ram-avail" class="muted">—</small></div>
+            <div class="hw-card"><span class="hw-label">GPU</span><strong id="hw-gpu">—</strong><small id="hw-vram" class="muted">—</small></div>
+            <div class="hw-card"><span class="hw-label">Storage</span><strong id="hw-disk">—</strong><small id="hw-cache" class="muted">—</small></div>
           </div>
+          <div id="already-ready-wrap" hidden>
+            <span class="hw-label">Already ready on your PC</span>
+            <div class="ready-badges" id="already-ready-badges"></div>
+          </div>
+        </div>
+
+        <div class="receipt" aria-label="Recommended configuration">
+          <div class="r-row">
+            <span class="r-k">Voice</span>
+            <div class="r-mid"><span class="r-v" id="rec-voice-val">Whisper large-v3-turbo</span><span class="r-sub" id="rec-voice-sub">Checking voice engine…</span></div>
+            <button class="btn-secondary" type="button" data-open-tab="voice">Change</button>
+          </div>
+          <div class="r-row">
+            <span class="r-k">AI brain</span>
+            <div class="r-mid"><span class="r-v" id="rec-brain-val">Local AI + Gemini Helium / Codex Astra</span><span class="r-sub" id="rec-brain-sub">Everyday commands stay 100% local</span></div>
+            <button class="btn-secondary" type="button" data-open-tab="brain">Change</button>
+          </div>
+          <div class="r-row">
+            <span class="r-k">Microphone</span>
+            <div class="r-mid"><span class="r-v" id="rec-mic-val">System Default Microphone</span><span class="r-sub" id="rec-mic-sub">Click Test to hear yourself (3s)</span></div>
+            <button class="btn-secondary" id="btn-quick-mic" type="button">Test</button>
+          </div>
+          <div class="r-row">
+            <span class="r-k">Model storage</span>
+            <div class="r-mid"><span class="r-v mono" id="rec-drive-val">~/.cache/opendive/models</span><span class="r-sub" id="rec-drive-sub">Checking free space…</span></div>
+            <button class="btn-secondary" type="button" data-open-tab="storage">Change</button>
+          </div>
+        </div>
+
+        <div class="summary-subactions">
+          <button class="btn-secondary" type="button" data-open-tab="browser">Pair Browser Turbo</button>
+          <button class="btn-link" type="button" data-open-tab="advanced">Advanced settings →</button>
         </div>
       </section>
 
-      <section class="panel" aria-labelledby="h-build">
-        <div class="panel-head">
-          <h2 id="h-build">2. Voice Engine, Setup Mode &amp; Download Folder</h2>
-          <span class="badge" id="voice-status-badge">Checking Whisper…</span>
-        </div>
-        <div class="drive-box" id="voice-engine-box">
-          <label class="field">
-            <span class="field-label">Voice Engine (Speech-to-Text)</span>
-            <select id="voice-engine-select">
-              <option value="whisper_server">Whisper large-v3-turbo (Best · Bilingual EN/FR)</option>
-              <option value="whisper_cpp">Whisper large-v3-turbo CLI (Zero Idle RAM)</option>
-              <option value="moonshine">Moonshine English-only (Lightest · Lower Accuracy)</option>
-            </select>
-          </label>
-          <small class="muted" id="voice-status-text">Checking existing Whisper install on your PC…</small>
-          <label class="check-row" id="moonshine-opt-row">
-            <input type="checkbox" id="chk-moonshine">
-            <span>Also install Moonshine for live mid-sentence captions (optional)</span>
-          </label>
-        </div>
-        <div class="profile-grid" id="profile-grid"></div>
-
-        <div class="drive-box">
-          <div class="field-label">Where should OpenDive download models? (Click any drive or type a folder, e.g. <code>R:\OpenDive</code>)</div>
-          <div class="drive-chips" id="drive-chips"></div>
-          <div class="path-row">
-            <input id="cache-dir-input" type="text" placeholder="e.g. R:\OpenDive" autocomplete="off">
-            <button id="btn-apply-dir" class="btn-secondary" type="button">Use Folder</button>
+      <!-- ==================== CONCEPT C: SETUP & DOCTOR WORKBENCH ==================== -->
+      <section class="wb-shell" id="view-workbench" hidden aria-label="Setup and Doctor Workbench">
+        <aside class="wb-rail" aria-label="Settings and Doctor navigation">
+          <button class="wb-nav active" type="button" data-tab="overview"><span>Overview</span></button>
+          <button class="wb-nav" type="button" data-tab="voice"><span>Voice &amp; mic</span></button>
+          <button class="wb-nav" type="button" data-tab="brain"><span>AI brain</span></button>
+          <button class="wb-nav" type="button" data-tab="storage"><span>Storage</span></button>
+          <button class="wb-nav" type="button" data-tab="browser"><span>Browser Turbo</span></button>
+          <div class="wb-sep"></div>
+          <button class="wb-nav" type="button" data-tab="doctor">
+            <span>Doctor</span>
+            <span class="rail-count mono" id="rail-doctor-count" hidden>0</span>
+          </button>
+          <button class="wb-nav" type="button" data-tab="advanced"><span>Advanced</span></button>
+          <div class="wb-rail-foot">
+            <button class="btn-secondary wb-foot-btn" id="btn-back-summary" type="button">Summary sheet</button>
           </div>
-        </div>
-      </section>
+        </aside>
 
-      <section class="panel" aria-labelledby="h-mic">
-        <div class="panel-head">
-          <h2 id="h-mic">3. Microphone &amp; Sound Check</h2>
-          <button id="btn-test-mic" class="btn-secondary" type="button">Test Mic (3s &amp; Hear Yourself)</button>
-        </div>
-        <label class="field">
-          <span class="field-label">Choose Microphone</span>
-          <select id="mic-select"></select>
-        </label>
-        <div class="note-banner warn" id="bt-note" hidden>
-          <strong>Bluetooth headset note:</strong> Your Bluetooth mic will work (we’ll enable Bluetooth support automatically),
-          but Windows drops Bluetooth headphones into “phone-call” mono mode while the mic is listening — music/games can sound muffled.
-          Hit <strong>Test Mic</strong> above to hear how it sounds!
-        </div>
-        <div class="mic-test-box" id="mic-test-box" hidden>
-          <div class="mic-test-top">
-            <strong id="mic-test-status">Recording 3 seconds — speak or clap twice…</strong>
-            <code id="mic-test-db"></code>
-          </div>
-          <div class="meter-track"><div class="meter-fill" id="mic-meter-fill"></div></div>
-          <p class="muted" id="mic-test-verdict"></p>
-        </div>
-      </section>
-
-      <section class="panel" aria-labelledby="h-router">
-        <div class="panel-head">
-          <h2 id="h-router">4. AI Brain for Complex Screen Tasks</h2>
-          <span class="badge" id="router-status-badge">Checking…</span>
-        </div>
-        <div class="note-banner" id="router-readiness-banner" hidden>
-          <strong id="router-readiness-title"></strong>
-          <span id="router-readiness-detail"></span>
-        </div>
-        <p class="muted">
-          Everyday commands (open YouTube, scroll, switch tabs, volume, Whisper voice) ALWAYS run locally on your PC using zero AI quota.
-          Choose what handles harder multi-step screen requests:
-        </p>
-        <div class="router-grid" id="router-grid"></div>
-
-        <div class="secrets-box" id="secrets-cloudflare" hidden>
-          <label class="field">
-            <span class="field-label">Cloudflare Account ID</span>
-            <input id="cf-account" type="text" placeholder="From Cloudflare Dashboard → Workers AI" autocomplete="off">
-          </label>
-          <label class="field">
-            <span class="field-label">Cloudflare API Token</span>
-            <input id="cf-token" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
-          </label>
-        </div>
-
-        <div class="field" id="secrets-byom" hidden>
-          <div class="secrets-box">
-            <label class="field">
-              <span class="field-label">Cloud API Provider</span>
-              <select id="byom-provider">
-                <option value="gemini">Google Gemini (GEMINI_API_KEY)</option>
-                <option value="anthropic">Anthropic Claude (ANTHROPIC_API_KEY)</option>
-                <option value="openai">OpenAI (OPENAI_API_KEY)</option>
-                <option value="openrouter">OpenRouter (OPENROUTER_API_KEY)</option>
-              </select>
-            </label>
-            <label class="field">
-              <span class="field-label" id="byom-key-label">Gemini API Key (GEMINI_API_KEY)</span>
-              <input id="byom-key" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
-            </label>
-          </div>
-          <div class="note-banner" id="gemini-credits-note" hidden>
-            <strong>Already have Google AI Pro or Ultra?</strong><br>
-            Unlike Codex CLI, OpenDive can’t use your Google AI subscription to sign in. Google requires a Gemini API key here.<br>
-            <strong>Monthly API credits</strong> — Pro $10 · Ultra $40–$100 (USD).
-            Claim your Developer Program credits in Google AI Studio → Claim monthly credits.<br>
-            <strong>Screenshot privacy</strong> — Google doesn’t train on screenshots sent through a Paid project. Free-tier screenshots may be used for training.
-          </div>
-        </div>
-
-        <div class="note-banner" id="privacy-matrix">
-          <strong>What Leaves Your Computer:</strong>
-          Audio (mic, clap, VAD, Whisper STT, TTS) &amp; everyday local commands stay <strong>100% local on-device with zero quota</strong>.
-          Only complex multi-step screen turns go to an optional cloud provider if you select one.
-        </div>
-      </section>
-
-      <section class="panel" aria-labelledby="h-frontier">
-        <div class="panel-head">
-          <h2 id="h-frontier">5. Frontier Vision Fallback &amp; Add-ons (Optional)</h2>
-          <span class="badge" id="frontier-badge">Off ($0)</span>
-        </div>
-        <p class="muted">
-          If local screen reading fails twice on a tricky app, OpenDive can optionally escalate 1–3 screenshots to a frontier AI model
-          (strictly capped at your monthly budget — defaults to <strong>Off</strong>).
-        </p>
-        <div class="form-grid">
-          <label class="field">
-            <span class="field-label">Monthly Frontier Fallback Cap</span>
-            <select id="frontier-cap">
-              <option value="0">Off ($0 / mo — Local Only)</option>
-              <option value="2">Light Safety Net (Cap at $2 / mo)</option>
-              <option value="5">Standard Fallback (Cap at $5 / mo)</option>
-              <option value="10">Power User (Cap at $10 / mo)</option>
-            </select>
-          </label>
-          <label class="field" id="frontier-key-wrap" hidden>
-            <span class="field-label">Frontier / Vision API Key (Gemini or OpenRouter)</span>
-            <input id="frontier-key" type="password" placeholder="Paste Gemini key (or reuse OpenRouter key above)" autocomplete="off">
-          </label>
-        </div>
-        <div class="secrets-box" id="groq-box" hidden>
-          <label class="field">
-            <span class="field-label">Optional Groq API Key (Free fast multi-step planner)</span>
-            <input id="groq-key" type="password" placeholder="gsk_… (optional)" autocomplete="off">
-          </label>
-        </div>
-        <label class="check-row" id="ocu-row">
-          <input type="checkbox" id="chk-ocu">
-          <span>Also install <code>open-computer-use</code> (<code>ocu</code>) desktop control MCP via npm</span>
-          <span class="badge" id="ocu-badge">Checking…</span>
-        </label>
-        <div class="drive-box" id="redactor-box">
-          <label class="check-row" id="redactor-row">
-            <input type="checkbox" id="chk-redactor">
-            <span>Enable BYO Local Visual Privacy Redactor (e.g. Blink-4.3M ONNX — user-supplied, at your own risk)</span>
-            <span class="badge" id="redactor-badge">Off</span>
-          </label>
-          <div id="redactor-options" hidden>
-            <label class="field" style="margin-top:8px;">
-              <span class="field-label">BYO ONNX Weights Folder (drop your own <code>.onnx</code> files here)</span>
-              <input id="redactor-dir-input" type="text" placeholder="e.g. E:\OpenDive\models\visual_redactor" autocomplete="off">
-            </label>
-            <label class="check-row" id="relax-blindfold-row">
-              <input type="checkbox" id="chk-relax-blindfold">
-              <span>Relax Blindfold on personal tabs when local redactor weights are loaded (RED confirmations &amp; kill switches stay ON)</span>
-            </label>
-            <div class="note-banner warn" id="redactor-note" style="margin-top:8px;">
-              <strong>Third-party BYO model (at your own risk):</strong> OpenDive bundles zero proprietary weights. Fail-closed: if weights are missing or fail to load, full Blindfold stays ON.
+        <main class="wb-main" id="wb-main">
+          <!-- TAB: OVERVIEW -->
+          <section class="wb-pane" id="tab-overview" aria-labelledby="h-ov">
+            <div class="pane-head">
+              <span class="rec-tag">HARDWARE-SCANNED PROFILE</span>
+              <h2 class="pane-h2" id="h-ov">Overview</h2>
+              <p class="muted" id="ov-rationale">Local-first voice &amp; shortcuts with optional cloud vision.</p>
             </div>
-          </div>
-        </div>
-      </section>
+            <div class="c-list">
+              <div class="c-item"><span>Speech engine</span><span class="mono" id="ov-voice">Checking…</span></div>
+              <div class="c-item"><span>AI vision brain</span><span class="mono" id="ov-brain">Checking…</span></div>
+              <div class="c-item"><span>Microphone</span><span class="mono" id="ov-mic">Checking…</span></div>
+              <div class="c-item"><span>Model storage</span><span class="mono" id="ov-drive">Checking…</span></div>
+              <div class="c-item"><span>Keyframe visual memory</span><span class="mono status-ok">RAM Ring · Blindfold Active</span></div>
+            </div>
+            <div class="ov-actions">
+              <button class="btn-secondary" type="button" data-open-tab="doctor" id="ov-doctor-btn">Inspect Doctor checks</button>
+              <button class="btn-secondary" type="button" data-open-tab="brain">Configure AI brain</button>
+            </div>
+          </section>
 
-      <section class="panel" id="bridge-pair-panel" aria-labelledby="h-bridge">
-        <div class="panel-head">
-          <h2 id="h-bridge">6. Browser Turbo Extension (Optional, 5s)</h2>
-          <span class="badge" id="bridge-pair-badge">1-Click Pair</span>
-        </div>
-        <p class="muted">
-          Load unpacked folder <code id="bridge-ext-path">apps/browser-extension</code> in Chrome/Edge/Brave
-          (<code>chrome://extensions</code> → Developer mode → Load unpacked), then open the extension popup and paste your pairing token.
-        </p>
-        <div class="footer-actions" style="align-items:center; flex-wrap:wrap;">
-          <button id="btn-copy-bridge-token" class="btn-secondary" type="button">Copy Pairing Token</button>
-          <span class="muted mono" id="bridge-token-status">Loopback 127.0.0.1 · CSWSH-hardened 256-bit token</span>
-        </div>
-      </section>
+          <!-- TAB: VOICE & MIC -->
+          <section class="wb-pane" id="tab-voice" hidden aria-labelledby="h-voice">
+            <div class="panel-head">
+              <h2 class="pane-h2" id="h-voice">Voice &amp; Microphone</h2>
+              <span class="badge" id="voice-status-badge">Checking Whisper…</span>
+            </div>
+            <div class="drive-box" id="voice-engine-box">
+              <label class="field">
+                <span class="field-label">Voice Engine (Speech-to-Text)</span>
+                <select id="voice-engine-select">
+                  <option value="whisper_server">Whisper large-v3-turbo (Best · Bilingual EN/FR)</option>
+                  <option value="whisper_cpp">Whisper large-v3-turbo CLI (Zero Idle RAM)</option>
+                  <option value="moonshine">Moonshine English-only (Lightest · Lower Accuracy)</option>
+                </select>
+              </label>
+              <small class="muted" id="voice-status-text">Checking existing Whisper install on your PC…</small>
+              <label class="check-row" id="moonshine-opt-row">
+                <input type="checkbox" id="chk-moonshine">
+                <span>Also install Moonshine for live mid-sentence captions (optional)</span>
+              </label>
+            </div>
+            <div class="drive-box">
+              <div class="panel-head">
+                <span class="field-label">Microphone &amp; Sound Check</span>
+                <button id="btn-test-mic" class="btn-secondary" type="button">Test Mic (3s &amp; Hear Yourself)</button>
+              </div>
+              <select id="mic-select" aria-label="Choose Microphone"></select>
+              <div class="note-banner warn" id="bt-note" hidden>
+                <strong>Bluetooth headset note:</strong> Your Bluetooth mic will work (Bluetooth HFP enabled automatically),
+                but OS audio may drop to mono call mode while listening. Hit <strong>Test Mic</strong> to verify clarity.
+              </div>
+              <div class="mic-test-box" id="mic-test-box" hidden>
+                <div class="mic-test-top">
+                  <strong id="mic-test-status">Recording 3 seconds — speak or clap twice…</strong>
+                  <code id="mic-test-db"></code>
+                </div>
+                <div class="meter-track"><div class="meter-fill" id="mic-meter-fill"></div></div>
+                <p class="muted" id="mic-test-verdict"></p>
+              </div>
+            </div>
+          </section>
 
-      <section class="panel" id="progress-panel" hidden aria-live="polite">
-        <div class="panel-head">
-          <h2 id="progress-title">Installing…</h2>
-          <code id="progress-pct">0%</code>
-        </div>
-        <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
-        <p class="muted mono progress-detail" id="progress-detail">Preparing download…</p>
-      </section>
+          <!-- TAB: AI BRAIN -->
+          <section class="wb-pane" id="tab-brain" hidden aria-labelledby="h-router">
+            <div class="panel-head">
+              <h2 class="pane-h2" id="h-router">4. AI Brain for Complex Screen Tasks</h2>
+              <span class="badge" id="router-status-badge">Checking…</span>
+            </div>
+            <div class="note-banner" id="router-readiness-banner" hidden>
+              <strong id="router-readiness-title"></strong>
+              <span id="router-readiness-detail"></span>
+            </div>
 
-      <section class="panel error-panel" id="error-panel" hidden role="alert">
-        <strong>Setup Error</strong>
-        <p id="error-message"></p>
+            <div class="drive-box">
+              <div class="panel-head">
+                <span class="field-label">Top Vision Model Choice (Screen Grounding &amp; Temporal Memory)</span>
+                <span class="badge ok" id="vision-choice-badge">Auto</span>
+              </div>
+              <div class="vision-grid" id="vision-grid"></div>
+            </div>
+
+            <p class="muted">
+              Everyday commands (open apps, scroll, switch tabs, volume, Whisper voice) ALWAYS run locally with zero quota.
+              Pick your routing preference for multi-step screen tasks:
+            </p>
+            <div class="router-grid" id="router-grid"></div>
+
+            <div class="secrets-box" id="secrets-cloudflare" hidden>
+              <label class="field">
+                <span class="field-label">Cloudflare Account ID</span>
+                <input id="cf-account" type="text" placeholder="From Cloudflare Dashboard → Workers AI" autocomplete="off">
+              </label>
+              <label class="field">
+                <span class="field-label">Cloudflare API Token</span>
+                <input id="cf-token" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
+              </label>
+            </div>
+
+            <div class="field" id="secrets-byom" hidden>
+              <div class="secrets-box">
+                <label class="field">
+                  <span class="field-label">Cloud API Provider</span>
+                  <select id="byom-provider">
+                    <option value="gemini">Google Gemini (GEMINI_API_KEY)</option>
+                    <option value="anthropic">Anthropic Claude (ANTHROPIC_API_KEY)</option>
+                    <option value="openai">OpenAI (OPENAI_API_KEY)</option>
+                    <option value="openrouter">OpenRouter (OPENROUTER_API_KEY)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="field-label" id="byom-key-label">Gemini API Key (GEMINI_API_KEY)</span>
+                  <input id="byom-key" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
+                </label>
+              </div>
+              <div class="note-banner" id="gemini-credits-note" hidden>
+                <strong>Already have Google AI Pro or Ultra?</strong><br>
+                Unlike Codex CLI, OpenDive can’t use your Google AI subscription to sign in. Google requires a Gemini API key here.<br>
+                <strong>Monthly API credits</strong> — Pro $10 · Ultra $40–$100 (USD).
+                Claim your Developer Program credits in Google AI Studio → Claim monthly credits.<br>
+                <strong>Screenshot privacy</strong> — Google doesn’t train on screenshots sent through a Paid project. Free-tier screenshots may be used for training.
+              </div>
+            </div>
+
+            <div class="note-banner" id="privacy-matrix">
+              <strong>What Leaves Your Computer:</strong>
+              Audio (mic, clap, VAD, Whisper STT, TTS) &amp; everyday local commands stay <strong>100% local on-device with zero quota</strong>.
+            </div>
+          </section>
+
+          <!-- TAB: STORAGE -->
+          <section class="wb-pane" id="tab-storage" hidden aria-labelledby="h-storage">
+            <div class="panel-head">
+              <h2 class="pane-h2" id="h-storage">Profile &amp; Model Storage</h2>
+              <span class="badge" id="storage-free-badge">—</span>
+            </div>
+            <div class="profile-grid" id="profile-grid"></div>
+            <div class="drive-box">
+              <div class="field-label">Where should OpenDive download models? (Click any drive or enter a folder, e.g. <code>E:\OpenDive</code>)</div>
+              <div class="drive-chips" id="drive-chips"></div>
+              <div class="path-row">
+                <input id="cache-dir-input" type="text" placeholder="e.g. E:\OpenDive" autocomplete="off">
+                <button id="btn-apply-dir" class="btn-secondary" type="button">Use Folder</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB: BROWSER TURBO -->
+          <section class="wb-pane" id="tab-browser" hidden aria-labelledby="h-bridge">
+            <div class="panel-head">
+              <h2 class="pane-h2" id="h-bridge">Browser Turbo Extension</h2>
+              <span class="badge" id="bridge-pair-badge">1-Click Pair</span>
+            </div>
+            <p class="muted">
+              Load unpacked folder <code id="bridge-ext-path">apps/browser-extension</code> in Chrome/Edge/Brave
+              (<code>chrome://extensions</code> → Developer mode → Load unpacked), then open the extension popup and paste your pairing token.
+            </p>
+            <div class="drive-box">
+              <div class="footer-actions" style="align-items:center; flex-wrap:wrap;">
+                <button id="btn-copy-bridge-token" class="btn-secondary" type="button">Copy Pairing Token</button>
+                <span class="muted mono" id="bridge-token-status">Loopback 127.0.0.1 · CSWSH-hardened 256-bit token</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB: DOCTOR -->
+          <section class="wb-pane" id="tab-doctor" hidden aria-labelledby="h-doctor">
+            <div class="panel-head">
+              <div>
+                <span class="rec-tag" id="doctor-eyebrow">PREFLIGHT DIAGNOSTICS</span>
+                <h2 class="pane-h2" id="h-doctor">Doctor</h2>
+              </div>
+              <button class="btn-secondary" id="btn-doctor-recheck" type="button">Run Doctor Again</button>
+            </div>
+            <div class="doctor-issues" id="doctor-issues"></div>
+            <div class="c-list" id="doctor-verified"></div>
+          </section>
+
+          <!-- TAB: ADVANCED -->
+          <section class="wb-pane" id="tab-advanced" hidden aria-labelledby="h-frontier">
+            <div class="panel-head">
+              <h2 class="pane-h2" id="h-frontier">Frontier Fallback &amp; Add-ons</h2>
+              <span class="badge" id="frontier-badge">Off ($0)</span>
+            </div>
+            <p class="muted">
+              Optional budget-capped frontier escalation if local screen reading fails twice (defaults to <strong>Off</strong>).
+            </p>
+            <div class="form-grid">
+              <label class="field">
+                <span class="field-label">Monthly Frontier Fallback Cap</span>
+                <select id="frontier-cap">
+                  <option value="0">Off ($0 / mo — Local Only)</option>
+                  <option value="2">Light Safety Net (Cap at $2 / mo)</option>
+                  <option value="5">Standard Fallback (Cap at $5 / mo)</option>
+                  <option value="10">Power User (Cap at $10 / mo)</option>
+                </select>
+              </label>
+              <label class="field" id="frontier-key-wrap" hidden>
+                <span class="field-label">Frontier / Vision API Key (Gemini or OpenRouter)</span>
+                <input id="frontier-key" type="password" placeholder="Paste Gemini key (or reuse OpenRouter key)" autocomplete="off">
+              </label>
+            </div>
+            <div class="secrets-box" id="groq-box" hidden>
+              <label class="field">
+                <span class="field-label">Optional Groq API Key (Free fast multi-step planner)</span>
+                <input id="groq-key" type="password" placeholder="gsk_… (optional)" autocomplete="off">
+              </label>
+            </div>
+            <label class="check-row" id="ocu-row">
+              <input type="checkbox" id="chk-ocu">
+              <span>Also install <code>open-computer-use</code> (<code>ocu</code>) desktop control MCP via npm</span>
+              <span class="badge" id="ocu-badge">Checking…</span>
+            </label>
+            <div class="drive-box" id="redactor-box">
+              <label class="check-row" id="redactor-row">
+                <input type="checkbox" id="chk-redactor">
+                <span>Enable BYO Local Visual Privacy Redactor (e.g. Blink-4.3M ONNX — user-supplied, at your own risk)</span>
+                <span class="badge" id="redactor-badge">Off</span>
+              </label>
+              <div id="redactor-options" hidden>
+                <label class="field" style="margin-top:8px;">
+                  <span class="field-label">BYO ONNX Weights Folder (drop your own <code>.onnx</code> files here)</span>
+                  <input id="redactor-dir-input" type="text" placeholder="e.g. E:\OpenDive\models\visual_redactor" autocomplete="off">
+                </label>
+                <label class="check-row" id="relax-blindfold-row">
+                  <input type="checkbox" id="chk-relax-blindfold">
+                  <span>Relax Blindfold on personal tabs when local redactor weights are loaded (RED confirmations &amp; kill switches stay ON)</span>
+                </label>
+                <div class="note-banner warn" id="redactor-note" style="margin-top:8px;">
+                  <strong>Third-party BYO model (at your own risk):</strong> OpenDive bundles zero proprietary weights. Fail-closed: if weights are missing or fail to load, full Blindfold stays ON.
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
       </section>
-    </main>
+    </div>
+
+    <!-- Shared live install progress & error strip -->
+    <section class="status-strip" id="progress-panel" hidden aria-live="polite">
+      <div class="panel-head">
+        <strong id="progress-title">Installing…</strong>
+        <code id="progress-pct">0%</code>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+      <p class="muted mono progress-detail" id="progress-detail">Preparing download…</p>
+    </section>
+
+    <section class="status-strip error-panel" id="error-panel" hidden role="alert">
+      <strong>Setup Error</strong>
+      <p id="error-message"></p>
+    </section>
 
     <footer class="setup-footer">
       <span class="muted mono" id="footer-summary">Scanning system…</span>

@@ -308,6 +308,7 @@ def scan_pc(
             "disk_free_gb": disk_free_gb, "cache_root": str(cache_root), "models_dir": str(models_dir),
             "config_path": str(cfg_path), "config_exists": cfg_exists, "configured_profile": cfg.profile,
             "configured_stt_engine": cfg.audio.stt_engine, "configured_mic": cfg.audio.input_device,
+            "configured_vision_model": env.get("OPENDIVE_VISION_MODEL", "").strip() or cfg.vision.cloud_vlm_model,
             "configured_frontier_cap_usd": cfg.vision.frontier_burst_monthly_cap_usd,
             "configured_execution_mode": cfg.safety.execution_mode.value,
         },
