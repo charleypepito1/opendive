@@ -404,7 +404,7 @@ def dispatch_systemone(
         if (paused := _pause_destructive_if_needed(daemon, probe, cleaned, trigger_source, stt_ms, router_ms, started)) is not None:
             return paused
         is_qa = _is_screen_qa_utterance(cleaned)
-        daemon._emit(ev.StatusUpdateEvent(phase="thinking", detail=format_thinking_status(probe.active_app, turn_index=len(daemon.recent_actions))))
+        daemon._emit(ev.StatusUpdateEvent(phase="thinking", detail=format_thinking_status(probe.active_app, turn_index=len(daemon.recent_actions), utterance=cleaned)))
         return daemon._run_live_agent(cleaned, probe, tier=ExecutionTier.QA if is_qa else ExecutionTier.TIER2, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
 
     if daemon.systemone_client is not None:

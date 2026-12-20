@@ -86,6 +86,36 @@ def _scan_localappdata_squirrel(local_root: Path, seen: dict[str, AppEntry]) -> 
                     _record_entry(seen, preferred)
 
 
+_WIN_INBOX_APPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("Paint", "mspaint.exe", ("paint", "ms paint", "mspaint", "microsoft paint")),
+    ("Notepad", "notepad.exe", ("notepad", "note pad")),
+    ("Calculator", "calc.exe", ("calculator", "calc")),
+    ("Snipping Tool", "snippingtool.exe", ("snipping tool", "screenshot tool")),
+    ("Task Manager", "taskmgr.exe", ("task manager", "taskmgr")),
+    ("File Explorer", "explorer.exe", ("file explorer", "explorer", "files")),
+    ("Settings", "ms-settings:", ("settings", "windows settings")),
+)
+
+
+def _add_windows_inbox_apps(env: Mapping[str, str], seen: dict[str, AppEntry]) -> None:
+    """Register standard Windows 11 inbox apps (Paint/Notepad/Calc/etc.) absent from Start Menu .lnk."""
+    if sys.platform != "win32":
+        return
+    sys32 = Path(env.get("SystemRoot") or env.get("WINDIR") or r"C:\Windows") / "System32"
+    winapps = Path(local) / "Microsoft" / "WindowsApps" if (local := env.get("LOCALAPPDATA")) else None
+    for display_name, exe_name, aliases in _WIN_INBOX_APPS:
+        key = display_name.lower()
+        if key in seen:
+            continue
+        target = exe_name
+        if not exe_name.endswith(":"):
+            for folder in (winapps, sys32):
+                if folder is not None and (cand := folder / exe_name).is_file():
+                    target = str(cand)
+                    break
+        seen[key] = AppEntry(name=display_name, path=target, aliases=aliases)
+
+
 def discover_windows_apps(
     *,
     env: Mapping[str, str],
@@ -115,6 +145,8 @@ def discover_windows_apps(
     if local := env.get("LOCALAPPDATA"):
         _scan_localappdata_squirrel(Path(local), seen)
 
+    _add_windows_inbox_apps(env, seen)
+
     return sorted(seen.values(), key=lambda entry: entry.name.lower())
 
 
@@ -125,6 +157,10 @@ _APP_PROCESSES = {
     "googlechrome": ("chrome",),
     "microsoftedge": ("msedge",),
     "visualstudiocode": ("code",),
+    "paint": ("mspaint", "paint"),
+    "mspaint": ("mspaint", "paint"),
+    "notepad": ("notepad",),
+    "calculator": ("calculatorapp", "calc"),
 }
 
 

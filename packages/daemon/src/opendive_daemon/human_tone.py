@@ -32,11 +32,86 @@ _APP_DISPLAY_MAP: dict[str, str] = {
     "spotify": "Spotify",
     "notion": "Notion",
     "steam": "Steam",
+    "mspaint": "Paint",
+    "paint": "Paint",
+    "notepad": "Notepad",
+    "calc": "Calculator",
+    "calculatorapp": "Calculator",
+    "snippingtool": "Snipping Tool",
+    "taskmgr": "Task Manager",
 }
 
 _WORKING_PREFIXES: tuple[str, ...] = ("On it", "Got it", "Checking")
 _EXT_RE = re.compile(r"\.(?:exe|app|bin)$", re.IGNORECASE)
 _SPACE_RE = re.compile(r"\s+")
+_POLITE_LEAD_RE = re.compile(
+    r"^(?:hey\s+opendive|opendive|please|can\s+you|could\s+you|would\s+you|just|go\s+ahead\s+and)\s+",
+    re.IGNORECASE,
+)
+_OPEN_APP_GOAL_RE = re.compile(
+    r"^(?:open|launch|start|ouvre|lance)\s+(?:up\s+)?([a-z0-9][a-z0-9 .+\-]{1,28}?)"
+    r"(?:\s+(?:and|then|to|for|please)\b|[?.!]|$)",
+    re.IGNORECASE,
+)
+_SWITCH_APP_GOAL_RE = re.compile(
+    r"^(?:switch\s+to|focus|bring\s+up|go\s+to)\s+(?:the\s+)?([a-z0-9][a-z0-9 .+\-]{1,28}?)"
+    r"(?:\s+(?:and|then|to|for|please|window|app)\b|[?.!]|$)",
+    re.IGNORECASE,
+)
+_IN_APP_GOAL_RE = re.compile(
+    r"\b(?:in|on)\s+([a-z0-9][a-z0-9 .+\-]{1,24}?)(?:\s+(?:please|now)\b|[?.!]|$)",
+    re.IGNORECASE,
+)
+_NON_APP_OPEN_PREFIXES: tuple[str, ...] = (
+    "the ", "a ", "an ", "this ", "that ", "my ", "it", "video", "link", "tab", "page",
+    "window", "menu", "folder", "file", "history", "watch later", "home", "comments",
+)
+_KNOWN_TARGET_APPS: frozenset[str] = frozenset(_APP_DISPLAY_MAP.keys()) | frozenset(
+    v.lower().replace(" ", "") for v in _APP_DISPLAY_MAP.values()
+)
+
+
+def _clean_utterance_for_hud(utterance: str) -> str:
+    text = (utterance or "").strip()
+    if text.startswith("[RETRY:"):
+        _, _, rest = text.partition("\nGoal:")
+        text = rest.strip() or text
+    prev = ""
+    while text != prev:
+        prev = text
+        text = _POLITE_LEAD_RE.sub("", text).strip()
+    return text
+
+
+def _format_target_app_label(raw_target: str) -> str:
+    cleaned = _SPACE_RE.sub(" ", raw_target.strip(" .?!"))
+    key = re.sub(r"[\s_-]+", "", cleaned.lower())
+    if key in _APP_DISPLAY_MAP:
+        return _APP_DISPLAY_MAP[key]
+    return cleaned.title() if cleaned.islower() else cleaned[:28]
+
+
+def extract_hud_intent_label(utterance: str | None) -> tuple[str, str] | None:
+    """Detect app-opening / app-switching goals so the HUD says 'Opening Paint' instead of 'Looking at PowerShell'."""
+    text = _clean_utterance_for_hud(utterance or "")
+    if not text:
+        return None
+    if m := _OPEN_APP_GOAL_RE.match(text):
+        raw = m.group(1).strip()
+        low = raw.lower()
+        if not any(low == p.strip() or low.startswith(p) for p in _NON_APP_OPEN_PREFIXES):
+            return ("Opening", _format_target_app_label(raw))
+    if m := _SWITCH_APP_GOAL_RE.match(text):
+        raw = m.group(1).strip()
+        low = raw.lower()
+        if not any(low == p.strip() or low.startswith(p) for p in _NON_APP_OPEN_PREFIXES):
+            return ("Switching to", _format_target_app_label(raw))
+    if m := _IN_APP_GOAL_RE.search(text):
+        raw = m.group(1).strip()
+        key = re.sub(r"[\s_-]+", "", raw.lower())
+        if key in _KNOWN_TARGET_APPS:
+            return ("target", _format_target_app_label(raw))
+    return None
 
 
 def friendly_app_name(raw_app: str | None) -> str:
@@ -50,15 +125,30 @@ def friendly_app_name(raw_app: str | None) -> str:
     return _SPACE_RE.sub(" ", cleaned)[:32]
 
 
-def format_thinking_status(active_app: str | None, *, turn_index: int = 0) -> str:
-    """Format a calm, alive thinking line like ``On it · GeForce NOW``."""
+def format_thinking_status(
+    active_app: str | None, *, turn_index: int = 0, utterance: str | None = None,
+) -> str:
+    """Format a calm, intent-aware thinking line like ``Opening Paint`` or ``On it · GeForce NOW``."""
+    intent = extract_hud_intent_label(utterance)
+    if intent is not None:
+        verb, target = intent
+        if verb in {"Opening", "Switching to"}:
+            return f"{verb} {target}"
+        prefix = _WORKING_PREFIXES[turn_index % len(_WORKING_PREFIXES)]
+        return f"{prefix} · {target}"
     app = friendly_app_name(active_app)
     prefix = _WORKING_PREFIXES[turn_index % len(_WORKING_PREFIXES)]
     return f"{prefix} · {app}"
 
 
-def format_seeing_status(active_app: str | None) -> str:
-    """Format a concise screen-inspection status like ``Looking at GeForce NOW``."""
+def format_seeing_status(
+    active_app: str | None, *, utterance: str | None = None, step_index: int = 1,
+) -> str:
+    """Format a live, intent-aware seeing line so opening Paint never claims 'Looking at PowerShell'."""
+    if step_index <= 1 and (intent := extract_hud_intent_label(utterance)) is not None:
+        verb, target = intent
+        if verb in {"Opening", "Switching to"}:
+            return f"{verb} {target}"
     app = friendly_app_name(active_app)
     return "Looking at screen" if app == "screen" else f"Looking at {app}"
 
@@ -111,6 +201,7 @@ def handle_micro_ack_event(player: MicroAckPlayer, event: Any) -> None:
 
 __all__ = [
     "create_runtime_micro_acks",
+    "extract_hud_intent_label",
     "format_friendly_error",
     "format_seeing_status",
     "format_thinking_status",

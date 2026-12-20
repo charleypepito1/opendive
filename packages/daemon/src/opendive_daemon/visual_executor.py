@@ -280,7 +280,8 @@ class VisualActionExecutor:
                     return AgentRunResult(status="ok", message=f"Paused - you switched to {cur_app}", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 prev_nav_action, step_pre_app, step_may_shift = False, "", False
                 t_step = time.perf_counter()
-                self._emit(_ev.StatusUpdateEvent(phase="seeing", detail=format_seeing_status(probe.active_app), step_index=step_idx, total_steps=max_steps))
+                live_hud_app = self._active_app_name() or probe.active_app
+                self._emit(_ev.StatusUpdateEvent(phase="seeing", detail=format_seeing_status(live_hud_app, utterance=goal, step_index=step_idx), step_index=step_idx, total_steps=max_steps))
                 prefetched = (await self.speculative_capture.consume_fresh_async() if hasattr(self.speculative_capture, "consume_fresh_async") else self.speculative_capture.consume_fresh()) if (step_idx == 1 and self.speculative_capture is not None) else None
                 if prefetched is not None:
                     captured, base_img = prefetched.captured, prefetched.base_img

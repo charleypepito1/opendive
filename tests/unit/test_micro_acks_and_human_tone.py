@@ -99,3 +99,32 @@ def test_human_tone_formatting_and_event_bridge() -> None:
     assert len(played) == 1
     handle_micro_ack_event(player, ev.RuntimeSettingsEvent(overlay_prefs=OverlayPrefs(voice_acks="off")))
     assert player.mode == "off"
+
+
+def test_intent_aware_hud_status_never_claims_looking_at_powershell_when_opening_paint(
+    monkeypatch: object,
+) -> None:
+    import sys
+
+    from opendive_os.windows_apps import discover_windows_apps
+
+    # Opening another app from PowerShell or Brave shows "Opening Paint", never "Looking at PowerShell".
+    assert format_thinking_status("powershell.exe", utterance="can you open paint") == "Opening Paint"
+    assert format_thinking_status("brave.exe", utterance="open paint and draw a smiley") == "Opening Paint"
+    assert format_seeing_status("powershell.exe", utterance="can you open paint", step_index=1) == "Opening Paint"
+    assert format_seeing_status("mspaint.exe", utterance="can you open paint", step_index=2) == "Looking at Paint"
+
+    # Switching apps and "in <App>" goals show the real target app, not the stale background window.
+    assert format_thinking_status("brave.exe", utterance="switch to OBS") == "Switching to OBS"
+    assert format_thinking_status("powershell.exe", utterance="draw a smiley in paint") == "On it · Paint"
+
+    # Non-app "open" phrases still keep the active browser label.
+    assert format_thinking_status("brave.exe", utterance="can you open the video named Life") == "On it · Brave"
+    assert format_seeing_status("brave.exe", utterance="can you open the video named Life", step_index=1) == "Looking at Brave"
+
+    # Windows default app discovery includes inbox Paint/Notepad/Calculator so Tier-0 launches them directly.
+    monkeypatch.setattr(sys, "platform", "win32")  # type: ignore[attr-defined]
+    apps = discover_windows_apps(env={}, app_dirs=None)
+    names = {a.name: a for a in apps}
+    assert "Paint" in names and "mspaint.exe" in names["Paint"].path.lower()
+    assert "Notepad" in names and "Calculator" in names
