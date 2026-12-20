@@ -51,7 +51,7 @@ DESTRUCTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"|send\s+(?:this|that|it)\s+to|reply\s+all)\b"
         ),
     ),
-    ("public_publish", re.compile(r"(?i)(?:\bpost\s+|\bpublish\b)")),
+    ("public_publish", re.compile(r"(?i)(?:(?:^|(?<=\bto\s)|(?<=\band\s)|(?<=\bplease\s)|(?<=\byou\s)|(?<=\bjust\s))\bpost\s+|\bpublish\b)")),
     (
         "financial_or_submit",
         re.compile(

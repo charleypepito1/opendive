@@ -248,7 +248,7 @@ def execute_pending_direct_action(
     """Execute an approved RED ``PendingDirectAction`` directly without restarting ``run_task()``."""
     daemon._emit(daemon.fsm.begin_executing(pending.action_id, risk=RiskTier.RED, human_approved=True))
     if daemon.input_guard is not None:
-        daemon.input_guard.activate()
+        daemon.input_guard.activate(grace_ms=900.0)
     t_exec = time.perf_counter()
     step_tier = action.tier
     try:
@@ -262,6 +262,11 @@ def execute_pending_direct_action(
                     return (False, "approval_target_changed")
                 if daemon.adapter is not None:
                     win = daemon.adapter.get_active_window()
+                    if "opendive" in (win.app_name or "").lower():
+                        from opendive_os.native_actions import restore_non_hud_focus
+
+                        restore_non_hud_focus()
+                        win = daemon.adapter.get_active_window()
                     if (
                         win.app_name != pending.probe.active_app
                         or win.window_title != pending.probe.active_window_title

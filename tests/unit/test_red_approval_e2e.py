@@ -305,3 +305,37 @@ def test_revise_pending_plan_and_resume_from_hold_approve_and_forward_human_appr
     tampered = daemon.confirm_red(resumed4.action_id, approved=True)
     assert tampered.status == "rejected"
     assert tampered.message == "approval_target_changed"
+
+
+def test_approve_mouse_grace_prevents_self_cancel_and_keeps_double_esc() -> None:
+    import time
+
+    from opendive_mcp.mouse_guard import KeyEventSample, MouseEventSample, PhysicalOverrideGuard
+    from opendive_router.safety_gate import is_destructive_utterance
+
+    aborts: list[str] = []
+    guard = PhysicalOverrideGuard(on_abort=aborts.append, mouse_override_px=40.0)
+    guard.activate(grace_ms=250.0)
+
+    # Moving the mouse right after clicking Approve must NOT trigger mouse_override during grace.
+    assert guard.handle_mouse_event(MouseEventSample(x=100.0, y=100.0, timestamp_ms=10.0)) is False
+    assert guard.handle_mouse_event(MouseEventSample(x=240.0, y=240.0, timestamp_ms=30.0)) is False
+    assert aborts == []
+
+    # Emergency 2xEsc STILL works immediately even during the mouse grace window.
+    assert guard.handle_key_event(KeyEventSample(keycode=53, timestamp_ms=40.0)) is False
+    assert guard.handle_key_event(KeyEventSample(keycode=53, timestamp_ms=90.0)) is True
+    assert aborts == ["double_esc"]
+
+    # After grace expires, physical mouse override resumes normally.
+    guard.activate(grace_ms=20.0)
+    time.sleep(0.03)
+    assert guard.handle_mouse_event(MouseEventSample(x=100.0, y=100.0, timestamp_ms=200.0)) is False
+    assert guard.handle_mouse_event(MouseEventSample(x=200.0, y=100.0, timestamp_ms=220.0)) is True
+    assert aborts == ["double_esc", "mouse_override"]
+
+    # Harmless navigation to a post must not trigger destructive RED; publishing still must.
+    assert is_destructive_utterance("open the post on Reddit")[0] is False
+    assert is_destructive_utterance("click that post about macOS")[0] is False
+    assert is_destructive_utterance("post this update to Twitter")[0] is True
+    assert is_destructive_utterance("can you post a comment")[0] is True

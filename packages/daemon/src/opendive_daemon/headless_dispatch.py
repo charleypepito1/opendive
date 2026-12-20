@@ -95,7 +95,7 @@ def execute_gated_step_direct(daemon: HeadlessDaemon, pending: _BoundConfirmatio
     loop, eff_task_id = daemon.agent_loop, task_id or pending.task_id or pending.action_id
     daemon._emit(daemon.fsm.begin_executing(pending.action_id, risk=RiskTier.RED, human_approved=True))
     if daemon.input_guard is not None:
-        daemon.input_guard.activate()
+        daemon.input_guard.activate(grace_ms=900.0)
     t_exec = time.perf_counter()
     try:
         if daemon.execution_mode == ev.ExecutionMode.DRY_RUN:
@@ -199,7 +199,7 @@ def run_live_agent_controlled(
     if daemon.fsm.state in {DaemonState.ROUTING, DaemonState.AWAITING_CONFIRM}:
         daemon._emit(daemon.fsm.begin_executing(resolved_id, risk=RiskTier.RED if human_approved else RiskTier.GREEN, human_approved=human_approved))
     if daemon.input_guard is not None:
-        daemon.input_guard.activate()
+        daemon.input_guard.activate(grace_ms=900.0 if human_approved else 350.0)
     active_fut: concurrent.futures.Future[Any] | None = None
 
     def _register_future(fut: concurrent.futures.Future[Any]) -> None:

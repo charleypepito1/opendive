@@ -201,11 +201,15 @@ def test_audio_bootstrap_macos_apple_speech_priority_and_cross_platform(
 
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(audio_bootstrap, "find_apple_speech_binary", lambda: auth_helper)
-    for eng in ("auto", "hybrid", "whisper_server"):
+    for eng in ("auto", "hybrid"):
         _, branch = audio_bootstrap.build_local_audio_components(OpenDiveConfig(audio=AudioConfig(stt_engine=eng)))
         assert branch is not None and isinstance(branch.transcriber, AppleSpeechTranscriber)
         assert isinstance(branch.transcriber.fallback, WarmWhisperServerTranscriber)
         branch.transcriber.close()
+
+    _, br_ws = audio_bootstrap.build_local_audio_components(OpenDiveConfig(audio=AudioConfig(stt_engine="whisper_server")))
+    assert br_ws is not None and isinstance(br_ws.transcriber, WarmWhisperServerTranscriber)
+    br_ws.transcriber.close()
 
     _, br_cli = audio_bootstrap.build_local_audio_components(OpenDiveConfig(audio=AudioConfig(stt_engine="whisper_cpp")))
     assert br_cli is not None and isinstance(br_cli.transcriber, WhisperCppTranscriber)

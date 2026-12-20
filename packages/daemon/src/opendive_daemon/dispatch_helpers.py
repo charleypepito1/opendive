@@ -221,7 +221,7 @@ def run_live_agent_turn(
             )
         )
     if daemon.input_guard is not None:
-        daemon.input_guard.activate()
+        daemon.input_guard.activate(grace_ms=900.0 if human_approved else 350.0)
     try:
         coro = (
             daemon.agent_loop.run_qa(

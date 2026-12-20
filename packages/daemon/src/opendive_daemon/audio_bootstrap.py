@@ -98,7 +98,7 @@ def build_local_audio_components(
 
     engine = config.audio.stt_engine
     transcriber: Any = None
-    if sys.platform == "darwin" and engine in {"auto", "hybrid", "whisper_server"}:
+    if sys.platform == "darwin" and engine in {"auto", "hybrid"}:
         if (apple_bin := find_apple_speech_binary()) is not None:
             apple = AppleSpeechTranscriber(binary_path=apple_bin, language=lang)
             if apple.ensure_started(wait_s=2.5) and apple.authorized:
