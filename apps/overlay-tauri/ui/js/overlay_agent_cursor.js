@@ -2,7 +2,7 @@
 (() => {
   "use strict";
   const host = typeof window !== "undefined" ? window : null;
-  const TAU = Math.PI * 2, GLIDE = 220, FADE = 180;
+  const TAU = Math.PI * 2, GLIDE = 220, FADE = 180, PREVIEW = 900;
   const presses = new Set(["click", "double_click", "right_click", "direct_hit"]);
 
   function create(root, element, timers, onHidden) {
@@ -38,6 +38,7 @@
 
     let active = false, waiting = false, frame = null, fade = null;
     let motion = null, x = 0, y = 0;
+    let enabled = true, showTrail = true, speed = 1, previewTimer = null;
     const history = [];
     const translate = (x, y) => `translate3d(${x}px, ${y}px, 0)`;
 
@@ -46,6 +47,7 @@
       x = px;
       y = py;
       tip.style.transform = `${translate(x, y)} rotate(${angle}deg) scale(${scale})`;
+      if (!showTrail) return;
       history.unshift({ x, y });
       if (history.length > trail.length + 1) history.pop();
       for (let i = 0; i < trail.length; i++) {
@@ -70,8 +72,14 @@
         return;
       }
       motion.start ??= time;
-      const elapsed = Math.max(0, time - motion.start), since = elapsed - duration;
-      if (since < 0) {
+      const elapsed = Math.max(0, time - motion.start), since = (elapsed - duration) * speed;
+      if (motion.preview) {
+        const u = Math.min(1, elapsed / (PREVIEW - FADE));
+        const radius = 16 * Math.sin(Math.PI * u) ** 2;
+        const theta = TAU * u * speed;
+        const spring = 1 - .22 * Math.exp(-10 * u) * Math.cos(5 * Math.PI * u);
+        paint(tx + radius * Math.cos(theta), ty + radius * Math.sin(theta), 0, spring);
+      } else if (since < 0) {
         // Quadratic Bezier with a normal offset at the chord midpoint and cubic ease-out.
         const u = 1 - (1 - elapsed / duration) ** 3;
         const dx = tx - startX, dy = ty - startY;
@@ -95,8 +103,14 @@
       frame = null;
     }
 
-    function move(tx, ty, { id, orbit, press, flow, slow, from } = {}) {
+    function cancelPreview() {
+      if (previewTimer != null) timers.clearTimeout(previewTimer);
+      previewTimer = null;
+    }
+
+    function move(tx, ty, { id, orbit, press, flow, slow, from, preview } = {}) {
       cancelFrame();
+      cancelPreview();
       if (fade != null) timers.clearTimeout(fade);
       fade = null;
       layer.style.opacity = "1";
@@ -107,9 +121,9 @@
         y = from?.y ?? (orbit ? ty : root.clientHeight / 2);
       }
       const distance = Math.hypot(tx - x, ty - y);
-      const duration = distance > .5 && !still() ? GLIDE : 0;
+      const duration = distance > .5 && !still() && !preview ? GLIDE / speed : 0;
       const bend = (tx < x ? 1 : -1) * Math.min(.22, 84 / Math.max(distance, 1));
-      motion = { id, orbit, press, flow, slow, tx, ty, startX: x, startY: y, duration, bend, start: clock() };
+      motion = { id, orbit, press, flow, slow, preview, tx, ty, startX: x, startY: y, duration, bend, start: clock() };
       if (motion.start != null || still()) tick(motion.start);
       else {
         paint(x, y);
@@ -119,6 +133,7 @@
     }
 
     function wait(rect) {
+      if (!enabled || motion?.preview) return;
       waiting = true;
       if (motion?.orbit) return;
       const tx = rect ? (rect.l + rect.r) / 2 : root.clientWidth / 2;
@@ -127,6 +142,7 @@
     }
 
     function highlight(event, cue, ttl) {
+      if (!enabled) return;
       const { style, bounds, target_id: id } = event;
       const orbit = style === "seeing", press = presses.has(style), slow = style === "slow_scroll";
       const rail = slow || style === "scroll_down" || style === "scroll_up";
@@ -147,9 +163,9 @@
       const flow = rail ? (up ? -1 : 1) : 0;
       if (slow && motion?.slow && motion.id === id && motion.flow === flow && motion.tx === tx && motion.ty === ty) return;
       const duration = move(tx, ty, { id, orbit, press, slow, flow, from: event.arrow_from });
-      if (press && duration && cue && ttl > duration) {
+      if (press && duration && cue && ttl > duration * speed) {
         cue.group.style.setProperty?.("--od-landing", duration + "ms");
-        cue.group.style.setProperty?.("--od-ttl", (ttl - duration) + "ms");
+        cue.group.style.setProperty?.("--od-ttl", (ttl - GLIDE) + "ms");
       }
     }
 
@@ -162,6 +178,7 @@
 
     function stop(id, instant = false) {
       if (!active || (id != null && id !== motion?.id)) return;
+      cancelPreview();
       waiting = false;
       motion = null;
       cancelFrame();
@@ -177,6 +194,37 @@
       }
     }
 
+    function setPrefs(prefs) {
+      enabled = prefs.cursor_enabled !== false;
+      const nextSpeed = prefs.animation_speed ?? 1;
+      if (motion && !motion.preview && nextSpeed !== speed) {
+        // Preserve the current glide fraction or orbit phase across live tempo changes.
+        const now = clock();
+        if (now != null && motion.start != null) motion.start = now - (now - motion.start) * speed / nextSpeed;
+        motion.duration *= speed / nextSpeed;
+      }
+      speed = nextSpeed;
+      layer.style.setProperty?.("--od-cursor-scale", String(prefs.cursor_scale ?? 1));
+      showTrail = prefs.cursor_trail !== false;
+      if (!showTrail) {
+        history.length = 0;
+        for (const line of trail) line.style.transform = "scale(0)";
+      }
+      if (!enabled) stop(null, true);
+    }
+
+    function previewScale(prefs) {
+      setPrefs(prefs);
+      if (!enabled) return;
+      waiting = false;
+      const tx = active ? x : root.clientWidth / 2, ty = active ? y : root.clientHeight / 2;
+      move(tx, ty, { preview: true, from: { x: tx, y: ty } });
+      previewTimer = timers.setTimeout(() => {
+        stop();
+        if (!active) onHidden();
+      }, still() ? PREVIEW : PREVIEW - FADE);
+    }
+
     media?.addEventListener?.("change", () => {
       if (!motion) return;
       cancelFrame();
@@ -185,7 +233,8 @@
       tick(motion.start);
     });
     return {
-      wait, highlight, stop, get active() { return active; },
+      wait, highlight, stop, setPrefs, previewScale, get active() { return active; },
+      finish() { if (!motion?.preview) stop(); },
       endWait() { if (motion?.orbit) stop(); },
       expire(id) { if (!waiting) stop(id); },
     };

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from opendive_audio import ClapDetector, DuplexAudioStream, SpeechBranch
+from opendive_audio import DuplexAudioStream
 from opendive_daemon import setup_wizard as _sw
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon.agent_loop import LiveAgentLoop
@@ -24,7 +24,9 @@ from opendive_daemon.browser_bridge import BrowserBridgeServer
 from opendive_daemon.diag_log import close_daemon_log, init_daemon_log, log_diag
 from opendive_daemon.headless import HeadlessDaemon
 from opendive_daemon.local_llm_manager import LocalLlamaManager, diagnose_router_readiness
+from opendive_daemon.overlay_prefs_voice import persist_overlay_prefs
 from opendive_daemon.telemetry import LatencyLogger
+from opendive_daemon.user_config import user_config_dir
 from opendive_daemon.ws_server import LoopbackWsServer
 from opendive_mcp.gemini_live_client import GeminiLiveClient, SafeLiveToolBridge
 from opendive_mcp.mouse_guard import PhysicalOverrideGuard
@@ -90,7 +92,7 @@ class RuntimeSettingsController:
 
     def snapshot(self) -> ev.RuntimeSettingsEvent:
         ar = self._audio_runner_ref[0] if self._audio_runner_ref else None
-        return ev.RuntimeSettingsEvent(mic_privacy_mode=ar.mic_privacy_mode if ar is not None else self.daemon.config.audio.mic_privacy_mode, mic_hardware_open=bool(ar.mic_hardware_open) if ar is not None else False, live_mode_enabled=self.live_mode_enabled, active_brain=self._active_brain(), browser_bridge_connected=bool(self.browser_bridge is not None and self.browser_bridge.is_connected), global_hotkey=self.daemon.config.overlay.global_hotkey)
+        return ev.RuntimeSettingsEvent(mic_privacy_mode=ar.mic_privacy_mode if ar is not None else self.daemon.config.audio.mic_privacy_mode, mic_hardware_open=bool(ar.mic_hardware_open) if ar is not None else False, live_mode_enabled=self.live_mode_enabled, active_brain=self._active_brain(), browser_bridge_connected=bool(self.browser_bridge is not None and self.browser_bridge.is_connected), global_hotkey=self.daemon.config.overlay.global_hotkey, overlay_prefs=self.daemon.config.overlay.prefs)
 
     def broadcast_runtime_settings(self) -> ev.RuntimeSettingsEvent:
         evt = self.snapshot()
@@ -153,6 +155,9 @@ class RuntimeSettingsController:
                 self.cancel_live("live_mode_disabled")
                 self.live_mode_enabled, self.live_client, self.live_tool_bridge = False, None, None
                 self._emit(ev.StatusUpdateEvent(phase="idle", detail="Gemini Live mode disabled"))
+        if event.overlay_prefs is not None:
+            self.daemon.config = self.daemon.config.model_copy(update={"overlay": self.daemon.config.overlay.model_copy(update={"prefs": event.overlay_prefs})})
+            persist_overlay_prefs(event.overlay_prefs, self.daemon.config_path)
         return self.broadcast_runtime_settings()
 
 
@@ -161,18 +166,14 @@ def run_headless_loop(
     dry_run: bool = False, no_audio: bool = True, execution_mode: ev.ExecutionMode | None = None,
     scoped_app: str | None = None, adapter: OSAdapter | None = None,
     systemone_client: SystemOneClient | StructuredChatRouter | None = None,
-    commands: Iterable[str] | None = None, install_signal_handlers: bool = True,
-    stop_event: threading.Event | None = None,
+    commands: Iterable[str] | None = None, install_signal_handlers: bool = True, stop_event: threading.Event | None = None,
 ) -> int:
     """Entrypoint callable from ``opendive run --headless`` with clean SIGINT/SIGTERM handling."""
     ensure_windows_dpi_aware()
     config, macros, resolved_adapter = _load_runtime_context(config_path, macros_path, scoped_app, dry_run, adapter)
     resolved_client = systemone_client if systemone_client is not None else _sw.build_live_systemone_client(config)
-    clap_detector: ClapDetector | None = None
-    speech_branch: SpeechBranch | None = None
+    clap_detector, speech_branch = build_local_audio_components(config) if (not no_audio and commands is None) else (None, None)
     audio_runner: AudioPipelineRunner | None = None
-    if not no_audio and commands is None:
-        clap_detector, speech_branch = build_local_audio_components(config)
     lat_logger, win_rpc = LatencyLogger(latency_log), None if dry_run else build_win_native_rpc_from_env()
     agent_loop = LiveAgentLoop(config=config, adapter=resolved_adapter, telemetry=lat_logger, win_native_rpc=win_rpc)
     daemon_ref: list[HeadlessDaemon] = []
@@ -304,11 +305,13 @@ async def run_ws_server_loop(
         for _attr, _cb in (("on_watcher_mouse_up", lambda inj=False: _w.on_mouse_up(injected=bool(inj))), ("on_watcher_key_event", lambda k, m=frozenset(), inj=False: _w.on_key_event(k, modifiers=m, injected=bool(inj)))):
             if hasattr(live_guard, _attr):
                 setattr(live_guard, _attr, _cb)
-    daemon = HeadlessDaemon(config=config, macros=macros, adapter=resolved_adapter, systemone_client=resolved_client, latency_logger=lat_logger, dry_run=dry_run, on_event=_on_daemon_event, agent_loop=agent_loop, execution_mode=execution_mode, input_guard=override_guard, keyframe_ring=bundle.ring, keyframe_watcher=bundle.watcher, learning_runtime=bundle.learning_runtime)
+    resolved_cfg_path = _sw.resolve_default_config_path(config_path) or (user_config_dir() / "config.toml")
+    daemon = HeadlessDaemon(config=config, macros=macros, adapter=resolved_adapter, systemone_client=resolved_client, latency_logger=lat_logger, dry_run=dry_run, on_event=_on_daemon_event, agent_loop=agent_loop, execution_mode=execution_mode, input_guard=override_guard, keyframe_ring=bundle.ring, keyframe_watcher=bundle.watcher, learning_runtime=bundle.learning_runtime, config_path=resolved_cfg_path)
     daemon_ref.append(daemon)
     runtime_ctrl = RuntimeSettingsController(daemon, audio_runner_ref=audio_runner_ref, browser_bridge=browser_bridge, emit=_on_daemon_event, keyframe_ring=bundle.ring, loop=loop)
     runtime_ctrl_ref.append(runtime_ctrl)
     broadcast_runtime_settings = runtime_ctrl.broadcast_runtime_settings
+    daemon._on_overlay_prefs_changed = lambda _prefs: broadcast_runtime_settings()
     daemon.refresh_keyterms()
     live_guard.start(require_attached=False)
     last_activity = [time.monotonic()]

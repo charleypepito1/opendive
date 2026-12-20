@@ -10,6 +10,8 @@ function createOverlay(root, timers) {
   const cursor = cursorApi?.create(root, element, timers, () => void syncOverlayVisible());
   const getActiveCount = () => targets.size + (cursor?.active ? 1 : 0);
   const perceptionId = Symbol("status-seeing");
+  const anchorId = Symbol("hud-anchor");
+  let prefs = null;
   let viewportW = root.clientWidth, viewportH = root.clientHeight;
   const actions = new Set([
     "click", "double_click", "right_click", "direct_hit", "scroll_down", "scroll_up",
@@ -203,7 +205,8 @@ function createOverlay(root, timers) {
     for (const [id, target] of targets) {
       if (actions.has(target.style)) remove(id);
     }
-    cursor?.stop();
+    // Preference previews outlive the voice command's IDLE and action_result events.
+    cursor?.finish();
     void syncOverlayVisible();
   }
 
@@ -290,9 +293,11 @@ function createOverlay(root, timers) {
     const cssEvent = bounds === rawBounds && !event.arrow_from ? event : { ...event, bounds, arrow_from: toCssPoint(event.arrow_from, rawBounds) };
     const action = actions.has(style);
     const ttl = action ? actionTtl(style, cssEvent.ttl_ms) : (cssEvent.ttl_ms ?? 3000);
+    const continuous = style === "slow_scroll" || style === "seeing";
+    const lifetime = action && !continuous ? ttl / (prefs?.animation_speed ?? 1) : ttl;
     const { x, y, width, height } = bounds;
     const current = targets.get(id);
-    const renewal = style === "slow_scroll" || style === "seeing"
+    const renewal = continuous
       ? JSON.stringify([style, x, y, width, height, cssEvent.label]) : null;
     if (renewal && current?.renewal === renewal) {
       if (id !== perceptionId) cursor?.highlight(cssEvent, current, ttl);
@@ -308,7 +313,7 @@ function createOverlay(root, timers) {
     if (cue) {
       svg.append(cue.group);
       root.append(cue.tag);
-      register(id, { ...cue, style, renewal }, ttl);
+      register(id, { ...cue, style, renewal }, lifetime);
       return;
     }
     if (style === "preview") {
@@ -329,8 +334,45 @@ function createOverlay(root, timers) {
     register(id, { group, tag, tick, rect, style, renewal }, ttl);
   }
 
+  function flashAnchor({ hud_anchor: anchor, hud_x, hud_y }) {
+    if (!anims) return;
+    // The daemon already supplies logical desktop points, even on scaled Windows displays.
+    let x = viewportW / 2, y = isMac ? 32 : viewportH - 72;
+    if (anchor === "custom" && Number.isFinite(hud_x) && Number.isFinite(hud_y)) {
+      x = hud_x - (host?.screenX ?? 0);
+      y = hud_y - (host?.screenY ?? 0);
+    } else if (anchor && anchor !== "auto") {
+      if (anchor.endsWith("_left")) x = 36;
+      if (anchor.endsWith("_right")) x = viewportW - 36;
+      y = anchor.startsWith("top_") ? 32 : viewportH - (isMac ? 40 : 72);
+    }
+    const bounds = { x: clamp(x, 0, viewportW), y: clamp(y, 0, viewportH), width: 0, height: 0 };
+    const event = { style: "anchor", target_id: "hud-anchor", bounds };
+    const cue = anims.render(event, element, viewportW, viewportH, 650);
+    remove(anchorId);
+    svg.append(cue.group);
+    root.append(cue.tag);
+    register(anchorId, cue, 650);
+  }
+
+  function applyPrefs(next) {
+    if (!next) return;
+    const previous = prefs;
+    prefs = { ...next };
+    if (root.dataset) root.dataset.labels = prefs.show_action_labels === false ? "off" : "on";
+    root.style?.setProperty?.("--od-anim-speed", String(prefs.animation_speed ?? 1));
+    const changed = key => previous && previous[key] !== prefs[key];
+    if (!blindfold && prefs.cursor_enabled !== false &&
+        (changed("cursor_scale") || changed("cursor_enabled") || changed("cursor_trail"))) {
+      cursor?.previewScale(prefs);
+    } else cursor?.setPrefs(prefs);
+    if (!blindfold && (changed("hud_anchor") || changed("hud_x") || changed("hud_y"))) flashAnchor(prefs);
+    void syncOverlayVisible();
+  }
+
   function dispatchEvent(event) {
     switch (event.type) {
+      case "runtime_settings": applyPrefs(event.overlay_prefs); break;
       case "overlay_highlight": highlight(event); break;
       case "overlay_clear": clear(event.target_id, false); break;
       case "status_update":

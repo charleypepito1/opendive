@@ -7,8 +7,8 @@ function createHud(stage, client, timers = window) {
   const sources = { ax: "Accessibility", dom: "DOM", vision: "Vision", general: "General" };
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const $ = id => stage.querySelector("#" + id);
-  const planMod = globalThis.OpenDivePlanCard || null, a2uiMod = globalThis.OpenDiveA2uiCards || null, v34Mod = globalThis.OpenDiveV34Surfaces || null;
-
+  const { OpenDivePlanCard: planMod, OpenDiveA2uiCards: a2uiMod, OpenDiveV34Surfaces: v34Mod } =
+    typeof globalThis !== "undefined" ? globalThis : window;
   const ua = navigator.platform || navigator.userAgent || "", isMac = /mac/i.test(ua), isWin = /win/i.test(ua);
   const modKey = isMac ? "⌘D" : "Click";
   let globalHotkeyHint = isMac ? "⌥Space" : (isWin ? "Win+Alt+Space" : "Ctrl+Space");
@@ -65,8 +65,7 @@ function createHud(stage, client, timers = window) {
       <p id="blindfold-message"></p>
     </section>${planMod ? planMod.PLAN_AND_HOLD_HTML : ""}${v34Mod ? v34Mod.V34_SURFACES_HTML : ""}`;
 
-  const input = $("command-input");
-  const transcript = $("transcript-text");
+  const input = $("command-input"), transcript = $("transcript-text");
   const voice = $("voice-trace"), work = $("work-trace");
   const levels = new Float32Array(48), target = new Float32Array(48);
   let state, pending, step, resultTimer, countdownTimer, stepTimer, phaseLabel = "";
@@ -74,19 +73,19 @@ function createHud(stage, client, timers = window) {
   let execMode = "background", scopedApp = null, allowDrive = false;
   let rt = { mic_privacy_mode: "mic_only_on_trigger", mic_hardware_open: false, live_mode_enabled: false, active_brain: "", browser_bridge_connected: false, global_hotkey: "" };
   const modeLabels = { dry_run: "DRY-RUN", background: "BG", drive: "DRIVE", guide: "GUIDE" };
-  let focused = document.hasFocus();
-  let canvas, frame, lastDraw, lastWinW = 0, lastWinH = 0, lastEscHook = false, lastHudVis = isMac ? true : null;
+  let focused = document.hasFocus(), lastEscHook = false, lastHudVis = isMac ? true : null;
+  let canvas, frame, lastDraw, lastWinW = 0, lastWinH = 0;
   const planCtrl = planMod ? planMod.createPlanAndHoldController(stage, client, timers, () => render()) : null;
   const surfaceCtrl = a2uiMod ? a2uiMod.createSurfaceCardController(stage, () => render()) : null;
   const v34Ctrl = v34Mod ? v34Mod.createV34SurfacesController(stage, client, timers, () => render()) : null;
+  const prefs = typeof createHudPrefs === "function" ? createHudPrefs(stage, timers, callTauri) : null;
 
-  function callTauri(cmd, args) {
-    const inv = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
-    if (typeof inv === "function") Promise.resolve(inv(cmd, args)).catch(() => {});
+  async function callTauri(cmd, args) {
+    try { return await (window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke)?.(cmd, args); }
+    catch { return null; }
   }
-  function syncWindowSize(hasSheet, isBar, stackedBar, sheetHeight = 300) {
-    const width = hasSheet ? 540 : (isBar ? 524 : 160);
-    const height = hasSheet ? sheetHeight : (stackedBar ? 86 : (isBar ? 48 : 28));
+  function syncWindowSize(width, height) {
+    if (prefs) ({ width, height } = prefs.size(width, height));
     if (width === lastWinW && height === lastWinH) return;
     lastWinW = width; lastWinH = height;
     callTauri("resize_hud_pill", { width, height });
@@ -186,7 +185,8 @@ function createHud(stage, client, timers = window) {
     transcript.scrollLeft = partial && listening ? transcript.scrollWidth : 0;
     const hasSheet = Boolean(pending || answer || paused || hasHold || hasPlan || hasSurface || v34H > 0 || (feedback && feedbackError));
     const sheetHeight = hasSurface ? 360 : (hasPlan ? 350 : (hasHold ? 220 : (answer ? 320 : (feedback && feedbackError ? 132 : (pending || paused ? 300 : v34H)))));
-    syncWindowSize(hasSheet, Boolean(active || command || feedback), Boolean((active && command) || command), sheetHeight);
+    const bar = active || command || feedback;
+    syncWindowSize(hasSheet ? 540 : bar ? 524 : 160, hasSheet ? sheetHeight : command ? 86 : bar ? 48 : 28);
     if (!isMac) { const vis = !isIdle; if (vis !== lastHudVis) { lastHudVis = vis; if (!vis) callTauri("hide_hud_pill"); else if (!command) callTauri("show_hud_pill"); } }
     const needEsc = Boolean(answer || pending || hasPlan || hasSurface || command || v34H > 0 || state === "ARMED" || (state !== "IDLE" && !finished));
     if (needEsc !== lastEscHook) { lastEscHook = needEsc; callTauri("set_escape_dismiss", { active: needEsc }); }
@@ -346,7 +346,10 @@ function createHud(stage, client, timers = window) {
       }
       case "mode_changed": execMode = event.mode || "background"; scopedApp = event.scoped_app || null; allowDrive = Boolean(event.allow_drive_mode); break;
       case "surface_card": command = feedback = false; surfaceCtrl?.onSurfaceCard(event); break;
-      case "runtime_settings": rt = { ...rt, ...event }; if (rt.global_hotkey) { globalHotkeyHint = rt.global_hotkey; if ($("hotkey-hint")) $("hotkey-hint").textContent = globalHotkeyHint; } break;
+      case "runtime_settings":
+        rt = { ...rt, ...event }; prefs?.apply(event.overlay_prefs);
+        if (rt.global_hotkey) { globalHotkeyHint = rt.global_hotkey; if ($("hotkey-hint")) $("hotkey-hint").textContent = globalHotkeyHint; }
+        break;
       case "macro_suggestion": v34Ctrl?.onMacroSuggestion(event); break;
       case "skill_proposal": v34Ctrl?.onSkillProposal(event); break;
       case "undo_result": v34Ctrl?.onUndoResult(event); break; case "hotkey_conflict": v34Ctrl?.onHotkeyConflict(event); break;
@@ -406,7 +409,6 @@ function createHud(stage, client, timers = window) {
   }
   function resignKey() { focused = false; lastEsc = -Infinity; if (command) setCommand(false); }
 
-  // Clicking "Type a command" opens the text input without arming the microphone.
   $("btn-command").onclick = () => setCommand(true);
   $("btn-mode").onclick = () => {
     const order = allowDrive ? ["dry_run", "background", "guide", "drive"] : ["dry_run", "background", "guide"];

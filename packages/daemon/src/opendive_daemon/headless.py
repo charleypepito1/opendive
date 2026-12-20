@@ -7,12 +7,14 @@ import contextlib
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Literal
 
 import opendive_router as _rtr
 from opendive_daemon import context_binding as _cb
 from opendive_daemon import form_executor as _fe
 from opendive_daemon import headless_dispatch as _hd
+from opendive_daemon import overlay_prefs_voice as _opv
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon.agent_loop import LiveAgentLoop
 from opendive_daemon.control_plane import ControlPlane, PlanRevisionResult, RevisionSlot
@@ -58,8 +60,10 @@ class HeadlessDaemon:
         input_guard: PhysicalOverrideGuard | None = None, control_plane: ControlPlane | None = None,
         context_binder: _cb.ContextBinder | None = None, keyframe_ring: Any | None = None,
         keyframe_watcher: Any | None = None, learning_runtime: Any | None = None,
+        config_path: Path | None = None,
     ) -> None:
-        self.config, self.macros, self.adapter = config or OpenDiveConfig(), macros or MacrosFile(), adapter
+        self.config, self.macros, self.adapter, self.config_path = config or OpenDiveConfig(), macros or MacrosFile(), adapter, config_path
+        self._on_overlay_prefs_changed: Callable[[Any], Any] | None = None
         self.systemone_client, self.speech_branch = systemone_client, speech_branch
         self.latency_logger = latency_logger or LatencyLogger(None)
         self.execution_mode = execution_mode if execution_mode is not None else (ExecutionMode.DRY_RUN if dry_run else self.config.safety.execution_mode)
@@ -420,6 +424,8 @@ class HeadlessDaemon:
         out: DispatchOutcome
         if not skip_fastpath and (why_out := _hd.dispatch_whyline_query(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
             out = why_out
+        elif not skip_fastpath and (pref_out := _opv.try_dispatch_overlay_pref(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
+            out = pref_out
         elif not skip_fastpath and (plan := self.action_memory.match_followup(cleaned, trigger_source=effective_source) or _rtr.match_fastpath(cleaned, macros=self.macros, apps=self.apps, trigger_source=effective_source, min_score=float(self.config.router.tier0_rapidfuzz_min))) is not None:
             out = self._dispatch_fastpath(plan, probe, cleaned, effective_source, stt_ms, t_route, started)
         else:
@@ -439,7 +445,4 @@ class HeadlessDaemon:
         return _hd.handle_confirm_red(self, action_id, approved=approved, epoch=epoch, now_ms=now_ms)
 
 
-__all__ = [
-    "DispatchOutcome", "HeadlessDaemon", "KeytermTarget", "LatencyLogger",
-    "LatencyRecord", "PendingConfirmation", "PendingQuestion", "current_rss_mb",
-]
+__all__ = ["DispatchOutcome", "HeadlessDaemon", "KeytermTarget", "LatencyLogger", "LatencyRecord", "PendingConfirmation", "PendingQuestion", "current_rss_mb"]

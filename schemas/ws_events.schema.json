@@ -681,6 +681,89 @@
       "title": "OverlayHighlightEvent",
       "type": "object"
     },
+    "OverlayPrefs": {
+      "additionalProperties": false,
+      "description": "User-customizable overlay cursor, animation, and HUD/answer placement settings.",
+      "properties": {
+        "animation_speed": {
+          "default": 1.0,
+          "maximum": 2.0,
+          "minimum": 0.5,
+          "title": "Animation Speed",
+          "type": "number"
+        },
+        "cursor_enabled": {
+          "default": true,
+          "title": "Cursor Enabled",
+          "type": "boolean"
+        },
+        "cursor_scale": {
+          "default": 1.0,
+          "maximum": 2.5,
+          "minimum": 0.5,
+          "title": "Cursor Scale",
+          "type": "number"
+        },
+        "cursor_trail": {
+          "default": true,
+          "title": "Cursor Trail",
+          "type": "boolean"
+        },
+        "hud_anchor": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "top_left",
+            "top_center",
+            "top_right",
+            "bottom_left",
+            "bottom_center",
+            "bottom_right",
+            "custom"
+          ],
+          "title": "Hud Anchor",
+          "type": "string"
+        },
+        "hud_scale": {
+          "default": 1.0,
+          "maximum": 1.45,
+          "minimum": 0.8,
+          "title": "Hud Scale",
+          "type": "number"
+        },
+        "hud_x": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hud X"
+        },
+        "hud_y": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hud Y"
+        },
+        "show_action_labels": {
+          "default": true,
+          "title": "Show Action Labels",
+          "type": "boolean"
+        }
+      },
+      "title": "OverlayPrefs",
+      "type": "object"
+    },
     "PlanCardEvent": {
       "additionalProperties": false,
       "description": "Inspectable OBS/Blender-style Edit-the-Plan card for gated or revisable actions.",
@@ -935,6 +1018,9 @@
           ],
           "title": "Mic Privacy Mode",
           "type": "string"
+        },
+        "overlay_prefs": {
+          "$ref": "#/$defs/OverlayPrefs"
         },
         "type": {
           "const": "runtime_settings",
@@ -1484,6 +1570,17 @@
           ],
           "default": null,
           "title": "Mic Privacy Mode"
+        },
+        "overlay_prefs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverlayPrefs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "type": {
           "const": "update_runtime_settings",

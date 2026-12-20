@@ -80,6 +80,16 @@
       rect = box(cx, cy, 26, 26);
     }
 
+    function anchorLock() {
+      const lock = layer(group, "od-anchor", { transform: `translate(${cx} ${cy})` });
+      corners(layer(lock, "od-anchor-snap"), box(0, 0, 17, 17), 7, "od-amber");
+      line(lock, "M-10 0H-5M5 0H10M0 -10V-5M0 5V10", "od-ink", 1);
+      lock.append(element("rect", { class: "od-center-mark", x: -2, y: -2, width: 4, height: 4 }));
+      rect = box(cx, cy, 17, 17);
+      anchorY = cy < vh / 2 ? cy + 32 : cy - 50;
+      text = "ANCHOR";
+    }
+
     function frame(pad) {
       const l = clamp(x - pad, 2, vw - 10), t = clamp(y - pad, 2, vh - 10);
       return { l, t, r: clamp(x + width + pad, l + 8, vw - 2), b: clamp(y + height + pad, t + 8, vh - 2) };
@@ -142,6 +152,7 @@
     }
 
     switch (style) {
+      case "anchor": anchorLock(); break;
       case "scroll_down": case "scroll_up": case "slow_scroll": rail(); break;
       case "click": case "double_click": case "right_click": clicks(); break;
       case "direct_hit": directHit(); break;
@@ -152,7 +163,7 @@
 
     // Fixed mono metrics avoid a synchronous DOM measurement for every burst.
     const tag = document.createElement("div");
-    tag.className = "od-action-tag";
+    tag.className = style === "anchor" ? "od-anchor-tag" : "od-action-tag";
     tag.dataset.targetId = id;
     tag.dataset.action = style;
     tag.textContent = text;

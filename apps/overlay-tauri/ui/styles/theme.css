@@ -39,6 +39,11 @@
   -webkit-font-smoothing: antialiased;
 }
 
+.overlay-root, .hud-stage {
+  --bg: #141413;
+  --bg-1: #1c1b18;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
   border-radius: 0;

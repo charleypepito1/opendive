@@ -78,6 +78,7 @@ from opendive_protocol.events import (
     WsEnvelope,
     WsEvent,
 )
+from opendive_protocol.overlay_prefs import HudAnchor, OverlayPrefs
 from opendive_protocol.systemone import (
     ChoiceQuestion,
     ChoiceResult,
@@ -113,6 +114,7 @@ __all__ = [
     "ExecutionMode",
     "ExecutionTier",
     "HoldStateEvent",
+    "HudAnchor",
     "HudFocusChangedEvent",
     "KeyframeMemoryConfig",
     "MacroDecisionEvent",
@@ -127,6 +129,7 @@ __all__ = [
     "OverlayClearEvent",
     "OverlayConfig",
     "OverlayHighlightEvent",
+    "OverlayPrefs",
     "PlanCardEvent",
     "PlannedStep",
     "ProfileName",

@@ -16,6 +16,7 @@ from opendive_protocol.events_v36 import (
     StrictProtocolModel,
     VisualMemoryStatusEvent,
 )
+from opendive_protocol.overlay_prefs import OverlayPrefs
 
 
 class DaemonState(StrEnum):
@@ -283,6 +284,7 @@ class RuntimeSettingsEvent(StrictProtocolModel):
     active_brain: str = ""
     browser_bridge_connected: bool = False
     global_hotkey: str = ""
+    overlay_prefs: OverlayPrefs = Field(default_factory=OverlayPrefs)
 
 
 class MacroSuggestionEvent(StrictProtocolModel):
@@ -333,23 +335,18 @@ ServerEvent = Annotated[
 
 class TypedCommandEvent(StrictProtocolModel):
     """Text command submitted from focused hud-pill or CLI."""
-
     type: Literal["typed_command"] = "typed_command"
     text: str
     source: Literal["hud_pill", "cli"] = "hud_pill"
 
-
 class ConfirmDecisionEvent(StrictProtocolModel):
     """User approval, veto, or cancellation of a pending confirmation."""
-
     type: Literal["confirm_decision"] = "confirm_decision"
     action_id: str
     decision: Literal["approve", "veto", "cancel"]
 
-
 class AbortRequestEvent(StrictProtocolModel):
     """Immediate task cancellation triggered by a kill switch."""
-
     type: Literal["abort_request"] = "abort_request"
     reason: Literal["user_click", "hotkey", "double_esc", "mouse_override", "double_clap"]
 
@@ -401,6 +398,7 @@ class UpdateRuntimeSettingsEvent(StrictProtocolModel):
     type: Literal["update_runtime_settings"] = "update_runtime_settings"
     mic_privacy_mode: Literal["mic_only_on_trigger", "standby_gated"] | None = None
     live_mode_enabled: bool | None = None
+    overlay_prefs: OverlayPrefs | None = None
 
 
 class MacroDecisionEvent(StrictProtocolModel):

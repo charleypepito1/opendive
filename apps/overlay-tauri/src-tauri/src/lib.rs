@@ -13,6 +13,7 @@
 pub mod capture_win;
 pub mod dxgi_diff_win;
 mod hotkey_util;
+pub mod hud_pos;
 pub mod native_rpc_win;
 pub mod ocr_win;
 pub mod panel_macos;
@@ -28,10 +29,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
-    RunEvent,
-};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -65,8 +63,6 @@ pub const HUD_ESCAPE_EVENT: &str = "hud-escape";
 const PTT_HOLD_THRESHOLD_MS: u128 = 250;
 const HUD_PILL_WIDTH: f64 = 160.0;
 const HUD_PILL_HEIGHT: f64 = 28.0;
-#[cfg(not(target_os = "macos"))]
-const HUD_PILL_BOTTOM_MARGIN: f64 = 56.0;
 
 /// Managed state storing any startup global hotkey registration conflict payload.
 #[derive(Default)]
@@ -145,6 +141,10 @@ pub mod commands {
     pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> { set_hud_panel_focus(&app, focused) }
     #[tauri::command]
     pub fn resize_hud_pill(app: AppHandle, width: f64, height: f64) -> Result<(), String> { crate::position_hud_pill(&app, width, height) }
+    #[tauri::command]
+    pub fn set_hud_anchor(app: AppHandle, anchor: String, x: Option<f64>, y: Option<f64>) -> Result<serde_json::Value, String> {
+        crate::hud_pos::set_hud_anchor(&app, anchor, x, y)
+    }
 
     #[tauri::command]
     pub fn set_escape_dismiss(app: AppHandle, active: bool) -> Result<(), String> { crate::set_global_escape_dismiss(&app, active) }
@@ -199,20 +199,7 @@ pub mod commands {
 }
 
 pub(crate) fn position_hud_pill(app: &AppHandle, width: f64, height: f64) -> Result<(), String> {
-    let hud = app.get_webview_window(HUD_PILL_LABEL).ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
-    let (clamped_w, clamped_h) = (width.clamp(140.0, 600.0), height.clamp(24.0, 360.0));
-    let _ = hud.set_size(LogicalSize::new(clamped_w, clamped_h));
-    if let Ok(Some(monitor)) = app.primary_monitor() {
-        let (size, pos, scale) = (*monitor.size(), *monitor.position(), monitor.scale_factor());
-        let logical_w = (size.width as f64) / scale;
-        let logical_x = ((pos.x as f64) / scale) + ((logical_w - clamped_w) / 2.0).max(0.0);
-        #[cfg(target_os = "macos")]
-        let logical_y = (pos.y as f64) / scale;
-        #[cfg(not(target_os = "macos"))]
-        let logical_y = ((pos.y as f64) / scale) + (((size.height as f64) / scale) - clamped_h - HUD_PILL_BOTTOM_MARGIN).max(0.0);
-        let _ = hud.set_position(LogicalPosition::new(logical_x, logical_y));
-    }
-    Ok(())
+    crate::hud_pos::position_hud_pill(app, width, height).map(|_| ())
 }
 
 fn configure_window_geometry(app: &AppHandle) -> Result<(), String> {
@@ -386,6 +373,7 @@ pub fn run() {
         .manage(SidecarState::default())
         .manage(NativeRpcState::default())
         .manage(HotkeyConflictState::default())
+        .manage(hud_pos::HudAnchorState::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![])));
 
@@ -396,7 +384,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_ws_handshake, commands::get_native_rpc_handshake, commands::get_hotkey_conflict,
             commands::get_browser_pairing_token, commands::show_hud_pill, commands::hide_hud_pill,
-            commands::set_hud_focus, commands::resize_hud_pill, commands::set_escape_dismiss, commands::set_overlay_visible,
+            commands::set_hud_focus, commands::resize_hud_pill, commands::set_hud_anchor, commands::set_escape_dismiss, commands::set_overlay_visible,
             commands::scan_pc_setup, commands::test_microphone, commands::start_setup_install,
             commands::open_setup_wizard, commands::open_setup_link, commands::finish_setup_and_launch
         ])
