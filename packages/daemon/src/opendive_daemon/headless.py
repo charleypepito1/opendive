@@ -428,7 +428,7 @@ class HeadlessDaemon:
             out = why_out
         elif not skip_fastpath and (ui_out := _st.try_dispatch_self_ui_or_teach(self, cleaned, probe, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
             out = ui_out
-        elif not skip_fastpath and (plan := _fg.filter_fastpath_for_probe(self.action_memory.match_followup(cleaned, trigger_source=effective_source) or _rtr.match_fastpath(cleaned, macros=self.macros, apps=self.apps, trigger_source=effective_source, min_score=float(self.config.router.tier0_rapidfuzz_min)), probe, cleaned)) is not None:
+        elif not skip_fastpath and (plan := _fg.match_fastpath_for_probe(self.action_memory, cleaned, probe, macros=self.macros, apps=self.apps, trigger_source=effective_source, min_score=float(self.config.router.tier0_rapidfuzz_min))) is not None:
             out = self._dispatch_fastpath(plan, probe, cleaned, effective_source, stt_ms, t_route, started)
         else:
             out = self._dispatch_systemone(probe, cleaned, effective_source, stt_ms, t_route, started)

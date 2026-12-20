@@ -119,3 +119,32 @@ def test_known_web_site_and_explicit_browser_still_focus_browser_tab(monkeypatch
     out_browser = daemon_browser.on_utterance("switch to the audio tab", TriggerSource.HOTKEY)
     assert out_browser.status == "executed"
     assert focused == ["youtube", "audio", "audio"]
+
+
+def test_polite_spoken_app_launch_and_macos_cross_os_aliases_hit_tier0() -> None:
+    from opendive_daemon.fastpath_guards import match_fastpath_for_probe, strip_polite_for_fastpath
+    from opendive_os.base import AppEntry
+    from opendive_os.macos import _derive_aliases
+
+    assert strip_polite_for_fastpath("Can you open Notepad?") == "open Notepad"
+    assert strip_polite_for_fastpath("Now please open Safari for me?") == "open Safari"
+    assert strip_polite_for_fastpath("Can you explain what this error means?") == "Can you explain what this error means?"
+
+    mac_apps = [
+        AppEntry(name="TextEdit", path="/System/Applications/TextEdit.app", aliases=_derive_aliases("TextEdit", "TextEdit", None)),
+        AppEntry(name="Terminal", path="/System/Applications/Utilities/Terminal.app", aliases=_derive_aliases("Terminal", "Terminal", None)),
+        AppEntry(name="Screenshot", path="/System/Applications/Utilities/Screenshot.app", aliases=_derive_aliases("Screenshot", "Screenshot", None)),
+        AppEntry(name="System Settings", path="/System/Applications/System Settings.app", aliases=_derive_aliases("System Settings", "System Settings", None)),
+    ]
+    daemon = HeadlessDaemon(OpenDiveConfig(), apps=mac_apps)
+    probe = ContextProbe(utterance="", active_app="Brave Browser")
+    for phrase, expected in (
+        ("Can you open Notepad?", "TextEdit"),
+        ("Could you open PowerShell?", "Terminal"),
+        ("Can you open Snipping Tool?", "Screenshot"),
+        ("Please open Control Panel?", "System Settings"),
+    ):
+        plan = match_fastpath_for_probe(
+            daemon.action_memory, phrase, probe, macros=None, apps=mac_apps, trigger_source=TriggerSource.HOTKEY, min_score=88.0,
+        )
+        assert plan is not None and plan.steps and plan.steps[0].params.get("app_name") == expected, phrase

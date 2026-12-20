@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from typing import Any
 
-from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe
+import opendive_router as _rtr
+from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe, MacrosFile
+from opendive_protocol.events import TriggerSource
 from opendive_router.parametric_fastpath import KNOWN_WEB_SITES
 
 BROWSER_APP_HINTS: tuple[str, ...] = (
@@ -34,9 +38,10 @@ _CONVO_LEAD_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _POLITE_ACTION_RE = re.compile(
-    r"^(?:can\s+you|could\s+you|would\s+you|will\s+you|please|do\s+you\s+mind|peux[- ]tu|pourrais[- ]tu|est[- ]ce\s+que\s+tu\s+peux)\s+",
+    r"^(?:can\s+you|could\s+you|would\s+you|will\s+you|please|do\s+you\s+mind|peux[- ]tu|pourrais[- ]tu|est[- ]ce\s+que\s+tu\s+peux)\s+(?:please\s+|just\s+)?",
     flags=re.IGNORECASE,
 )
+_TRAILING_POLITE_RE = re.compile(r"(?:\s+(?:please|for\s+me|right\s+now))?\s*[?!.\s]+$", flags=re.IGNORECASE)
 _QA_LEAD_RE = re.compile(
     r"^(?:what(?:'s|\s+is|\s+are|\s+does|\s+did|\s+time|\s+happened|\s+do)?\b|who(?:'s|\s+is)?\b|where(?:'s|\s+is)?\b|when(?:'s|\s+is)?\b|why(?:'s|\s+is|\s+did)?\b|how\s+(?:many|much|long|far|old|do|does|is|are)\b|is\s+(?:there|this|that|it)\b|are\s+there\b|does\s+(?:this|that|it)\b|do\s+you\s+see\b|tell\s+me\b|read\b|summarize\b|explain\b|describe\b|check\s+what\b|see\s+what\b|dis[- ]moi\b|lis\b|r[eé]sume\b|explique\b|combien\b|qu'est[- ]ce\b|quel(?:le)?s?\b)",
     flags=re.IGNORECASE,
@@ -106,12 +111,52 @@ def filter_fastpath_for_probe(
     return plan
 
 
+def strip_polite_for_fastpath(utterance: str) -> str:
+    """Strip polite spoken wrappers ('Can you ...?', 'Now please ...') for Tier-0/1.5 fastpath."""
+    raw = (utterance or "").strip()
+    if not raw or raw.lower().startswith("dictate "):
+        return raw
+    body = _CONVO_LEAD_RE.sub("", raw).strip()
+    body = _POLITE_ACTION_RE.sub("", body).strip()
+    if not body or body == raw:
+        return raw
+    cleaned = _TRAILING_POLITE_RE.sub("", body).strip()
+    if not cleaned or _QA_LEAD_RE.match(cleaned.lower()):
+        return raw
+    return cleaned
+
+
+def match_fastpath_for_probe(
+    action_memory: Any,
+    cleaned: str,
+    probe: ContextProbe,
+    *,
+    macros: MacrosFile | None,
+    apps: Sequence[Any],
+    trigger_source: TriggerSource,
+    min_score: float,
+) -> ActionPlan | None:
+    """Match Tier-0/1.5 fastpath on raw and polite-stripped utterances with native-app guards."""
+    plan = action_memory.match_followup(cleaned, trigger_source=trigger_source) or _rtr.match_fastpath(
+        cleaned, macros=macros, apps=apps, trigger_source=trigger_source, min_score=min_score,
+    )
+    if plan is None:
+        stripped = strip_polite_for_fastpath(cleaned)
+        if stripped != cleaned:
+            plan = _rtr.match_fastpath(
+                stripped, macros=macros, apps=apps, trigger_source=trigger_source, min_score=min_score,
+            )
+    return filter_fastpath_for_probe(plan, probe, cleaned)
+
+
 __all__ = [
     "BROWSER_APP_HINTS",
     "EXPLICIT_BROWSER_RE",
     "filter_fastpath_for_probe",
     "is_browser_active",
     "is_screen_qa_utterance",
+    "match_fastpath_for_probe",
     "should_allow_browser_tab_focus",
     "should_skip_system1",
+    "strip_polite_for_fastpath",
 ]
