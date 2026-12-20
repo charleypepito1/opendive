@@ -4,21 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import hashlib
-import json
 import re
 import time
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 import opendive_router as _rtr
 from opendive_daemon import dispatch_helpers as _dh
+from opendive_daemon import fastpath_guards as _fg
+from opendive_daemon import red_binding as _rb
 from opendive_daemon.agent_backends import AgentRunResult, dispatch_mcp_step
 from opendive_daemon.cli import execute_plan
-from opendive_daemon.dispatch_helpers import DispatchOutcome, PendingConfirmation
+from opendive_daemon.dispatch_helpers import DispatchOutcome
 from opendive_daemon.form_executor import try_execute_fastpath_via_bridge
 from opendive_daemon.human_tone import format_thinking_status
+from opendive_daemon.red_binding import BoundConfirmation as _BoundConfirmation
+from opendive_daemon.red_binding import PendingDirectAction
+from opendive_daemon.red_binding import approval_param_hash as _approval_param_hash
 from opendive_daemon.repeat_escalation import strip_retry_header
 from opendive_daemon.self_ui_and_teach import ensure_teach_option
 from opendive_daemon.speculative_capture import CapturePermissionError
@@ -40,20 +43,8 @@ VOICE_TRIGGER_SOURCES = frozenset({TriggerSource.VOICE, TriggerSource.CLAP, Trig
 _EXPLICIT_TRIGGERS = frozenset({TriggerSource.HOTKEY, TriggerSource.CLAP, TriggerSource.TYPED, TriggerSource.CLI})
 _STANDALONE_GOODBYE_RE = re.compile(r"^(?:thank\s+you(?:\s+(?:very\s+much|so\s+much))?|thanks(?:\s+a\s+lot)?|merci(?:\s+(?:beaucoup|bien))?)[.!?\s]*$", flags=re.IGNORECASE)
 
-@dataclass(frozen=True, slots=True)
-class _BoundConfirmation(PendingConfirmation):
-    target_bounds: ev.ScreenRect | None
-    approval_param_hash: str
-    plan_json: str
-    card: tuple[str, ...]
-    epoch: int
-    step_json: str | None
-    from_agent: bool
-
-def _approval_param_hash(summary: str, bounds: ev.ScreenRect | None, probe: ContextProbe) -> str:
-    return hashlib.sha256(json.dumps({"action_summary": summary, "target_bounds": bounds.model_dump() if bounds else None, "active_app": probe.active_app, "window_title": probe.active_window_title}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-def _clear_pending(daemon: HeadlessDaemon) -> None: daemon.pending_confirmation = daemon._pending_gated_step = daemon._pending_approval_id = None
+def _clear_pending(daemon: HeadlessDaemon) -> None:
+    daemon.pending_confirmation = daemon._pending_gated_step = daemon._pending_direct_action = daemon._pending_approval_id = None
 
 def normalize_utterance_text(text: str, trigger_source: TriggerSource) -> tuple[str, bool]:
     """Strip trailing EN/FR goodbye cues ONLY for voice triggers, preserving typed/CLI literals."""
@@ -70,24 +61,27 @@ def normalize_utterance_text(text: str, trigger_source: TriggerSource) -> tuple[
 def pause_for_confirmation(
     daemon: HeadlessDaemon, plan: ActionPlan, decision: _rtr.SafetyDecision, probe: ContextProbe, *,
     trigger_source: TriggerSource, stt_ms: float, router_ms: float, started: float,
-    target_bounds: ev.ScreenRect | None = None, pending_step: PlannerStep | None = None, verified_evidence: str = "", from_agent: bool = False,
+    target_bounds: ev.ScreenRect | None = None, pending_step: PlannerStep | None = None,
+    pending_action: PendingDirectAction | None = None, verified_evidence: str = "", from_agent: bool = False,
 ) -> DispatchOutcome:
     """Pause FSM in ``AWAITING_CONFIRM``, issue a one-use approval, and emit HUD confirm/plan cards."""
     risk = RiskTier.RED if decision.risk == RiskTier.RED else RiskTier.YELLOW
     daemon._emit(daemon.fsm.request_confirmation(plan.action_id, risk, reason=decision.reason))
     first_step = plan.steps[0] if plan.steps else None
     target_bounds = target_bounds or (first_step.target_bounds if first_step else None)
-    op = getattr(pending_step, "action", None) or (first_step.kind.value if first_step else "execute")
-    target = getattr(pending_step, "target_ref", None) or (first_step.target if first_step else plan.utterance)
+    op = getattr(pending_step, "action", None) or (pending_action.kind if pending_action else None) or (first_step.kind.value if first_step else "execute")
+    target = getattr(pending_step, "target_ref", None) or (pending_action.label if pending_action and pending_action.label else None) or (first_step.target if first_step else plan.utterance)
     approval = daemon.control_plane.issue_approval(task_id=plan.action_id, op=str(op), target=str(target), risk=risk, precondition=decision.reason, scope=probe.active_app or "desktop", pending_change=plan.summary, verified_evidence=verified_evidence, approval_id=plan.action_id)
+    action_json = pending_action.model_dump_json() if pending_action is not None else None
     # ControlPlane's default hash is truncated. Bind the full digest before publishing the card.
-    approval.params_hash = _approval_param_hash(plan.summary, target_bounds, probe)
+    approval.params_hash = _approval_param_hash(plan.summary, target_bounds, probe, action_json)
     daemon.pending_confirmation = _BoundConfirmation(
         plan.action_id, plan, decision, probe, trigger_source, stt_ms, router_ms, target_bounds,
         approval.params_hash, plan.model_dump_json(), (approval.op, approval.target, approval.scope, approval.pending_change),
-        approval.epoch, pending_step.model_dump_json() if pending_step else None, from_agent,
+        approval.epoch, pending_step.model_dump_json() if pending_step else None, from_agent, action_json, approval.task_id,
     )
-    daemon._pending_gated_step, daemon._active_task_id, daemon._pending_approval_id = pending_step, plan.action_id, approval.approval_id
+    daemon._pending_gated_step, daemon._pending_direct_action = pending_step, pending_action
+    daemon._active_task_id, daemon._pending_approval_id = plan.action_id, approval.approval_id
     daemon._emit(ev.ConfirmRequestEvent(action_id=plan.action_id, risk="red" if risk == RiskTier.RED else "yellow", title=f"Confirm {risk.value} action", summary=plan.summary, details=decision.reason, countdown_ms=decision.veto_countdown_ms, target_bounds=target_bounds))
     if risk == RiskTier.RED:
         daemon._emit(approval.to_plan_card_event())
@@ -95,10 +89,10 @@ def pause_for_confirmation(
     daemon.latency_logger.log(stage="awaiting_confirm", utterance=plan.utterance, tier=plan.tier.value, total_ms=total_ms, stt_ms=stt_ms, router_ms=router_ms)
     return DispatchOutcome(status="awaiting_confirm", state=daemon.fsm.state, action_id=plan.action_id, tier=plan.tier.value, message=decision.reason, decision=decision, plan=plan, total_ms=total_ms)
 
-def execute_gated_step_direct(daemon: HeadlessDaemon, pending: _BoundConfirmation, gated_step: PlannerStep, *, started: float) -> DispatchOutcome:
+def execute_gated_step_direct(daemon: HeadlessDaemon, pending: _BoundConfirmation, gated_step: PlannerStep, *, started: float, task_id: str | None = None) -> DispatchOutcome:
     """Execute one approved RED ``PlannerStep`` directly without restarting ``run_task()`` from step 1."""
     assert daemon.agent_loop is not None
-    loop = daemon.agent_loop
+    loop, eff_task_id = daemon.agent_loop, task_id or pending.task_id or pending.action_id
     daemon._emit(daemon.fsm.begin_executing(pending.action_id, risk=RiskTier.RED, human_approved=True))
     if daemon.input_guard is not None:
         daemon.input_guard.activate()
@@ -118,7 +112,7 @@ def execute_gated_step_direct(daemon: HeadlessDaemon, pending: _BoundConfirmatio
                         return False, "approval_target_changed", pending.plan.tier
                 pw = await loop._ensure_playwright() if (obs.source == "dom" or gated_step.action == "navigate") else None
                 ocu = await loop._ensure_ocu()
-                if daemon.fsm.state != DaemonState.EXECUTING or not daemon.control_plane.is_epoch_current(pending.action_id, pending.epoch) or (obs.owner_app and obs.owner_app != pending.probe.active_app):
+                if daemon.fsm.state != DaemonState.EXECUTING or not daemon.control_plane.is_epoch_current(eff_task_id, pending.epoch) or (obs.owner_app and obs.owner_app != pending.probe.active_app):
                     return False, "approval_target_changed", pending.plan.tier
                 return await dispatch_mcp_step(gated_step, pending.probe, obs, daemon.execution_mode, ocu=ocu, playwright=pw)
             ok, msg, step_tier = _dh.run_coro_sync(_dispatch_once())
@@ -131,7 +125,7 @@ def execute_gated_step_direct(daemon: HeadlessDaemon, pending: _BoundConfirmatio
         return DispatchOutcome(status="aborted", state=daemon.fsm.state, action_id=pending.action_id, tier=step_tier.value, message="paused_or_aborted_during_execution", plan=pending.plan, total_ms=total_ms)
     daemon.recent_actions.append(msg)
     if ok:
-        daemon.control_plane.record_completed_step(pending.action_id, msg)
+        daemon.control_plane.record_completed_step(eff_task_id, msg)
     daemon._emit(daemon.fsm.complete("executed_red_step"))
     daemon._emit(ev.ActionResultEvent(action_id=pending.action_id, status="ok" if ok else "error", message=msg, tier=step_tier, latency_ms=max(0.0, total_ms)))
     daemon.latency_logger.log(stage="executed_red_approved", utterance=pending.plan.utterance, tier=step_tier.value, total_ms=total_ms, stt_ms=pending.stt_ms, router_ms=pending.router_ms, exec_ms=exec_ms)
@@ -161,14 +155,16 @@ def handle_confirm_red(daemon: HeadlessDaemon, action_id: str, *, approved: bool
             daemon._emit(daemon.fsm.abort(reason))
         return DispatchOutcome(status="rejected", state=daemon.fsm.state, action_id=action_id, message=reason)
 
-    plan, step = pending.plan.model_copy(deep=True), daemon._pending_gated_step
+    plan, step, p_act = pending.plan.model_copy(deep=True), daemon._pending_gated_step, daemon._pending_direct_action
     if not approval or not approval.params_hash or approval.epoch != pending.epoch or plan.model_dump_json() != pending.plan_json:
         return reject("approval_required")
     if pending.card != (approval.op, approval.target, approval.scope, approval.pending_change):
         return reject("approval_required")
     if (step is not None and not isinstance(step, PlannerStep)) or (step.model_dump_json() if step else None) != pending.step_json:
         return reject("approval_required")
-    if pending.from_agent and (step is None or daemon.agent_loop is None or step.action == "vision_fallback"):
+    if (p_act is not None and not isinstance(p_act, PendingDirectAction)) or (p_act.model_dump_json() if p_act else None) != pending.pending_action_json:
+        return reject("approval_required")
+    if pending.from_agent and ((step is None and p_act is None) or daemon.agent_loop is None or (step is not None and step.action == "vision_fallback")):
         return reject("missing_pending_step")
     try:
         probe = pending.probe.model_copy(deep=True)
@@ -178,7 +174,7 @@ def handle_confirm_red(daemon: HeadlessDaemon, action_id: str, *, approved: bool
     except Exception:
         return reject("approval_target_unavailable")
     decision = _rtr.check_plan_safety(plan, probe, daemon.config.safety, human_approved=True)
-    digest = _approval_param_hash(plan.summary, pending.target_bounds, probe)
+    digest = _approval_param_hash(plan.summary, pending.target_bounds, probe, pending.pending_action_json)
     if digest != pending.approval_param_hash or probe != pending.probe:
         return reject("approval_target_changed")
     gate_dec = cp.gate.authorize(approval.task_id, approval.epoch if epoch is None else epoch, op=approval.op, target=approval.target, params_hash=digest, blindfold_blocked=decision.blocked_by_blindfold, approval_id=action_id, requires_approval=True, risk=RiskTier.RED, now_ms=now_ms, redeem=True)
@@ -186,7 +182,9 @@ def handle_confirm_red(daemon: HeadlessDaemon, action_id: str, *, approved: bool
         return reject(gate_dec.reason_code if not gate_dec.allowed else decision.reason)
     _clear_pending(daemon)
     if pending.step_json:
-        return execute_gated_step_direct(daemon, replace(pending, plan=plan, probe=probe), PlannerStep.model_validate_json(pending.step_json), started=started)
+        return execute_gated_step_direct(daemon, replace(pending, plan=plan, probe=probe), PlannerStep.model_validate_json(pending.step_json), started=started, task_id=approval.task_id)
+    if pending.pending_action_json:
+        return _rb.execute_pending_direct_action(daemon, replace(pending, plan=plan, probe=probe), PendingDirectAction.model_validate_json(pending.pending_action_json), started=started, task_id=approval.task_id)
     return daemon._execute_verified_plan(plan, risk=RiskTier.RED, human_approved=True, stt_ms=pending.stt_ms, router_ms=pending.router_ms, started=started, stage="executed_red_approved", probe=probe)
 def run_live_agent_controlled(
     daemon: HeadlessDaemon, utterance: str, probe: ContextProbe, *, tier: ExecutionTier,
@@ -214,7 +212,7 @@ def run_live_agent_controlled(
         coro = (
             daemon.agent_loop.run_qa(utterance, probe, guide_highlight=(daemon.execution_mode == ev.ExecutionMode.GUIDE))
             if tier == ExecutionTier.QA
-            else daemon.agent_loop.run_task(utterance, probe, mode=daemon.execution_mode, abort_check=lambda: daemon.fsm.state != DaemonState.EXECUTING or not daemon.control_plane.is_epoch_current(resolved_id, ep.epoch), human_approved=False)
+            else daemon.agent_loop.run_task(utterance, probe, mode=daemon.execution_mode, abort_check=lambda: daemon.fsm.state != DaemonState.EXECUTING or not daemon.control_plane.is_epoch_current(resolved_id, ep.epoch), human_approved=human_approved)
         )
         res: AgentRunResult = _dh.run_coro_sync(coro, on_future=_register_future)
     except CapturePermissionError:
@@ -235,7 +233,7 @@ def run_live_agent_controlled(
             daemon._emit(daemon.fsm.steer_mid_task("needs_red_confirm"))
         red_plan = _dh.build_escalated_plan(utterance, tier=res.tier, risk=RiskTier.RED, trigger_source=trigger_source, summary=res.message, requires_confirmation=True)
         dec = _rtr.SafetyDecision(accepted=False, risk=RiskTier.RED, requires_confirmation=True, veto_countdown_ms=None, reason=res.message, escalation_tier=res.tier, forced_red_override=True)
-        return pause_for_confirmation(daemon, red_plan, dec, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, target_bounds=res.target_bounds, pending_step=res.pending_step, verified_evidence="; ".join(res.history[-3:]), from_agent=True)
+        return pause_for_confirmation(daemon, red_plan, dec, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, target_bounds=res.target_bounds, pending_step=res.pending_step, pending_action=res.pending_action, verified_evidence="; ".join(res.history[-3:]), from_agent=True)
     if daemon.fsm.state == DaemonState.HELD:
         return DispatchOutcome(status="aborted", state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message="held_by_user", total_ms=total_ms)
     if daemon.fsm.state == DaemonState.EXECUTING and daemon._active_task_id in {None, resolved_id}:
@@ -367,17 +365,7 @@ def dispatch_whyline_query(daemon: HeadlessDaemon, cleaned: str, *, stt_ms: floa
     daemon.latency_logger.log(stage="whyline_query", utterance=cleaned, tier=ExecutionTier.QA.value, total_ms=total_ms, stt_ms=stt_ms, router_ms=router_ms)
     return DispatchOutcome(status="executed", state=daemon.fsm.state, action_id=aid, tier=ExecutionTier.QA.value, message=answer, total_ms=total_ms)
 
-_CONVO_LEAD_RE = re.compile(r"^(?:(?:now|okay|ok|alright|so|hey|wait|well|and|also|actually|um|uh|then|next|hey\s+opendive|opendive)[,\s]+)+", re.IGNORECASE)
-_POLITE_ACTION_RE = re.compile(r"^(?:can\s+you|could\s+you|would\s+you|will\s+you|please|do\s+you\s+mind|peux[- ]tu|pourrais[- ]tu|est[- ]ce\s+que\s+tu\s+peux)\s+", re.IGNORECASE)
-_QA_LEAD_RE = re.compile(r"^(?:what(?:'s|\s+is|\s+are|\s+does|\s+did|\s+time|\s+happened|\s+do)?\b|who(?:'s|\s+is)?\b|where(?:'s|\s+is)?\b|when(?:'s|\s+is)?\b|why(?:'s|\s+is|\s+did)?\b|how\s+(?:many|much|long|far|old|do|does|is|are)\b|is\s+(?:there|this|that|it)\b|are\s+there\b|does\s+(?:this|that|it)\b|do\s+you\s+see\b|tell\s+me\b|read\b|summarize\b|explain\b|describe\b|check\s+what\b|see\s+what\b|dis[- ]moi\b|lis\b|r[eé]sume\b|explique\b|combien\b|qu'est[- ]ce\b|quel(?:le)?s?\b)", re.IGNORECASE)
-
-def _is_screen_qa_utterance(text: str) -> bool:
-    """Return True ONLY for genuine read-only Q&A questions, NEVER polite spoken actions ending in '?'."""
-    lower = text.strip().lower()
-    if lower.startswith("[retry:"):
-        return False
-    body = _POLITE_ACTION_RE.sub("", _CONVO_LEAD_RE.sub("", lower).strip()).strip()
-    return bool(_QA_LEAD_RE.match(body))
+_is_screen_qa_utterance = _fg.is_screen_qa_utterance
 
 def dispatch_systemone(
     daemon: HeadlessDaemon, probe: ContextProbe, cleaned: str, trigger_source: TriggerSource,

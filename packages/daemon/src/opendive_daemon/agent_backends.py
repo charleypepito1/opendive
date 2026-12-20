@@ -8,15 +8,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from opendive_daemon.red_binding import PendingDirectAction
+from opendive_daemon.speculative_capture import capture_via_win_rpc
 from opendive_daemon.verification import WhylineReceipt
 from opendive_mcp.ax_pruner import PrunedSnapshot
 from opendive_mcp.byom import (
     DEFAULT_ANTHROPIC_URL,
-    DEFAULT_GEMINI_URL,
     DEFAULT_OPENAI_URL,
+    DEFAULT_OPENROUTER_URL,
     call_text_or_vision_qa,
     call_vision_grounder,
 )
+from opendive_mcp.fast_vision import gemini_native_url
 from opendive_mcp.ocu_client import OcuClient
 from opendive_mcp.planner_llm import PlannerLlmClient, PlannerStep
 from opendive_mcp.playwright_client import PlaywrightClient, is_mcp_call_ok
@@ -31,6 +34,7 @@ from opendive_mcp.vision_tier3 import (
     letterbox_pad_image,
     unmap_normalized_point,
 )
+from opendive_mcp.visual_planner import resolve_vision_planner_endpoint
 from opendive_protocol.actions import ContextProbe
 from opendive_protocol.config import OpenDiveConfig
 from opendive_protocol.events import (
@@ -75,6 +79,7 @@ class AgentRunResult:
     steps_taken: int = 0
     history: list[str] = field(default_factory=list)
     pending_step: PlannerStep | None = None
+    pending_action: PendingDirectAction | None = None
     target_bounds: ScreenRect | None = None
     qa_event: QaAnswerEvent | None = None
     whyline_receipt: WhylineReceipt | None = None
@@ -86,18 +91,30 @@ class AgentRunResult:
         return self.status in {"ok", "dry_run"}
 
 
-def resolve_vlm_endpoint() -> tuple[str, str, str, str | None, str] | None:
-    """Pick an active multimodal endpoint (provider, model, url, api_key, wire_format)."""
+def resolve_vlm_endpoint(
+    config: OpenDiveConfig | None = None,
+) -> tuple[str, str, str, str | None, str] | None:
+    """Pick an active multimodal HTTP endpoint (provider, model, url, api_key, wire_format)."""
+    ep = resolve_vision_planner_endpoint(config, probe_local=False)
+    if ep is not None and ep.wire_format != "codex_cli":
+        return (ep.provider, ep.model, ep.url, ep.api_key, ep.wire_format)
     env = os.environ
     if env.get("OPENAI_API_KEY", "").strip():
         return ("openai", "gpt-6.1-terra", DEFAULT_OPENAI_URL, env["OPENAI_API_KEY"].strip(), "openai")
     if env.get("ANTHROPIC_API_KEY", "").strip():
         return ("anthropic", "claude-haiku-5.5", DEFAULT_ANTHROPIC_URL, env["ANTHROPIC_API_KEY"].strip(), "anthropic")
-    if env.get("GEMINI_API_KEY", "").strip():
-        return ("gemini", "gemini-2.5-flash", DEFAULT_GEMINI_URL, env["GEMINI_API_KEY"].strip(), "openai")
-    if env.get("GEMINI_PAID_API_KEY", "").strip():
-        return ("gemini_paid", "gemini-2.5-flash", DEFAULT_GEMINI_URL, env["GEMINI_PAID_API_KEY"].strip(), "openai")
+    if gem_key := (env.get("GEMINI_PAID_API_KEY", "").strip() or env.get("GEMINI_API_KEY", "").strip()):
+        return ("gemini", "gemini-2.5-flash-lite", gemini_native_url("gemini-2.5-flash-lite"), gem_key, "gemini_native")
+    if env.get("OPENROUTER_API_KEY", "").strip():
+        return ("openrouter", "openai/gpt-6.1-terra", DEFAULT_OPENROUTER_URL, env["OPENROUTER_API_KEY"].strip(), "openai")
     return None
+
+
+def _resolve_vlm_for_config(config: OpenDiveConfig) -> tuple[str, str, str, str | None, str] | None:
+    try:
+        return resolve_vlm_endpoint(config)
+    except TypeError:
+        return resolve_vlm_endpoint()
 
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -180,60 +197,29 @@ def find_guide_highlight_target(
 
 
 async def run_qa_turn(
-    utterance: str,
-    probe: ContextProbe,
-    obs: ObservationSnapshot,
-    *,
-    config: OpenDiveConfig,
-    planner_fn: Callable[[], PlannerLlmClient],
-    qa_engine: ScreenQaEngine | None,
-    emit: Callable[[Any], None],
-    guide_highlight: bool = False,
+    utterance: str, probe: ContextProbe, obs: ObservationSnapshot, *, config: OpenDiveConfig,
+    planner_fn: Callable[[], PlannerLlmClient], qa_engine: ScreenQaEngine | None,
+    emit: Callable[[Any], None], guide_highlight: bool = False,
     capture_provider: CaptureProvider | None = None,
+    win_native_rpc: Any | None = None, visual_redactor: Any | None = None,
 ) -> AgentRunResult:
     """Execute Screen-Aware Q&A (or Guide mode) and emit ``QaAnswerEvent``."""
-    if guide_highlight:
-        matched = find_guide_highlight_target(utterance, obs)
-        if matched is not None:
-            bounds, label, target_id = matched
-            emit(
-                OverlayHighlightEvent(
-                    target_id=target_id,
-                    bounds=bounds,
-                    label=label[:48],
-                    style="pulse",
-                    ttl_ms=config.overlay.highlight_ttl_ms,
-                )
-            )
+    if guide_highlight and (matched := find_guide_highlight_target(utterance, obs)) is not None:
+        bounds, label, target_id = matched
+        emit(OverlayHighlightEvent(target_id=target_id, bounds=bounds, label=label[:48], style="pulse", ttl_ms=config.overlay.highlight_ttl_ms))
 
     engine = qa_engine
     if engine is None:
-        vlm = resolve_vlm_endpoint()
+        vlm = _resolve_vlm_for_config(config)
 
-        async def _text_llm(
-            *,
-            system_prompt: str,
-            ui_context: str | None,
-            query: str,
-            source: str,
-        ) -> str:
+        async def _text_llm(*, system_prompt: str, ui_context: str | None, query: str, source: str) -> str:
             _ = source
             user_prompt = f"{query}\n\n{ui_context}" if ui_context else query
             if vlm is not None:
                 _, model, url, key, wire = vlm
-                return await call_text_or_vision_qa(
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    url=url,
-                    model=model,
-                    api_key=key,
-                    wire_format=wire,
-                )
+                return await call_text_or_vision_qa(system_prompt=system_prompt, user_prompt=user_prompt, url=url, model=model, api_key=key, wire_format=wire)
             planner = planner_fn()
-            msgs = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ]
+            msgs = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
             txt, _, _, _ = await planner.chat_completion(msgs, max_tokens=256, temperature=0.1)
             return txt
 
@@ -241,56 +227,32 @@ async def run_qa_turn(
             if vlm is None:
                 raise RuntimeError("No multimodal VLM configured for screenshot Q&A")
             _, model, url, key, wire = vlm
-            return await call_text_or_vision_qa(
-                system_prompt="Answer concisely in 1-3 sentences based on this screenshot.",
-                user_prompt=query,
-                url=url,
-                model=model,
-                api_key=key,
-                wire_format=wire,
-                png_bytes=png_bytes,
-            )
+            return await call_text_or_vision_qa(system_prompt="Answer concisely in 1-3 sentences based on this screenshot.", user_prompt=query, url=url, model=model, api_key=key, wire_format=wire, png_bytes=png_bytes)
 
         def _default_capture_provider(_probe: ContextProbe) -> CapturedWindow:
-            captured = capture_active_window_ram(None)
-            if config.safety.scoped_app:
-                masked = mask_outside_window(captured.image, captured.window_bounds)
-                return CapturedWindow(
-                    image=masked,
-                    window_bounds=captured.window_bounds,
-                    backend=captured.backend,
-                    saved_path=captured.saved_path,
-                )
+            captured = capture_via_win_rpc(win_native_rpc, config) or capture_active_window_ram(None)
+            img = mask_outside_window(captured.image, captured.window_bounds) if config.safety.scoped_app else captured.image
+            if visual_redactor is not None and getattr(visual_redactor, "ready", False):
+                red = visual_redactor.redact_image(img)
+                if red is not None and red.applied:
+                    img = red.image
+            if img is not captured.image:
+                return CapturedWindow(image=img, window_bounds=captured.window_bounds, backend=captured.backend, saved_path=captured.saved_path)
             return captured
 
-        resolved_capture = capture_provider if capture_provider is not None else (
-            _default_capture_provider if vlm is not None else None
-        )
+        resolved_capture = capture_provider if capture_provider is not None else (_default_capture_provider if vlm is not None else None)
         engine = ScreenQaEngine(
-            safety_cfg=config.safety,
-            ax_provider=(lambda _p: obs.snapshot.text) if obs.source == "ax" else None,
+            safety_cfg=config.safety, ax_provider=(lambda _p: obs.snapshot.text) if obs.source == "ax" else None,
             dom_provider=(lambda _p: obs.snapshot.text) if obs.source == "dom" else None,
-            capture_provider=resolved_capture,
-            text_llm=_text_llm,
-            vision_llm=_vision_llm if vlm is not None else None,
+            capture_provider=resolved_capture, text_llm=_text_llm, vision_llm=_vision_llm if vlm is not None else None,
         )
 
     try:
         qa_evt = await engine.answer(utterance, probe)
         emit(qa_evt)
-        return AgentRunResult(
-            status="ok",
-            message=qa_evt.answer,
-            tier=ExecutionTier.QA,
-            steps_taken=1,
-            qa_event=qa_evt,
-        )
+        return AgentRunResult(status="ok", message=qa_evt.answer, tier=ExecutionTier.QA, steps_taken=1, qa_event=qa_evt)
     except Exception as exc:
-        return AgentRunResult(
-            status="error",
-            message=scrub_secrets(f"Q&A failed: {exc}"),
-            tier=ExecutionTier.QA,
-        )
+        return AgentRunResult(status="error", message=scrub_secrets(f"Q&A failed: {exc}"), tier=ExecutionTier.QA)
 
 
 async def dispatch_vision_step(
@@ -305,7 +267,7 @@ async def dispatch_vision_step(
     owner_app: str | None = None,
 ) -> tuple[bool, str, ExecutionTier]:
     """Capture active window in RAM, ground via VLM, emit reticle, and click."""
-    vlm = resolve_vlm_endpoint()
+    vlm = _resolve_vlm_for_config(config)
     if vlm is None:
         return (False, "No multimodal VLM configured for Tier-3 vision fallback", ExecutionTier.TIER3A)
     provider, model, url, key, wire = vlm

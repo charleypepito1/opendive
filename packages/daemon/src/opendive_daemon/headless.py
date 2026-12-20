@@ -6,15 +6,17 @@ import concurrent.futures
 import contextlib
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 import opendive_router as _rtr
 from opendive_daemon import context_binding as _cb
+from opendive_daemon import fastpath_guards as _fg
 from opendive_daemon import form_executor as _fe
 from opendive_daemon import headless_dispatch as _hd
 from opendive_daemon import overlay_prefs_voice as _opv
+from opendive_daemon import red_binding as _rb
 from opendive_daemon import repeat_escalation as _re
 from opendive_daemon import self_ui_and_teach as _st
 from opendive_daemon import v36_runtime_wiring as _v36
@@ -82,6 +84,7 @@ class HeadlessDaemon:
         self.pending_confirmation: PendingConfirmation | None = None
         self._pending_question: PendingQuestion | None = None
         self._pending_gated_step: Any | None = None
+        self._pending_direct_action: Any | None = None
         self._pending_approval_id = self._active_task_id = self._suppress_abort_task_id = None
         self._active_future: concurrent.futures.Future[Any] | None = None
         self._remaining_steps: list[Any] = []
@@ -204,7 +207,7 @@ class HeadlessDaemon:
         if self.fsm.state == DaemonState.IDLE:
             return None
         self.pending_confirmation = None
-        self._pending_gated_step = None
+        self._pending_gated_step = self._pending_direct_action = None
         self._pending_approval_id = None
         self._remaining_steps.clear()
         self._suppress_abort_task_id = self._active_task_id if reason == "hotkey_barge_in" else None
@@ -274,7 +277,7 @@ class HeadlessDaemon:
         if action == "cancel":
             released = self.control_plane.cancel_hold(task_id=task_id, expected_epoch=epoch)
             self.pending_confirmation = None
-            self._pending_gated_step = None
+            self._pending_gated_step = self._pending_direct_action = None
             self._pending_approval_id = None
             self._remaining_steps.clear()
             self._emit(self.fsm.abort(f"hold_cancelled:{task_id}"))
@@ -292,18 +295,11 @@ class HeadlessDaemon:
         if self.pending_confirmation is not None and pending_risk in {RiskTier.RED, RiskTier.YELLOW}:
             assert pending_risk is not None
             pending = self.pending_confirmation
-            new_app = self.control_plane.issue_approval(
-                task_id=task_id, op="confirm_red", target=pending.plan.utterance, risk=pending_risk,
-                scope=pending.probe.active_app or "desktop", pending_change=pending.plan.summary,
-                precondition=pending.decision.reason,
-            )
-            self.pending_confirmation = replace(pending, action_id=new_app.approval_id)
+            new_app = self.control_plane.issue_approval(task_id=task_id, op="confirm_red", target=pending.plan.utterance, risk=pending_risk, scope=pending.probe.active_app or "desktop", pending_change=pending.plan.summary, precondition=pending.decision.reason)
+            new_plan = pending.plan.model_copy(update={"action_id": new_app.approval_id})
+            self.pending_confirmation = _rb.rebind_confirmation(pending, new_app, plan=new_plan, probe=pending.probe, step=self._pending_gated_step, pending_action=self._pending_direct_action)
             self._pending_approval_id = new_app.approval_id
-            self._emit(
-                self.fsm.resume_from_hold(
-                    explicit_user_resume=True, action_id=new_app.approval_id, risk=pending_risk, reason="user_resume_gated"
-                )
-            )
+            self._emit(self.fsm.resume_from_hold(explicit_user_resume=True, action_id=new_app.approval_id, risk=pending_risk, reason="user_resume_gated"))
             self._emit(new_app.to_plan_card_event())
             return DispatchOutcome(status="awaiting_confirm", state=self.fsm.state, action_id=new_app.approval_id, message="resumed_to_confirm")
         self._remaining_steps = list(soft.next_steps)
@@ -321,15 +317,13 @@ class HeadlessDaemon:
     ) -> PlanRevisionResult:
         """Edit one slot of a pending approval in-place, bumping epoch and emitting updated ``PlanCardEvent``."""
         rev = self.control_plane.revise_plan(task_id, epoch, slot, value, now_ms=now_ms)
+        if self._pending_gated_step is not None and slot == "target" and hasattr(self._pending_gated_step, "target_ref"):
+            self._pending_gated_step.target_ref = value
         if self.pending_confirmation is not None:
             pending = self.pending_confirmation
             new_probe = pending.probe.model_copy(update={"active_app": value}) if slot == "scope" else pending.probe
-            new_plan = pending.plan.model_copy(
-                update={"action_id": rev.approval.approval_id, "summary": value if slot == "pending_change" else pending.plan.summary}
-            )
-            self.pending_confirmation = replace(pending, action_id=rev.approval.approval_id, plan=new_plan, probe=new_probe)
-        if self._pending_gated_step is not None and slot == "target" and hasattr(self._pending_gated_step, "target_ref"):
-            self._pending_gated_step.target_ref = value
+            new_plan = pending.plan.model_copy(update={"action_id": rev.approval.approval_id, "summary": value if slot == "pending_change" else pending.plan.summary})
+            self.pending_confirmation = _rb.rebind_confirmation(pending, rev.approval, plan=new_plan, probe=new_probe, step=self._pending_gated_step, pending_action=self._pending_direct_action)
         self._pending_approval_id = rev.approval.approval_id
         if self.fsm.state == DaemonState.AWAITING_CONFIRM:
             self.fsm.active_action_id = rev.approval.approval_id
@@ -431,7 +425,7 @@ class HeadlessDaemon:
             out = pref_out
         elif not skip_fastpath and (ui_out := _st.try_dispatch_self_ui_or_teach(self, cleaned, probe, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
             out = ui_out
-        elif not skip_fastpath and (plan := self.action_memory.match_followup(cleaned, trigger_source=effective_source) or _rtr.match_fastpath(cleaned, macros=self.macros, apps=self.apps, trigger_source=effective_source, min_score=float(self.config.router.tier0_rapidfuzz_min))) is not None:
+        elif not skip_fastpath and (plan := _fg.filter_fastpath_for_probe(self.action_memory.match_followup(cleaned, trigger_source=effective_source) or _rtr.match_fastpath(cleaned, macros=self.macros, apps=self.apps, trigger_source=effective_source, min_score=float(self.config.router.tier0_rapidfuzz_min)), probe, cleaned)) is not None:
             out = self._dispatch_fastpath(plan, probe, cleaned, effective_source, stt_ms, t_route, started)
         else:
             out = self._dispatch_systemone(probe, cleaned, effective_source, stt_ms, t_route, started)

@@ -38,6 +38,7 @@ WS_CLOSE_UNAUTHORIZED, DEFAULT_AUTH_TIMEOUT_S, TOKEN_FILENAME = 4401, 2.0, "brow
 STRUCTURED_ERROR_CODES = frozenset({"target_stale", "tab_identity_changed", "blindfold_blocked"})
 MUTATING_RPC_METHODS = frozenset({"click_text", "type_text", "insert_text", "scroll_page", "youtube_action"})
 _CLICK_VIDEO_OR_LINK_RE = re.compile(r"^(?:open|click(?:\s+on)?|play|watch)\s+(?:that\s+|the\s+)?(.+?)(?:\s+(?:video|link|button|right\s+there))?$", flags=re.IGNORECASE)
+_GENERIC_FAST_TARGETS = frozenset({"it", "this", "that", "here", "video", "link", "button", "first", "second", "third", "last"})
 
 
 class BlindfoldBlockedError(RuntimeError):
@@ -408,34 +409,34 @@ class BrowserBridgeServer:
         params = {k: v for k, v in (("text", text), ("replace", replace), ("submit", submit), ("selector", selector), ("query", query)) if v is not None}
         return await self.call("type_text", params, timeout_s=timeout_s, safety=eff_safety, probe=probe, pin=pin)
 
-    async def try_fast_browser_goal(
-        self, goal: str, probe: ContextProbe, *, safety: SafetyConfig, adapter: OSAdapter | None = None
-    ) -> tuple[bool, str] | None:
+    async def try_fast_browser_goal(self, goal: str, probe: ContextProbe, *, safety: SafetyConfig, adapter: OSAdapter | None = None) -> tuple[bool, str] | None:
         if not self.is_connected:
             return None
         if (bf := _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(safety))).blocked:
             return (False, f"sensitive_app_blindfold: {bf.reason}")
+        lower = " ".join(goal.strip().split()).lower()
+        is_comment = "comment" in lower and any(w in lower for w in ("scroll", "check", "go to", "show"))
+        is_desc = not is_comment and "description" in lower and any(w in lower for w in ("copy", "read", "go to", "open"))
+        m = None if (is_comment or is_desc) else _CLICK_VIDEO_OR_LINK_RE.match(lower)
+        cand = m.group(1).strip() if m is not None else ""
+        click_target = cand if (len(cand) >= 3 and cand not in _GENERIC_FAST_TARGETS and not _sg.check_name_floor_override(cand)) else ""
+        if not (is_comment or is_desc or click_target):
+            return None
         try:
             await self._enforce_active_tab_blindfold(safety=safety, probe=probe)
-            lower = " ".join(goal.strip().split()).lower()
-            if "comment" in lower and any(w in lower for w in ("scroll", "check", "go to", "show")):
+            if is_comment:
                 res = await self.call("youtube_action", {"action": "scroll_comments"}, safety=safety, probe=probe)
                 return (bool(res.get("ok")), str(res.get("detail") or "Scrolled to comments"))
-            if "description" in lower and any(w in lower for w in ("copy", "read", "go to", "open")):
+            if is_desc:
                 res = await self.call("youtube_action", {"action": "copy_description"}, safety=safety, probe=probe)
                 text = str(res.get("text") or "").strip()
                 if text and adapter is not None:
                     adapter.clipboard_write(text)
                 return (True, f"Copied video description ({len(text)} chars)") if (res.get("ok") and text) else None
-            if (m := _CLICK_VIDEO_OR_LINK_RE.match(lower)) is not None:
-                target = m.group(1).strip()
-                if target and len(target) >= 3 and target not in {"it", "this", "that", "here"} and not _sg.check_name_floor_override(target):
-                    res = await self.call("click_text", {"query": target}, safety=safety, probe=probe)
-                    if res.get("clicked"):
-                        return (True, f"Clicked '{res.get('label', target)}' via Turbo Browser DOM")
+            res = await self.call("click_text", {"query": click_target}, safety=safety, probe=probe)
+            return (True, f"Clicked '{res.get('label', click_target)}' via Turbo Browser DOM") if res.get("clicked") else None
         except BlindfoldBlockedError as exc:
             return (False, str(exc))
-        return None
 
 
 __all__ = [

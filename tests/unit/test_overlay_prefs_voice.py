@@ -38,7 +38,7 @@ def test_parse_cursor_size_trail_and_visibility_commands() -> None:
     res6 = parse_overlay_pref_command("show your cursor", res5[0])
     assert res6 is not None and res6[0].cursor_enabled is True
 
-    res7 = parse_overlay_pref_command("reset cursor size", res2[0])
+    res7 = parse_overlay_pref_command("reset your cursor size", res2[0])
     assert res7 is not None and res7[0].cursor_scale == 1.0
 
 
@@ -62,11 +62,11 @@ def test_parse_hud_here_named_anchors_labels_and_minimal_mode() -> None:
     minimal = parse_overlay_pref_command("enable minimal overlay mode", base)
     assert minimal is not None and minimal[0].show_action_labels is False and minimal[0].cursor_trail is False
 
-    faster = parse_overlay_pref_command("faster animations", base)
+    faster = parse_overlay_pref_command("faster overlay animations", base)
     assert faster is not None and faster[0].animation_speed == 1.3
 
     bigger_hud = parse_overlay_pref_command("make your answers bigger", base)
-    assert bigger_hud is not None and bigger_hud[0].hud_scale == 1.15
+    assert bigger_hud is not None and bigger_hud[0].hud_scale == 1.15 and "115%" in bigger_hud[1]
 
     reset_pos = parse_overlay_pref_command("reset your answers position", here[0])
     assert reset_pos is not None and reset_pos[0].hud_anchor == "auto" and reset_pos[0].hud_x is None

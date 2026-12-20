@@ -34,7 +34,15 @@ _HUD_NOUN_RE = re.compile(
     r"\b(?:(?:your\s+)?(?:answers?|replies|responses?|hud|pill|bar|overlay|notifications?|cards?|popups?|dot|r[eé]ponses?)|the\s+(?:hud|pill|overlay|dot|answer\s+(?:box|card)))\b",
     re.IGNORECASE,
 )
-_SELF_QUAL_RE = re.compile(r"\b(?:your|the\s+(?:agent|overlay|opendive)|opendive(?:'s)?|tes|ton)\b", re.IGNORECASE)
+_SELF_QUAL_RE = re.compile(r"\b(?:your|opendive(?:'s)?|overlay|hud|the\s+agent|tes|ton|ta)\b", re.IGNORECASE)
+_UNAMBIGUOUS_OPENDIVE_RE = re.compile(
+    r"\b(?:hud|overlay|pill|opendive|precision\s+rail|minimal\s+rail|clean\s+rail|ambient\s+orb|companion\s+orb|star[- ]?orb|voice\s+acks?|voice\s+acknowledg\w*|spoken\s+acks?|voice\s+replies|voice\s+responses?|action\s+labels?|click\s+badges?|cursor\s+trail)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_SELF_FORM_RE = re.compile(
+    r"\b(?:turn\s+(?:it\s+|back\s+)?into\s+(?:a\s+|an\s+)?(?:dot|orb|pill|compact)|(?:dot|pill|compact)\s+mode|switch\s+(?:back\s+)?to\s+(?:a\s+|the\s+)?(?:dot|pill|compact)|be\s+a\s+(?:dot|orb|pill))\b",
+    re.IGNORECASE,
+)
 _HERE_RE = re.compile(r"\b(?:right\s+here|here|where\s+my\s+(?:mouse|cursor|pointer)\s+is|by\s+my\s+mouse|ici|l[aà])\b", re.IGNORECASE)
 _FOLLOW_RE = re.compile(r"\b(?:follow(?:ing|s)?\s+(?:my\s+|the\s+)?(?:cursor|mouse|pointer)|suis\s+(?:ma\s+souris|mon\s+curseur))\b", re.IGNORECASE)
 _STOP_FOLLOW_RE = re.compile(r"\b(?:stop\s+following|unfollow|don'?t\s+follow|stay\s+still|ne\s+suis\s+plus)\b", re.IGNORECASE)
@@ -170,6 +178,21 @@ def parse_overlay_pref_command(
 
     if not (has_cursor or has_trail or has_labels or has_anim or has_ack or has_hud or has_minimal or has_follow or has_stop_follow or has_form_mode or has_theme):
         return None
+    has_unambiguous = bool(
+        _UNAMBIGUOUS_OPENDIVE_RE.search(lower)
+        or has_minimal
+        or has_theme
+        or has_follow
+        or has_stop_follow
+        or _EXPLICIT_SELF_FORM_RE.search(lower)
+    )
+    has_active_dot_resize = (
+        current.hud_form == "dot"
+        and bool(re.search(r"\bthe\s+dot\b", lower))
+        and bool(_BIGGER_RE.search(lower) or _SMALLER_RE.search(lower))
+    )
+    if not (has_self or has_unambiguous or has_active_dot_resize):
+        return None
 
     # Full reset for overlay/HUD/animations
     if _RESET_RE.search(lower) and not (has_cursor and not (has_hud or has_anim)) and (has_hud or has_anim or "layout" in lower or "position" in lower):
@@ -297,15 +320,15 @@ def parse_overlay_pref_command(
         if factor is not None:
             sc = _clamp(factor, 0.65, 1.6)
             updates["hud_scale"] = sc
-            notes.append(f"HUD scale {int(sc * 100)}%")
+            notes.append(f"HUD scale {round(sc * 100)}%")
         elif _BIGGER_RE.search(lower):
             sc = _clamp(current.hud_scale + 0.15, 0.65, 1.6)
             updates["hud_scale"] = sc
-            notes.append(f"HUD scale {int(sc * 100)}%")
+            notes.append(f"HUD scale {round(sc * 100)}%")
         elif _SMALLER_RE.search(lower):
             sc = _clamp(current.hud_scale - 0.15, 0.65, 1.6)
             updates["hud_scale"] = sc
-            notes.append(f"HUD scale {int(sc * 100)}%")
+            notes.append(f"HUD scale {round(sc * 100)}%")
 
     if not updates:
         return None

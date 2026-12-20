@@ -11,10 +11,13 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
+from opendive_daemon import fastpath_guards as _fg
+from opendive_daemon import red_binding as _rb
 from opendive_daemon.agent_backends import AgentRunResult
 from opendive_daemon.browser_bridge import BlindfoldBlockedError, BrowserBridgeServer
 from opendive_daemon.diag_log import log_diag
 from opendive_daemon.dispatch_helpers import DispatchOutcome
+from opendive_daemon.executor import resolve_platform_shortcut
 from opendive_os import AdapterResult, AppEntry, MediaCommand, OSAdapter, VolumeCommand
 from opendive_os.native_actions import press_hotkey, scroll_with_focus_restore
 from opendive_os.tab_switcher import focus_browser_tab, surface_macos_browser
@@ -72,7 +75,7 @@ _VOLUME_MAP: dict[str, VolumeCommand] = {
     "mute": VolumeCommand.MUTE, "unmute": VolumeCommand.UNMUTE, "toggle_mute": VolumeCommand.TOGGLE_MUTE,
     "up": VolumeCommand.UP, "down": VolumeCommand.DOWN, "set": VolumeCommand.SET,
 }
-_TAB_HOTKEYS: dict[str, str] = {"next_tab": "ctrl+tab", "prev_tab": "ctrl+shift+tab", "reopen_tab": "ctrl+shift+t"}
+_TAB_HOTKEY_CMDS: frozenset[str] = frozenset({"next_tab", "prev_tab", "reopen_tab"})
 _DEFAULT_FORM_RECT = _ev.ScreenRect(x=0.0, y=0.0, width=1280.0, height=800.0)
 
 
@@ -131,10 +134,8 @@ def handle_discourse_precheck(
     if pq_active and pq is not None:
         if match.intent == DiscourseIntent.PICK_OPTION and match.option_index is not None and 0 <= match.option_index < len(pq.options):
             chosen = pq.options[match.option_index]
-            daemon._pending_question = None
             log_diag(f"discourse_pick: idx={match.option_index} chosen={chosen!r} raw={text!r}")
-            clarified = f"{pq.original_goal} (Clarification - Assistant asked: {pq.question} | User answered: {chosen})"
-            return (None, clarified, True)
+            return (None, chosen, False)
         if match.intent == DiscourseIntent.CONFIRM_NO:
             daemon._pending_question = None
             log_diag(f"discourse_dismiss_question: raw={text!r}")
@@ -184,9 +185,9 @@ async def _exec_browser_action(
         return (True, f"Closed {res.get('closed', 0)} other tab(s), kept {res.get('kept') or form.target or 'active tab'}")
 
     if form.action == CommandAction.FOCUS_TAB:
-        if form.target in _TAB_HOTKEYS:
+        if form.target in _TAB_HOTKEY_CMDS:
             _emit_form_cue(emit, style="focus", label=form.target, target_id="form-focus")
-            hk = await asyncio.to_thread(press_hotkey, _TAB_HOTKEYS[form.target])
+            hk = await asyncio.to_thread(press_hotkey, resolve_platform_shortcut(form.target))
             return (hk.ok, hk.message)
         query = str(form.params.get("tab_query") or form.target).strip()
         if not query:
@@ -275,7 +276,7 @@ async def execute_command_form(
             if form.action == CommandAction.NEW_TAB and browser_bridge is not None and browser_bridge.is_connected and (url := str(form.params.get("url") or "").strip()):
                 await browser_bridge.call("open_url", {"url": url}, safety=safety, probe=probe)
                 return (True, f"Opened new tab {url}")
-            hk_res = await asyncio.to_thread(press_hotkey, "ctrl+w" if form.action == CommandAction.CLOSE_TAB else "ctrl+t")
+            hk_res = await asyncio.to_thread(press_hotkey, resolve_platform_shortcut("close_tab" if form.action == CommandAction.CLOSE_TAB else "new_tab"))
             return (hk_res.ok, hk_res.message)
 
         if (
@@ -313,7 +314,7 @@ async def try_resolve_command_form(
     utterance: str, *, probe: ContextProbe, browser_bridge: BrowserBridgeServer | None,
     adapter: OSAdapter | None, apps: Sequence[AppEntry] = (), macros: MacrosFile | None = None,
     form_filler: CommandFormFiller | None = None, safety: SafetyConfig, dry_run: bool = False,
-    emit: Callable[[Any], None] | None = None,
+    human_approved: bool = False, emit: Callable[[Any], None] | None = None,
 ) -> tuple[CommandForm | None, tuple[bool, str] | None]:
     """Fetch bounded browser context, fill CommandForm (Layer 0 -> Layer 1), and execute if safe."""
     bridge_ok = browser_bridge is not None and browser_bridge.is_connected
@@ -321,25 +322,34 @@ async def try_resolve_command_form(
     dom_elements: list[Mapping[str, Any]] = []
     utt_low = utterance.lower()
     active_is_browser = _is_browser_probe(probe)
-    explicit_browser = any(tok in utt_low for tok in _BROWSER_QUERY_HINTS)
-    if active_is_browser and _utterance_targets_other_app(utterance, probe):
+    if _utterance_targets_other_app(utterance, probe):
         log_diag(f"command_form_skip_foreign_app: utt={utterance!r} active={probe.active_app!r} -> Vision")
         return (None, None)
+    explicit_browser = (
+        any(tok in utt_low for tok in _BROWSER_QUERY_HINTS)
+        if active_is_browser
+        else bool(_fg.EXPLICIT_BROWSER_RE.search(utt_low))
+    )
 
     if bridge_ok and (active_is_browser or explicit_browser):
         assert browser_bridge is not None
+        want_dom = active_is_browser and (any(tok in utt_low for tok in _DOM_QUERY_HINTS) or not explicit_browser)
         with contextlib.suppress(Exception):
             async with asyncio.timeout(0.35):
-                with contextlib.suppress(Exception):
-                    tabs_res = await browser_bridge.call("list_tabs", {}, timeout_s=0.3, safety=safety, probe=probe)
-                    raw_tabs = tabs_res.get("tabs", tabs_res.get("value"))
-                    if isinstance(raw_tabs, list):
-                        open_tabs = [t for t in raw_tabs if isinstance(t, Mapping)]
-                if active_is_browser and (any(tok in utt_low for tok in _DOM_QUERY_HINTS) or not explicit_browser):
+                async def _get_tabs() -> list[Mapping[str, Any]]:
                     with contextlib.suppress(Exception):
-                        dom_res = await browser_bridge.dom_snapshot(probe=probe, safety=safety, timeout_s=0.3)
-                        if isinstance((raw_els := dom_res.get("elements")), list):
-                            dom_elements = [e for e in raw_els if isinstance(e, Mapping)]
+                        r = await browser_bridge.call("list_tabs", {}, timeout_s=0.3, safety=safety, probe=probe)
+                        raw = r.get("tabs", r.get("value"))
+                        return [t for t in raw if isinstance(t, Mapping)] if isinstance(raw, list) else []
+                    return []
+
+                async def _get_dom() -> list[Mapping[str, Any]]:
+                    with contextlib.suppress(Exception):
+                        r = await browser_bridge.dom_snapshot(probe=probe, safety=safety, timeout_s=0.3)
+                        return [e for e in r["elements"] if isinstance(e, Mapping)] if isinstance(r.get("elements"), list) else []
+                    return []
+
+                open_tabs, dom_elements = await asyncio.gather(_get_tabs(), _get_dom()) if want_dom else (await _get_tabs(), [])
 
     bridge_for_form = bridge_ok and (active_is_browser or explicit_browser)
     form = fill_command_form_deterministic(
@@ -354,6 +364,10 @@ async def try_resolve_command_form(
         )
     if form is None:
         return (None, None)
+    if form.action == CommandAction.FOCUS_TAB and form.target not in _TAB_HOTKEY_CMDS:
+        tab_q = str(form.params.get("tab_query") or form.target).strip()
+        if not _fg.should_allow_browser_tab_focus(tab_q, probe, utterance):
+            return (None, None)
     if form.filled_by in {"tier1_local_llm", "tier1_cloud_llm"} and form.action == CommandAction.CLICK_DOM and not _dom_target_grounded(utterance, form.target or str(form.params.get("query") or "")):
         log_diag(f"command_form_reject_ungrounded_dom: utt={utterance!r} target={form.target!r} -> Vision")
         return (None, None)
@@ -366,7 +380,7 @@ async def try_resolve_command_form(
             form = form.model_copy(update={"risk": RiskTier.RED})
 
     log_diag(f"command_form: filled_by={form.filled_by} action={form.action.value} method={form.method.value} window={form.window!r} target={form.target!r}")
-    if form.risk == RiskTier.RED or form.action == CommandAction.ASK_USER or form.missing_info:
+    if (form.risk == RiskTier.RED and not human_approved) or form.action == CommandAction.ASK_USER or form.missing_info:
         return (form, None)
     res = await execute_command_form(form, adapter=adapter, browser_bridge=browser_bridge, probe=probe, safety=safety, dry_run=dry_run, emit=emit)
     return (form, res)
@@ -375,12 +389,12 @@ async def try_resolve_command_form(
 async def run_command_form_stage(
     utterance: str, goal: str, *, probe: ContextProbe, browser_bridge: BrowserBridgeServer | None,
     adapter: OSAdapter | None, form_filler: CommandFormFiller | None, safety: SafetyConfig, dry_run: bool = False,
-    emit: Callable[[Any], None] | None = None,
+    human_approved: bool = False, emit: Callable[[Any], None] | None = None,
 ) -> tuple[AgentRunResult | None, str]:
     """Run CommandForm resolution inside LiveAgentLoop; fall through to Vision on blind text misses."""
     form, res = await try_resolve_command_form(
         utterance, probe=probe, browser_bridge=browser_bridge, adapter=adapter,
-        form_filler=form_filler, safety=safety, dry_run=dry_run, emit=emit,
+        form_filler=form_filler, safety=safety, dry_run=dry_run, human_approved=human_approved, emit=emit,
     )
     if res is not None:
         if res[0]:
@@ -391,7 +405,8 @@ async def run_command_form_stage(
         return (None, goal)
     if form is not None and form.risk == RiskTier.RED:
         msg = f"Confirm irreversible action: {form.action.value} {form.target or form.summary}".strip()
-        return (AgentRunResult(status="needs_confirmation", message=msg, tier=ExecutionTier.TIER1_5, steps_taken=0), goal)
+        pa = _rb.make_command_form_pending_action(form)
+        return (AgentRunResult(status="needs_confirmation", message=msg, tier=ExecutionTier.TIER1_5, steps_taken=0, pending_action=pa), goal)
     if form is not None and (form.action == CommandAction.ASK_USER or form.missing_info):
         if form.filled_by == "tier0_deterministic" or bool(form.question_options):
             return (AgentRunResult(status="ask_user", message=form.missing_info or form.summary or "Could you clarify?", tier=ExecutionTier.TIER1_5, steps_taken=0, question_options=tuple(form.question_options)), goal)

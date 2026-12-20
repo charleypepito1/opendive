@@ -13,33 +13,24 @@ from typing import Any
 
 from PIL import Image
 
+from opendive_daemon import desktop_gbuffer as _dg
+from opendive_daemon import fastpath_guards as _fg
+from opendive_daemon import red_binding as _rb
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v38_overlay_feedback as _v38
 from opendive_daemon.agent_backends import AgentRunResult
-from opendive_daemon.desktop_gbuffer import (
-    DesktopGBuffer,
-    GBufferElement,
-    GBufferSnapshot,
-    TileChurnGovernor,
-)
+from opendive_daemon.desktop_gbuffer import DesktopGBuffer, GBufferElement, GBufferSnapshot
 from opendive_daemon.diag_log import log_diag
 from opendive_daemon.direct_hit_resolver import DirectHitResolver, parse_direct_click_intent
 from opendive_daemon.speculative_capture import capture_via_win_rpc
+from opendive_mcp import foveated_escalation as _fe
+from opendive_mcp import system1_grounded_planner as _s1
 from opendive_mcp import vision_helpers as _vh
 from opendive_mcp import vision_tier3 as _vt
 from opendive_mcp.codex_app_server import warm_start_codex_client
-from opendive_mcp.foveated_escalation import (
-    EscalationDecision,
-    build_foveated_crop,
-    build_gbuffer_prompt_context,
-    select_escalation_level,
-)
+from opendive_mcp.foveated_escalation import EscalationDecision
 from opendive_mcp.pixel_stencil_guard import StencilVerification, verify_pre_click_stencil
-from opendive_mcp.system1_grounded_planner import (
-    System1GroundedPlanner,
-    find_spatial_anchor_crop,
-    prewarm_vision_endpoint,
-)
+from opendive_mcp.system1_grounded_planner import System1GroundedPlanner
 from opendive_mcp.visual_planner import VisualPlannerClient, resolve_vision_planner_endpoint
 from opendive_os.base import OSAdapter
 from opendive_os.native_actions import click_point, press_hotkey, scroll_with_focus_restore
@@ -76,8 +67,10 @@ def refresh_desktop_gbuffer(
     quiescent: bool = True, visual_redactor_ready: bool = False,
 ) -> GBufferSnapshot:
     """Refresh ``DesktopGBuffer`` from open windows + UIA + 0-VRAM OS-native OCR in parallel."""
-    if _sg.check_blindfold(probe, _sg.blindfold_config_from_config(config, redactor_ready=visual_redactor_ready)).blocked:
-        gbuffer.purge_blindfold()
+    bf_msg, eff_probe = _v38.check_live_blindfold_and_purge(
+        probe, config=config, adapter=adapter, desktop_gbuffer=gbuffer, visual_redactor_ready=visual_redactor_ready,
+    )
+    if bf_msg is not None:
         return gbuffer.snapshot()
     start_gen = gbuffer.purge_generation
     open_windows = _get_open_windows(adapter)
@@ -109,19 +102,19 @@ def refresh_desktop_gbuffer(
     else:
         uia_nodes, ocr_elements = (_fetch_uia() if want_uia else ()), (_fetch_ocr() if want_ocr else ())
     return gbuffer.update_from_sources(
-        app_id=probe.active_app or "", window_title=probe.active_window_title or "", open_windows=open_windows,
+        app_id=eff_probe.active_app or "", window_title=eff_probe.active_window_title or "", open_windows=open_windows,
         uia_nodes=uia_nodes, ocr_elements=ocr_elements, mog_marks=mog_marks, quiescent=quiescent, expected_purge_gen=start_gen,
     )
 
 
 def attach_gbuffer_to_ring(
     ring: Any | None, gbuffer: DesktopGBuffer, *, config: OpenDiveConfig, adapter: OSAdapter | None = None,
-    win_native_rpc: WinNativeRpcClient | None = None, churn_governor: TileChurnGovernor | None = None,
+    win_native_rpc: WinNativeRpcClient | None = None, churn_governor: _dg.TileChurnGovernor | None = None,
 ) -> Callable[[], None]:
     """Subscribe ``DesktopGBuffer`` to settled keyframes with video-churn suppression."""
     if ring is None or not hasattr(ring, "add_observer"):
         return lambda: None
-    governor, in_flight = churn_governor or TileChurnGovernor(), threading.Lock()
+    governor, in_flight = churn_governor or _dg.TileChurnGovernor(), threading.Lock()
 
     def _on_keyframe(entry: Any) -> None:
         if os.environ.get("OPENDIVE_TEST_MODE") == "1":
@@ -138,7 +131,8 @@ def attach_gbuffer_to_ring(
 
         def _worker() -> None:
             try:
-                p = ContextProbe(utterance="", active_app=str(getattr(entry, "app_id", "") or ""), active_window_title=str(getattr(entry, "window_title", "") or ""))
+                raw_url = str(getattr(entry, "url", "") or getattr(entry, "etld_plus_1", "") or "").strip()
+                p = ContextProbe(utterance="", active_app=str(getattr(entry, "app_id", "") or ""), active_window_title=str(getattr(entry, "window_title", "") or ""), active_url=raw_url or None)
                 refresh_desktop_gbuffer(gbuffer, p, config=config, adapter=adapter, win_native_rpc=win_native_rpc, quiescent=quiescent)
             except Exception:
                 pass
@@ -159,7 +153,7 @@ def _safe_remove_observer(ring: Any, cb: Callable[[Any], None]) -> None:
 def _snapshot_is_fresh(snap: GBufferSnapshot, active_app: str, now: float, *, window_title: str = "") -> bool:
     if not snap.elements or snap.captured_at <= 0.0 or (now - snap.captured_at) > GBUFFER_STALE_S:
         return False
-    if active_app and snap.app_id and active_app.lower() != snap.app_id.lower():
+    if active_app and (not snap.app_id or active_app.lower() != snap.app_id.lower()):
         return False
     return not (window_title and snap.window_title and window_title.strip().lower() != snap.window_title.strip().lower())
 
@@ -214,7 +208,7 @@ async def _execute_grounded_click(
             )
             if not verif.passed:
                 log_diag(f"direct_hit_stencil_veto: reason={verif.reason} drift={verif.l1_drift:.3f} -> escalate")
-                return (None, select_escalation_level(direct_hit_status="miss", ax_coverage_ratio=snap.ax_coverage_ratio, active_app=active_probe.active_app or "", candidate_boxes=(elem.bounds,)))
+                return (None, _fe.select_escalation_level(direct_hit_status="miss", ax_coverage_ratio=snap.ax_coverage_ratio, active_app=active_probe.active_app or "", candidate_boxes=(elem.bounds,)))
     _v38.emit_action_animation(emit, action, bounds=target_bounds, label=elem.label[:48], target_id="direct-hit", direct_hit=True)
     ok, _desc = await asyncio.to_thread(_run_direct_click, action, cx, cy, elem.label, click_fn=click_fn)
     if not ok:
@@ -234,28 +228,24 @@ async def try_direct_hit_stage(
     capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None, click_fn: Callable[..., Any] = click_point,
     refresh_fn: Callable[[ContextProbe], GBufferSnapshot] | None = None,
     system1_planner: System1GroundedPlanner | VisualPlannerClient | None = None,
+    on_focus_changed: Callable[[ContextProbe], None] | None = None,
 ) -> tuple[AgentRunResult | None, EscalationDecision | None]:
     """Run 0 ms Direct-Hit, 0 ms spatial-anchor crop, and optional 0-image System-1 G-Buffer planning."""
     t0, active_probe, snap, now = time.perf_counter(), probe, gbuffer.snapshot(), time.monotonic()
     can_refresh = refresh_fn is not None or win_native_rpc is not None or before_img is not None
 
     def _refresh(p: ContextProbe) -> GBufferSnapshot:
-        return refresh_fn(p) if refresh_fn is not None else refresh_desktop_gbuffer(
-            gbuffer, p, config=config, adapter=adapter, win_native_rpc=win_native_rpc, image=before_img, window_bounds=before_bounds,
-        )
+        return refresh_fn(p) if refresh_fn is not None else refresh_desktop_gbuffer(gbuffer, p, config=config, adapter=adapter, win_native_rpc=win_native_rpc, image=before_img, window_bounds=before_bounds)
 
     intent = parse_direct_click_intent(utterance)
     if intent is None:
         if can_refresh and not _snapshot_is_fresh(snap, active_probe.active_app or "", now, window_title=active_probe.active_window_title or ""):
             snap = await asyncio.to_thread(_refresh, active_probe)
-        if (anchor := find_spatial_anchor_crop(utterance, snap, probe=active_probe, safety=config.safety)) is not None:
+        if (anchor := _s1.find_spatial_anchor_crop(utterance, snap, probe=active_probe, safety=config.safety)) is not None:
             return (None, anchor.to_escalation(snap.ax_coverage_ratio))
-        return await try_system1_grounded_stage(
-            utterance, active_probe, gbuffer=gbuffer, snap=snap, config=config, adapter=adapter,
-            win_native_rpc=win_native_rpc, mode=mode, human_approved=human_approved, emit=emit,
-            before_img=before_img, before_bounds=before_bounds, capture_fn=capture_fn,
-            click_fn=click_fn, system1_planner=system1_planner, t0=t0,
-        )
+        if _fg.should_skip_system1(utterance, ax_coverage_ratio=snap.ax_coverage_ratio, element_count=len(snap.elements)):
+            return (None, None)
+        return await try_system1_grounded_stage(utterance, active_probe, gbuffer=gbuffer, snap=snap, config=config, adapter=adapter, win_native_rpc=win_native_rpc, mode=mode, human_approved=human_approved, emit=emit, before_img=before_img, before_bounds=before_bounds, capture_fn=capture_fn, click_fn=click_fn, system1_planner=system1_planner, t0=t0)
 
     decision = resolver.resolve(utterance, snap, probe=active_probe, safety=config.safety)
     if decision.status == "blindfold_blocked":
@@ -269,6 +259,8 @@ async def try_direct_hit_stage(
         _v38.emit_action_animation(emit, "focus", label=target_app, target_id="direct-focus")
         await asyncio.sleep(0.12)
         bf_reason, active_probe = _v38.check_live_blindfold_and_purge(probe.model_copy(update={"active_app": target_app, "active_window_title": "", "active_url": None}), config=config, adapter=adapter, desktop_gbuffer=gbuffer)
+        if on_focus_changed is not None:
+            on_focus_changed(active_probe)
         if bf_reason is not None:
             return (AgentRunResult(status="blocked", message=bf_reason, tier=ExecutionTier.TIER1_5), None)
         snap = await asyncio.to_thread(_refresh, active_probe)
@@ -282,18 +274,22 @@ async def try_direct_hit_stage(
         return (AgentRunResult(status="blocked", message=decision.reason, tier=ExecutionTier.TIER1_5), None)
     if decision.status == "needs_confirmation" and not human_approved:
         el = decision.element
-        tb = ScreenRect(x=el.bounds[0], y=el.bounds[1], width=el.bounds[2], height=el.bounds[3]) if el is not None else None
+        tb = ScreenRect(x=el.bounds[0], y=el.bounds[1], width=max(1.0, el.bounds[2]), height=max(1.0, el.bounds[3])) if el is not None else None
         lbl = el.label if el is not None else intent.target_text
-        return (AgentRunResult(status="needs_confirmation", message=f"Confirm irreversible action: {intent.action} {lbl}", tier=ExecutionTier.TIER1_5, steps_taken=0, target_bounds=tb), None)
+        pa = _rb.make_direct_click_pending_action(intent.action, el, label=lbl, target_bounds=tb)
+        return (AgentRunResult(status="needs_confirmation", message=f"Confirm irreversible action: {intent.action} {lbl}", tier=ExecutionTier.TIER1_5, steps_taken=0, target_bounds=tb, pending_action=pa), None)
 
     approved_red = decision.status == "needs_confirmation" and human_approved
     if (decision.status != "hit" and not approved_red) or decision.element is None:
-        if (anchor := find_spatial_anchor_crop(utterance, snap, probe=active_probe, safety=config.safety)) is not None:
+        if (anchor := _s1.find_spatial_anchor_crop(utterance, snap, probe=active_probe, safety=config.safety)) is not None:
             return (None, anchor.to_escalation(snap.ax_coverage_ratio))
         cand_boxes = tuple(c.bounds for c in decision.candidates)
-        return (None, select_escalation_level(direct_hit_status=decision.status, ax_coverage_ratio=snap.ax_coverage_ratio, active_app=active_probe.active_app or "", candidate_boxes=cand_boxes))
+        return (None, _fe.select_escalation_level(direct_hit_status=decision.status, ax_coverage_ratio=snap.ax_coverage_ratio, active_app=active_probe.active_app or "", candidate_boxes=cand_boxes))
 
     elem = decision.element
+    bf_live, active_probe = _v38.check_live_blindfold_and_purge(active_probe, config=config, adapter=adapter, desktop_gbuffer=gbuffer)
+    if bf_live is not None:
+        return (AgentRunResult(status="blocked", message=bf_live, tier=ExecutionTier.TIER1_5), None)
     bx, by, bw, bh = elem.bounds
     target_bounds = ScreenRect(x=bx, y=by, width=max(1.0, bw), height=max(1.0, bh))
     if mode == ExecutionMode.DRY_RUN:
@@ -334,7 +330,8 @@ async def try_system1_grounded_stage(
         return (AgentRunResult(status="blocked", message=bf_msg, tier=ExecutionTier.TIER1_5), None)
     tb = ScreenRect(x=dec.bounds[0], y=dec.bounds[1], width=max(1.0, dec.bounds[2]), height=max(1.0, dec.bounds[3])) if dec.bounds else None
     if dec.is_destructive_ui and not human_approved:
-        return (AgentRunResult(status="needs_confirmation", message=f"Confirm irreversible action: {dec.decision} {dec.label or dec.action_arg}".strip(), tier=ExecutionTier.TIER1_5, steps_taken=0, target_bounds=tb), None)
+        pa = _rb.make_system1_pending_action(dec, snap, target_bounds=tb)
+        return (AgentRunResult(status="needs_confirmation", message=f"Confirm irreversible action: {dec.decision} {dec.label or dec.action_arg}".strip(), tier=ExecutionTier.TIER1_5, steps_taken=0, target_bounds=tb, pending_action=pa), None)
     if mode == ExecutionMode.DRY_RUN:
         msg = f"[dry-run] System-1 {dec.decision} {dec.label or dec.action_arg}".strip()
         _v38.emit_action_animation(emit, dec.decision, bounds=tb, label=dec.label or dec.action_arg, target_id="sys1-dry", dry_run=True)
@@ -368,7 +365,8 @@ async def try_system1_grounded_stage(
         if _sg.is_denied_shell_text(dec.action_arg):
             return (AgentRunResult(status="blocked", message=f"Blocked by DENY_TEXT safety rule: {dec.action_arg[:60]}", tier=ExecutionTier.TIER1_5), None)
         if config.safety.confirm_clipboard_paste and _sg.is_clipboard_paste_action("press", dec.action_arg) and not human_approved:
-            return (AgentRunResult(status="needs_confirmation", message=f"Confirm irreversible action: press {dec.action_arg}", tier=ExecutionTier.TIER1_5), None)
+            pa = _rb.make_system1_pending_action(dec, snap, target_bounds=tb)
+            return (AgentRunResult(status="needs_confirmation", message=f"Confirm irreversible action: press {dec.action_arg}", tier=ExecutionTier.TIER1_5, pending_action=pa), None)
         r = await asyncio.to_thread(press_hotkey, dec.action_arg)
         ok, desc = bool(r.ok), str(r.message)
     else:
@@ -403,7 +401,7 @@ def format_v37_visual_context(
     open_wins = _v36.format_open_windows_context(adapter)
     if gbuffer is None or not (snap := gbuffer.snapshot()).elements:
         return open_wins
-    return build_gbuffer_prompt_context(
+    return _fe.build_gbuffer_prompt_context(
         scene_summary=gbuffer.format_scene_summary(), open_windows_text=open_wins,
         ax_coverage_ratio=snap.ax_coverage_ratio, escalation_level=escalation.level if escalation is not None else "level2_global",
     )
@@ -416,7 +414,7 @@ def prepare_foveated_step_frame(
     """Build a crisp 448x448 foveated crop frame when Level-1 escalation has candidate boxes."""
     if escalation is None or escalation.level != "level1_foveated" or not escalation.candidate_boxes:
         return None
-    crop_canvas, crop_tx = build_foveated_crop(
+    crop_canvas, crop_tx = _fe.build_foveated_crop(
         base_img, escalation.candidate_boxes, window_bounds=captured.window_bounds, crop_size=escalation.crop_size,
     )
     frame_bytes, image_mime = encode_fn(_vh.annotate_letterbox_for_vlm(crop_canvas, crop_tx))
@@ -432,13 +430,13 @@ async def warm_start_vision_client(
     if isinstance(existing, VisualPlannerClient):
         if existing.endpoint.wire_format == "codex_cli":
             return (await warm_start_codex_client(existing.endpoint.url), existing)
-        return ((await prewarm_vision_endpoint(existing)) is not None, existing)
+        return ((await _s1.prewarm_vision_endpoint(existing)) is not None, existing)
     ep = resolve_vision_planner_endpoint(config, probe_local=False)
     if ep is None:
         return (False, existing)
     if ep.wire_format == "codex_cli":
         return (await warm_start_codex_client(ep.url), existing)
-    warmed = await prewarm_vision_endpoint(ep)
+    warmed = await _s1.prewarm_vision_endpoint(ep)
     return (warmed is not None, warmed or existing)
 
 

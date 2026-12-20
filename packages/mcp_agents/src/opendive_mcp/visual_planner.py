@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-import json
 import os
 import shutil
 import subprocess
@@ -23,6 +22,7 @@ from pydantic import Field
 from opendive_mcp import byom as _byom
 from opendive_mcp import fast_vision as _fv
 from opendive_mcp import temporal_vision as _tv
+from opendive_mcp import visual_parse as _vp_parse
 from opendive_mcp.ax_pruner import wrap_untrusted_ui_state
 from opendive_mcp.codex_app_server import (
     CodexAppServerError,
@@ -188,17 +188,18 @@ def resolve_vision_planner_endpoint(
     byom_p, byom_m = cfg.router.byom_provider, cfg.router.byom_model
     if override and (explicit := _resolve_explicit_override(override, source)) is not None:
         return explicit
+    fallback_override = "" if ":" in override else override
 
     if key := source.get("OPENAI_API_KEY", "").strip():
-        return VisionEndpoint("openai", override or (byom_m if byom_p == "openai" and byom_m else DEFAULT_OPENAI_VISION_MODEL), _byom.DEFAULT_OPENAI_URL, key, "openai")
+        return VisionEndpoint("openai", fallback_override or (byom_m if byom_p == "openai" and byom_m else DEFAULT_OPENAI_VISION_MODEL), _byom.DEFAULT_OPENAI_URL, key, "openai")
     if (codex_bin := find_codex_binary()) is not None:
-        return VisionEndpoint("chatgpt", override or (byom_m if byom_p in {"chatgpt", "codex"} and byom_m else DEFAULT_CODEX_VISION_MODEL), str(codex_bin), None, "codex_cli")
+        return VisionEndpoint("chatgpt", fallback_override or (byom_m if byom_p in {"chatgpt", "codex"} and byom_m else DEFAULT_CODEX_VISION_MODEL), str(codex_bin), None, "codex_cli")
     if key := source.get("ANTHROPIC_API_KEY", "").strip():
-        return VisionEndpoint("anthropic", override or (byom_m if byom_p == "anthropic" and byom_m else DEFAULT_ANTHROPIC_VISION_MODEL), _byom.DEFAULT_ANTHROPIC_URL, key, "anthropic")
+        return VisionEndpoint("anthropic", fallback_override or (byom_m if byom_p == "anthropic" and byom_m else DEFAULT_ANTHROPIC_VISION_MODEL), _byom.DEFAULT_ANTHROPIC_URL, key, "anthropic")
     if key := (source.get("GEMINI_PAID_API_KEY", "").strip() or source.get("GEMINI_API_KEY", "").strip()):
-        return _gemini_endpoint(override or (byom_m if byom_p == "gemini" and byom_m else DEFAULT_GEMINI_VISION_MODEL), key)
+        return _gemini_endpoint(fallback_override or (byom_m if byom_p == "gemini" and byom_m else DEFAULT_GEMINI_VISION_MODEL), key)
     if key := source.get("OPENROUTER_API_KEY", "").strip():
-        return VisionEndpoint("openrouter", override or DEFAULT_OPENROUTER_VISION_MODEL, _byom.DEFAULT_OPENROUTER_URL, key, "openai")
+        return VisionEndpoint("openrouter", fallback_override or DEFAULT_OPENROUTER_VISION_MODEL, _byom.DEFAULT_OPENROUTER_URL, key, "openai")
 
     if probe_local:
         for rt in _byom.probe_local_runtimes(env=source, timeout_s=0.4):
@@ -213,35 +214,11 @@ def resolve_vision_planner_endpoint(
     return None
 
 
-def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("Duplicate planner field")
-    return obj
-
-
-def _reject_json_constant(_: str) -> None:
-    raise ValueError("Non-finite planner number")
-
-
 def _parse_visual_steps_json(
     raw: str, *, som_markers: Mapping[int, SomMarker] | None = None,
 ) -> tuple[VisualPlanStep, ...]:
     """Validate the whole response before releasing any actions to the executor."""
-    try:
-        data = json.loads(raw, object_pairs_hook=_unique_json_object, parse_constant=_reject_json_constant)
-        items = data if isinstance(data, list) else [data]
-        if not 1 <= len(items) <= 4 or not all(isinstance(item, dict) for item in items):
-            raise ValueError("Expected one to four action objects")
-        return tuple(
-            VisualPlanStep.model_validate(_fv.coerce_som_visual_step(item, som_markers), strict=True)
-            for item in items
-        )
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid vision planner JSON at offset {exc.pos}: {scrub_secrets(exc.msg)}") from None
-    except (TypeError, ValueError, OverflowError, RecursionError):
-        # Validation and marker errors can echo raw inputs, including unconfigured secrets.
-        raise ValueError("Invalid vision planner response. Expected one to four valid actions.") from None
+    return _vp_parse.parse_visual_steps_json(raw, step_model=VisualPlanStep, som_markers=som_markers)
 
 
 def _parse_visual_step_json(raw: str, *, som_markers: Mapping[int, SomMarker] | None = None) -> VisualPlanStep:
@@ -323,14 +300,25 @@ class VisualPlannerClient:
                     payload = _fv.build_gemini_vision_payload(active_model, VISUAL_PLANNER_SYSTEM_PROMPT, user_prompt, screenshot_bytes, image_mime=image_mime, max_output_tokens=out_tokens, media_resolution=media_resolution, compact_dialog=compact_dialog, json_mode=True)
                 try:
                     resp = await client.post(active_url, json=payload, headers=headers)
+                    if resp.status_code in {401, 403}:
+                        raise PermissionError(scrub_secrets(f"Vision planner HTTP {resp.status_code}: {resp.text[:240]}"))
                     if resp.status_code >= 400:
                         raise RuntimeError(scrub_secrets(f"Vision planner HTTP {resp.status_code}: {resp.text[:240]}"))
                     body = resp.json()
+                    finish_reason = _fv.gemini_finish_reason(body)
                     if not (raw_text := _fv.parse_gemini_native_text(body)):
-                        last_err = ValueError(f"Empty Gemini response from {active_model} (finishReason={_fv.gemini_finish_reason(body)})")
+                        last_err = ValueError(f"Empty Gemini response from {active_model} (finishReason={finish_reason})")
                         continue
-                    steps = _parse_visual_steps_json(raw_text, som_markers=som_markers)
+                    try:
+                        steps = _parse_visual_steps_json(raw_text, som_markers=som_markers)
+                    except ValueError as parse_exc:
+                        last_err = parse_exc
+                        if finish_reason == "MAX_TOKENS" and out_tokens < 2048:
+                            continue
+                        break
                     return VisualPlanOutcome(step=steps[0], steps=steps, provider=ep.provider, model=active_model, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                except PermissionError as auth_exc:
+                    raise RuntimeError(str(auth_exc)) from None
                 except Exception as exc:
                     last_err = exc
                     break
@@ -420,8 +408,10 @@ class VisualPlannerClient:
             }
             if ep.provider == "openai" and ("terra" in ep.model.lower() or "astra" in ep.model.lower()):
                 payload["reasoning_effort"] = codex_reasoning_effort_for(ep.model)
-            if ep.wire_format == "ollama" and ep.disable_thinking:
-                payload["think"] = False
+            if ep.wire_format == "ollama":
+                payload["format"] = "json"
+                if ep.disable_thinking:
+                    payload["think"] = False
 
         resp = await self._get_http_client().post(ep.url, json=payload, headers=headers)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0

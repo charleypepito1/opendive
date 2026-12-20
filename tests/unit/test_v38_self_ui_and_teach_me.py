@@ -141,3 +141,72 @@ def test_system1_inability_refusal_and_teach_option_helpers() -> None:
     assert ensure_teach_option(("A", "B", "C", "D")) == ("A", "B", "C", "Teach me")
     assert ensure_teach_option(("A", "Teach me")) == ("A", "Teach me")
     assert pytest.approx(1.0) == 1.0
+
+
+def test_voice_ordinal_option_1_switches_self_ui_hud_at_tier0() -> None:
+    events: list[Any] = []
+    agent_calls: list[str] = []
+
+    class _NoCallAgentLoop:
+        visual_redactor_ready = False
+        learning_runtime: Any = None
+        keyframe_ring: Any = None
+        keyframe_watcher: Any = None
+        taught_memory: Any = None
+
+        async def run_task(self, utterance: str, _probe: ContextProbe, **_kw: Any) -> AgentRunResult:
+            agent_calls.append(utterance)
+            return AgentRunResult(status="ok", message="should not run", tier=ExecutionTier.TIER3A)
+
+    daemon = HeadlessDaemon(
+        OpenDiveConfig(),
+        agent_loop=_NoCallAgentLoop(),  # type: ignore[arg-type]
+        on_event=events.append,
+    )
+    out1 = daemon.on_utterance("what styles do you have?", TriggerSource.VOICE)
+    assert out1.status == "executed"
+    assert daemon._pending_question is not None and daemon._pending_question.mode == "self_ui"
+
+    out2 = daemon.on_utterance("option 1", TriggerSource.VOICE)
+    assert out2.status == "executed"
+    assert out2.tier == ExecutionTier.TIER0.value
+    assert daemon.config.overlay.prefs.hud_theme == "rail"
+    assert agent_calls == []
+
+
+def test_voice_ordinal_the_last_one_activates_teach_me_mode(tmp_path: Path) -> None:
+    seen_goals: list[str] = []
+    events: list[Any] = []
+
+    class _AskAgentLoop:
+        visual_redactor_ready = False
+        learning_runtime: Any = None
+        keyframe_ring: Any = None
+        keyframe_watcher: Any = None
+        taught_memory: Any = None
+
+        async def run_task(self, utterance: str, _probe: ContextProbe, **_kw: Any) -> AgentRunResult:
+            seen_goals.append(utterance)
+            return AgentRunResult(
+                status="ask_user",
+                message="Which button did you mean?",
+                tier=ExecutionTier.TIER1_5,
+                question_options=("A", "B"),
+            )
+
+    daemon = HeadlessDaemon(
+        OpenDiveConfig(),
+        agent_loop=_AskAgentLoop(),  # type: ignore[arg-type]
+        on_event=events.append,
+        config_path=tmp_path / "config.toml",
+    )
+    daemon.on_utterance("click the secret button", TriggerSource.HOTKEY)
+    assert daemon._pending_question is not None
+    assert daemon._pending_question.options == ("A", "B", "Teach me")
+
+    out_teach = daemon.on_utterance("the last one", TriggerSource.VOICE)
+    assert out_teach.status == "executed"
+    assert out_teach.tier == ExecutionTier.TIER0.value
+    assert daemon._pending_question is not None
+    assert daemon._pending_question.mode == "teach"
+    assert len(seen_goals) == 1

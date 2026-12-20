@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -65,6 +66,30 @@ _WINDOW_ALIASES: dict[str, WindowCommand] = {
 _DEFAULT_VIEWPORT_RECT = ScreenRect(x=0.0, y=0.0, width=1280.0, height=800.0)
 _DEFAULT_TYPE_RECT = ScreenRect(x=440.0, y=340.0, width=400.0, height=36.0)
 _KineticStyle = Literal["scroll_down", "scroll_up", "slow_scroll", "window_manage", "focus", "type"]
+
+_BASE_SHORTCUTS: dict[str, str] = {
+    "next_tab": "ctrl+tab", "prev_tab": "ctrl+shift+tab",
+    "zoom_in": "ctrl++", "zoom_out": "ctrl+-", "zoom_reset": "ctrl+0",
+    "new_tab": "ctrl+t", "close_tab": "ctrl+w", "reopen_tab": "ctrl+shift+t",
+    "browser_back": "alt+left", "browser_forward": "alt+right",
+    "browser_reload": "ctrl+r", "browser_find": "ctrl+f",
+    "undo": "ctrl+z", "copy": "ctrl+c", "scroll_top": "home", "scroll_bottom": "end",
+}
+_MACOS_SHORTCUT_OVERRIDES: dict[str, str] = {
+    "new_tab": "cmd+t", "close_tab": "cmd+w", "reopen_tab": "cmd+shift+t",
+    "browser_back": "cmd+[", "browser_forward": "cmd+]",
+    "browser_reload": "cmd+r", "browser_find": "cmd+f",
+    "undo": "cmd+z", "copy": "cmd+c",
+    "zoom_in": "cmd++", "zoom_out": "cmd+-", "zoom_reset": "cmd+0",
+}
+
+
+def resolve_platform_shortcut(command: str) -> str:
+    """Resolve a viewport/browser shortcut command to the platform-appropriate hotkey chord."""
+    key = command.strip().lower()
+    if sys.platform == "darwin" and key in _MACOS_SHORTCUT_OVERRIDES:
+        return _MACOS_SHORTCUT_OVERRIDES[key]
+    return _BASE_SHORTCUTS.get(key, key)
 
 
 def _emit_step_animation(
@@ -185,28 +210,10 @@ def _execute_step(step: PlannedStep, adapter: OSAdapter) -> AdapterResult:
             region_raw = step.params.get("region")
             region = str(region_raw) if isinstance(region_raw, str) and region_raw.strip() else None
             return slow_scroll(direction, steps=steps, region=region) if region else slow_scroll(direction, steps=steps)
-        combo_map = {
-            "next_tab": "ctrl+tab",
-            "prev_tab": "ctrl+shift+tab",
-            "zoom_in": "ctrl++",
-            "zoom_out": "ctrl+-",
-            "zoom_reset": "ctrl+0",
-            "new_tab": "ctrl+t",
-            "close_tab": "ctrl+w",
-            "reopen_tab": "ctrl+shift+t",
-            "browser_back": "alt+left",
-            "browser_forward": "alt+right",
-            "browser_reload": "ctrl+r",
-            "browser_find": "ctrl+f",
-            "undo": "ctrl+z",
-            "copy": "ctrl+c",
-            "scroll_top": "home",
-            "scroll_bottom": "end",
-        }
-        if raw_cmd in combo_map:
+        if raw_cmd in _BASE_SHORTCUTS:
             from opendive_os.native_actions import press_hotkey
 
-            return press_hotkey(combo_map[raw_cmd])
+            return press_hotkey(resolve_platform_shortcut(raw_cmd))
         win_cmd = _WINDOW_ALIASES.get(raw_cmd)
         if win_cmd is None:
             return AdapterResult(
@@ -421,4 +428,4 @@ def run_exec(
     return (EXIT_OK if result.ok else EXIT_ERROR), line
 
 
-__all__ = ["EXIT_ERROR", "EXIT_ESCALATE_SYSTEM1", "EXIT_OK", "execute_plan", "run_exec"]
+__all__ = ["EXIT_ERROR", "EXIT_ESCALATE_SYSTEM1", "EXIT_OK", "execute_plan", "resolve_platform_shortcut", "run_exec"]

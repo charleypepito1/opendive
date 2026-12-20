@@ -103,8 +103,10 @@ def start_speculative_gbuffer_refresh(
 ) -> threading.Thread | None:
     """Kick off a non-blocking 0-VRAM UIA+OCR G-Buffer refresh on speech/trigger onset."""
     eff_probe = probe if probe is not None else ContextProbe(utterance="")
-    if _sg.check_blindfold(eff_probe, _sg.blindfold_config_from_config(config, redactor_ready=visual_redactor_ready)).blocked:
-        gbuffer.purge_blindfold()
+    bf_msg, eff_probe = check_live_blindfold_and_purge(
+        eff_probe, config=config, adapter=adapter, desktop_gbuffer=gbuffer, visual_redactor_ready=visual_redactor_ready,
+    )
+    if bf_msg is not None:
         return None
     if refresh_fn is None and win_native_rpc is None:
         return None
@@ -167,23 +169,26 @@ def realign_recrop_transform(
 def check_live_blindfold_and_purge(
     probe: ContextProbe, *, config: OpenDiveConfig, adapter: Any | None = None,
     keyframe_ring: Any | None = None, desktop_gbuffer: Any | None = None,
-    visual_redactor: Any | None = None,
+    visual_redactor: Any | None = None, visual_redactor_ready: bool = False,
 ) -> tuple[str | None, ContextProbe]:
     """Re-probe live foreground window (app, title, URL), check Blindfold, and purge caches if blocked."""
     live = probe
     if adapter is not None:
         with contextlib.suppress(Exception):
             win = adapter.get_active_window()
+            win_app = str(getattr(win, "app_name", "") or "")
+            win_title = str(getattr(win, "window_title", "") or "")
+            win_url = getattr(win, "url", None) or None
+            same_app = not probe.active_app or not win_app or win_app.lower() == probe.active_app.lower()
             live = probe.model_copy(update={
-                "active_app": str(getattr(win, "app_name", "") or probe.active_app),
-                "active_window_title": str(getattr(win, "window_title", "") or probe.active_window_title),
-                "active_url": getattr(win, "url", probe.active_url),
+                "active_app": win_app or probe.active_app,
+                "active_window_title": win_title if (win_title or not same_app) else probe.active_window_title,
+                "active_url": win_url if (win_url or not same_app) else probe.active_url,
             })
+    redactor_ready = visual_redactor_ready or bool(visual_redactor is not None and getattr(visual_redactor, "ready", False))
     bf = _sg.check_blindfold(
         live,
-        _sg.blindfold_config_from_config(
-            config, redactor_ready=bool(visual_redactor is not None and getattr(visual_redactor, "ready", False))
-        ),
+        _sg.blindfold_config_from_config(config, redactor_ready=redactor_ready),
     )
     if not bf.blocked:
         return (None, live)
@@ -192,6 +197,43 @@ def check_live_blindfold_and_purge(
     if desktop_gbuffer is not None:
         desktop_gbuffer.purge_blindfold()
     return (f"sensitive_app_blindfold: {bf.reason}", live)
+
+
+_TARGET_BLINDFOLD_ACTIONS: frozenset[str] = frozenset({"open_url", "open_app", "focus_app", "focus_tab"})
+
+
+def check_step_target_blindfold(
+    step: Any,
+    probe: ContextProbe,
+    config: OpenDiveConfig,
+    visual_redactor: Any | None = None,
+    *,
+    keyframe_ring: Any | None = None,
+    desktop_gbuffer: Any | None = None,
+    visual_redactor_ready: bool = False,
+) -> str | None:
+    """Check Blindfold against target URL/app/tab before dispatching navigation visual steps."""
+    act = str(getattr(step, "action", "") or "").strip().lower()
+    if act not in _TARGET_BLINDFOLD_ACTIONS:
+        return None
+    raw_target = str(getattr(step, "text", None) or getattr(step, "label", None) or "").strip()
+    if not raw_target:
+        return None
+    if act == "open_url":
+        url = raw_target if raw_target.lower().startswith(("http://", "https://")) else f"https://{raw_target}"
+        target_probe = probe.model_copy(update={"active_url": url, "active_window_title": raw_target})
+    else:
+        url_hint = raw_target if "." in raw_target else None
+        target_probe = probe.model_copy(update={"active_app": raw_target, "active_window_title": raw_target, "active_url": url_hint})
+    redactor_ready = visual_redactor_ready or bool(visual_redactor is not None and getattr(visual_redactor, "ready", False))
+    bf = _sg.check_blindfold(target_probe, _sg.blindfold_config_from_config(config, redactor_ready=redactor_ready))
+    if not bf.blocked:
+        return None
+    if keyframe_ring is not None:
+        keyframe_ring.purge_blindfold()
+    if desktop_gbuffer is not None:
+        desktop_gbuffer.purge_blindfold()
+    return f"sensitive_app_blindfold: {bf.reason}"
 
 
 def extract_question_options(step: Any) -> tuple[str, ...]:
@@ -218,7 +260,7 @@ def unmap_drag_end(step: Any, transform: _vt.LetterboxTransform) -> tuple[float,
 
 
 __all__ = [
-    "HighlightStyle", "check_live_blindfold_and_purge", "emit_action_animation",
+    "HighlightStyle", "check_live_blindfold_and_purge", "check_step_target_blindfold", "emit_action_animation",
     "extract_question_options", "realign_recrop_transform", "resolve_action_animation_style",
     "start_speculative_gbuffer_refresh", "unmap_drag_end",
 ]

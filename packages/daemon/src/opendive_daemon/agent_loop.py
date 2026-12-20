@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from opendive_daemon import agent_stage_helpers as _ash
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v37_runtime_wiring as _v37
 from opendive_daemon import v38_overlay_feedback as _v38
@@ -306,6 +307,7 @@ class LiveAgentLoop:
         return await run_qa_turn(
             utterance, probe, obs, config=self.config, planner_fn=self._ensure_planner,
             qa_engine=self._qa_engine, emit=self._emit, guide_highlight=guide_highlight,
+            win_native_rpc=self.win_native_rpc, visual_redactor=self.visual_redactor,
         )
 
     async def run_task(
@@ -329,7 +331,7 @@ class LiveAgentLoop:
         if not is_vision_retry:
             form_res, goal = await run_command_form_stage(
                 utterance, goal, probe=probe, browser_bridge=self.browser_bridge, adapter=self._adapter,
-                form_filler=eff_filler, safety=self.config.safety, dry_run=(mode == ev.ExecutionMode.DRY_RUN), emit=self._emit,
+                form_filler=eff_filler, safety=self.config.safety, dry_run=(mode == ev.ExecutionMode.DRY_RUN), human_approved=human_approved, emit=self._emit,
             )
             if form_res is not None:
                 return form_res
@@ -346,24 +348,17 @@ class LiveAgentLoop:
                     dom_ok, dom_msg = fast_dom
                     return AgentRunResult(status="ok" if dom_ok else "blocked", message=dom_msg, tier=ev.ExecutionTier.TIER2, steps_taken=1, history=[dom_msg])
 
-        # System-1 Direct-Hit Resolver (0 ms) + Spatial Anchor Crop + 0-Image Text-Only G-Buffer Planning.
+        # Resolve vision planner off the event loop before Direct-Hit so Command #1 has System-1 ready.
         use_vision = self.config.vision.enabled or self._visual_planner_explicit
+        v_planner = await _ash.ensure_visual_planner_async(self, use_vision=use_vision, builder_fn=build_visual_planner_client)
         v37_esc = None
         if not is_vision_retry and not self._planner_explicit and (self.win_native_rpc is not None or self.desktop_gbuffer.snapshot().elements):
-            sys1 = self._system1_planner or (self._visual_planner if (use_vision and isinstance(self._visual_planner, VisualPlannerClient)) else None)
-            dh_res, v37_esc = await _v37.try_direct_hit_stage(
-                utterance, probe, gbuffer=self.desktop_gbuffer, resolver=self.direct_hit_resolver, config=self.config,
-                adapter=self._adapter, win_native_rpc=self.win_native_rpc, mode=mode, human_approved=human_approved,
-                emit=self._emit, system1_planner=sys1,
+            dh_res, v37_esc, probe = await _ash.run_direct_hit_stage_for_loop(
+                self, utterance, probe, use_vision=use_vision, v_planner=v_planner, mode=mode, human_approved=human_approved,
             )
             if dh_res is not None:
                 return dh_res
 
-        v_planner = self._visual_planner if use_vision else None
-        if use_vision and v_planner is None and not self._planner_explicit:
-            v_planner = build_visual_planner_client(self.config, probe_local=True)
-            if v_planner is not None:
-                self._visual_planner = v_planner
         if use_vision and v_planner is not None:
             return await run_visual_task(
                 goal, probe, visual_planner=v_planner, config=self.config, mode=mode, max_steps=self.max_steps,
