@@ -60,9 +60,33 @@ BROWSER_TAB_FOCUS_RE = re.compile(
 
 SCROLL_RE = re.compile(
     r"^(?:keep\s+)?(?:(?:scroll(?:ing|ed)?|page)(?:\s+back)?|go\s+back)\s+(?:(slowly)\s+)?(down|up)"
-    r"(?:[\s,]+(slowly|(?:just\s+)?a\s+(?:little(?:\s+bit)?|tiny\s+bit|bit|lot)(?:\s+(?:more|further))?|(?:just\s+)?(?:little(?:\s+bit)?|slightly|way)\s+(?:more|further)|some\s+more|even\s+more|more|further|slightly|please|now))*\s*$",
+    r"(?:[\s,]+(slowly|(?:just\s+)?a\s+(?:little(?:\s+bit)?|tiny\s+bit|bit|lot)(?:\s+(?:more|further))?|"
+    r"(?:just\s+)?(?:little(?:\s+bit)?|slightly|way)\s+(?:more|further)|some\s+more|even\s+more|more|further|slightly|"
+    r"(?:in|at|on)\s+(?:the\s+)?(?:middle|center|centre|left|right)(?:\s+side)?(?:\s+of\s+(?:the\s+|my\s+)?(?:screen|page|window))?|"
+    r"please|now))*\s*$",
     flags=re.IGNORECASE,
 )
+
+_SCROLL_REGION_RE = re.compile(
+    r"\b(?:in|at|on|to|from)\s+(?:the\s+)?(middle|center|centre|left|right)"
+    r"(?:\s+side)?(?:\s+of\s+(?:the\s+|my\s+)?(?:screen|page|window))?\b"
+    r"|\b(?:au\s+(milieu|centre)|a\s+(gauche|droite))\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _extract_scroll_region(text: str) -> str | None:
+    m = _SCROLL_REGION_RE.search(text.lower())
+    if m is None:
+        return None
+    tok = next((g for g in m.groups() if g), "")
+    if tok in {"middle", "center", "centre", "milieu"}:
+        return "center"
+    if tok in {"left", "gauche"}:
+        return "left"
+    if tok in {"right", "droite"}:
+        return "right"
+    return None
 
 VIEWPORT_SHORTCUTS: dict[str, tuple[str, str]] = {
     "open a new tab": ("new_tab", "Open a new tab"),
@@ -146,9 +170,22 @@ class RecentActionMemory:
         cleaned = normalize_bilingual_text(TRAILING_PUNCT_RE.sub("", collapse_whitespace(utterance)))
         is_repeat = cleaned in FOLLOWUP_REPEAT_PHRASES or cleaned in BILINGUAL_FOLLOWUP_REPEAT
         is_half = cleaned in FOLLOWUP_HALF_PHRASES or cleaned in BILINGUAL_FOLLOWUP_HALF
-        if not (is_repeat or is_half):
-            return None
         prev = self._last.plan
+        prev_is_scroll = any(
+            s.kind == ActionKind.WINDOW_MANAGE and str(s.params.get("command") or "") in {"scroll", "slow_scroll"}
+            for s in prev.steps
+        )
+        recenter_region = (
+            _extract_scroll_region(cleaned)
+            if prev_is_scroll
+            and not re.search(
+                r"\b(?:click|open|close|play|pause|type|search|press|select|drag|switch|move\s+window|snap)\b",
+                cleaned,
+            )
+            else None
+        )
+        if not (is_repeat or is_half or recenter_region):
+            return None
         new_steps: list[PlannedStep] = []
         for step in prev.steps:
             params = dict(step.params)
@@ -157,8 +194,13 @@ class RecentActionMemory:
                     val = params.get(key)
                     if isinstance(val, (int, float)) and abs(val) >= 2:
                         params[key] = round(val / 2)
+            if recenter_region:
+                params["region"] = recenter_region
             new_steps.append(step.model_copy(update={"params": params}))
-        summary = f"Repeat (half): {prev.summary}" if is_half else f"Repeat: {prev.summary}"
+        if recenter_region:
+            summary = f"{prev.summary} ({recenter_region})"
+        else:
+            summary = f"Repeat (half): {prev.summary}" if is_half else f"Repeat: {prev.summary}"
         return ActionPlan(
             action_id=_new_action_id(),
             utterance=utterance,
@@ -319,10 +361,14 @@ def match_parametric(
     if scroll_match is not None:
         lower_norm = normalized.lower()
         direction = scroll_match.group(2).lower()
+        region = _extract_scroll_region(lower_norm)
         if "slowly" in lower_norm:
+            s_params: dict[str, object] = {"command": "slow_scroll", "direction": direction, "steps": 14}
+            if region:
+                s_params["region"] = region
             return _tier15_plan(
                 utterance=utterance, kind=ActionKind.WINDOW_MANAGE, target=direction, summary=f"Slow-scroll {direction}",
-                params={"command": "slow_scroll", "direction": direction, "steps": 14}, trigger_source=trigger_source,
+                params=s_params, trigger_source=trigger_source,
             )
         if "a lot" in lower_norm or "way" in lower_norm:
             amount = 2160  # 18 notches (~full page)
@@ -330,9 +376,12 @@ def match_parametric(
             amount = 480   # 4 notches
         else:
             amount = 960   # 8 notches (~half a viewport on Windows/Chrome)
+        params: dict[str, object] = {"command": "scroll", "direction": direction, "amount": amount}
+        if region:
+            params["region"] = region
         return _tier15_plan(
             utterance=utterance, kind=ActionKind.WINDOW_MANAGE, target=direction, summary=f"Scroll {direction}",
-            params={"command": "scroll", "direction": direction, "amount": amount}, trigger_source=trigger_source,
+            params=params, trigger_source=trigger_source,
         )
 
     # 1. Volume level pattern (`set volume to <0..100>%`, including polite prefixes).

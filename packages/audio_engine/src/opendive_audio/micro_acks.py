@@ -16,7 +16,7 @@ from typing import Literal
 
 import numpy as np
 
-from opendive_audio.feedback import TARGET_SAMPLE_RATE, LazyKokoroTts
+from opendive_audio.feedback import KOKORO_SAMPLE_RATE, LazyKokoroTts
 
 AckCategory = Literal["working", "done", "confirm"]
 VoiceAckMode = Literal["brief", "text_only", "off"]
@@ -30,21 +30,45 @@ DEFAULT_ACK_PHRASES: dict[AckCategory, tuple[str, ...]] = {
 }
 
 DEFAULT_COOLDOWN_S: float = 3.5
-# Gentle -14 dBFS ceiling so micro-acks never startle over music or video.
-_ACK_PEAK_INT16 = (10.0 ** (-14.0 / 20.0)) * 32767.0
+# Soft -16 dBFS ceiling so micro-acks sound warm and never startle over video or music.
+_ACK_PEAK_INT16 = (10.0 ** (-16.0 / 20.0)) * 32767.0
 
 
-def _normalize_ack_pcm(pcm: np.ndarray) -> np.ndarray:
+def _normalize_ack_pcm(pcm: np.ndarray, *, sample_rate: int = KOKORO_SAMPLE_RATE) -> np.ndarray:
     arr = np.asarray(pcm, dtype=np.int16).reshape(-1)
     if arr.size == 0:
         return arr
     peak = float(np.max(np.abs(arr)))
-    if peak > _ACK_PEAK_INT16 and peak > 0.0:
-        scaled = np.clip(np.round(arr.astype(np.float64) * (_ACK_PEAK_INT16 / peak)), -32768, 32767)
-        arr = scaled.astype(np.int16)
-    arr = np.ascontiguousarray(arr, dtype=np.int16)
-    arr.setflags(write=False)
-    return arr
+    if peak <= 0.0:
+        return np.zeros(0, dtype=np.int16)
+
+    # Trim Kokoro's ~400 ms leading and ~500 ms trailing dead silence for instant playback.
+    active = np.flatnonzero(np.abs(arr) >= max(48.0, peak * 0.025))
+    if active.size > 0:
+        lead_pad = max(1, round(sample_rate * 0.018))
+        tail_pad = max(1, round(sample_rate * 0.032))
+        start = max(0, int(active[0]) - lead_pad)
+        end = min(arr.size, int(active[-1]) + tail_pad)
+        arr = arr[start:end]
+
+    work = arr.astype(np.float64)
+    if peak > _ACK_PEAK_INT16:
+        work = work * (_ACK_PEAK_INT16 / peak)
+
+    # Smooth 8 ms cosine fade-in and 16 ms cosine fade-out so clips never pop or click.
+    n = work.size
+    fade_in = min(n // 4, max(4, round(sample_rate * 0.008)))
+    fade_out = min(n // 3, max(4, round(sample_rate * 0.016)))
+    if fade_in > 1:
+        work[:fade_in] *= 0.5 * (1.0 - np.cos(np.pi * np.arange(fade_in, dtype=np.float64) / fade_in))
+    if fade_out > 1:
+        work[-fade_out:] *= 0.5 * (
+            1.0 + np.cos(np.pi * np.arange(1, fade_out + 1, dtype=np.float64) / fade_out)
+        )
+
+    out = np.ascontiguousarray(np.clip(np.round(work), -32768, 32767), dtype=np.int16)
+    out.setflags(write=False)
+    return out
 
 
 def _default_play_pcm(pcm: np.ndarray, sample_rate: int) -> None:
@@ -74,7 +98,7 @@ class MicroAckPlayer:
         tts: LazyKokoroTts | None = None,
         mode: VoiceAckMode = "brief",
         cooldown_s: float = DEFAULT_COOLDOWN_S,
-        sample_rate: int = TARGET_SAMPLE_RATE,
+        sample_rate: int = KOKORO_SAMPLE_RATE,
         play_fn: PlaybackFn | None = None,
         stop_fn: StopPlaybackFn | None = None,
         clock: Callable[[], float] | None = None,
@@ -126,9 +150,11 @@ class MicroAckPlayer:
                 for phrase in pool:
                     if phrase in built:
                         continue
-                    pcm = tts.synthesize(phrase, speed=1.08, sample_rate=self._sample_rate)
+                    pcm = tts.synthesize(phrase, speed=1.0, sample_rate=self._sample_rate)
                     if pcm.size > 0:
-                        built[phrase] = _normalize_ack_pcm(pcm)
+                        trimmed = _normalize_ack_pcm(pcm, sample_rate=self._sample_rate)
+                        if trimmed.size > 0:
+                            built[phrase] = trimmed
         except Exception:
             # Missing Kokoro weights or runtime error degrades silently to HUD text only.
             pass

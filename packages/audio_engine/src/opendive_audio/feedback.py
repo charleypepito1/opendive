@@ -81,6 +81,36 @@ _DIGRAPH_RULES: tuple[tuple[str, str], ...] = (
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_WORD_TOKEN_RE = re.compile(r"[a-z']+|[.,!?;:\-]+|\s+")
+
+# Exact Misaki American English IPA for Kokoro-82M v1.0 (zero GPL espeak).
+_PHRASE_IPA: dict[str, str] = {
+    "on it.": "\u02c8\u0251n \u026at.",
+    "on it": "\u02c8\u0251n \u026at",
+    "got it.": "\u02c8\u0261\u0251\u027e\u026at.",
+    "got it": "\u02c8\u0261\u0251\u027e\u026at",
+    "sure.": "\u0283\u028a\u0279.",
+    "sure": "\u0283\u028a\u0279",
+    "checking.": "\u02c8\u02a7\u025bk\u026a\u014b.",
+    "checking": "\u02c8\u02a7\u025bk\u026a\u014b",
+    "done.": "d\u028cn.",
+    "done": "d\u028cn",
+    "here you go.": "h\u026a\u0279 ju \u0261O.",
+    "here you go": "h\u026a\u0279 ju \u0261O",
+    "confirm?": "k\u0259n\u02c8f\u025c\u0279m?",
+    "confirm": "k\u0259n\u02c8f\u025c\u0279m",
+}
+
+_WORD_IPA: dict[str, str] = {
+    "okay": "OkA", "ok": "OkA", "yes": "j\u025bs", "no": "nO", "sorry": "\u02c8s\u0251\u0279i",
+    "ready": "\u02c8\u0279\u025bdi", "cancelled": "\u02c8k\u00e6ns\u0259ld", "stopped": "st\u0251pt",
+    "paused": "p\u0254zd", "opening": "\u02c8Op\u0259n\u026a\u014b", "clicking": "\u02c8kl\u026ak\u026a\u014b",
+    "scrolling": "\u02c8sk\u0279Ol\u026a\u014b", "please": "pli\u02d0z", "you": "ju", "the": "\u00f0\u0259",
+    "to": "tu", "it": "\u026at", "is": "\u026az", "not": "n\u0251t", "here": "h\u026a\u0279",
+    "there": "\u00f0\u025b\u0279", "go": "\u0261O", "on": "\u0251n", "got": "\u0261\u0251t",
+    "sure": "\u0283\u028a\u0279", "done": "d\u028cn", "checking": "\u02c8\u02a7\u025bk\u026a\u014b",
+    "confirm": "k\u0259n\u02c8f\u025c\u0279m",
+}
 
 
 class OnnxSessionProtocol(Protocol):
@@ -154,16 +184,31 @@ def earcon_cache_bytes() -> int:
     return sum(arr.nbytes for arr in _EARCON_CACHE.values())
 
 
+def _phonemize_fallback_word(word: str) -> str:
+    phonemic = word.replace("'", "")
+    for src, dst in _DIGRAPH_RULES:
+        phonemic = phonemic.replace(src, dst)
+    return phonemic.replace("g", "\u0261").replace("r", "\u0279")
+
+
 def text_to_tokens(text: str, *, max_tokens: int = MAX_KOKORO_TOKENS) -> np.ndarray:
     """Convert text to Kokoro-82M v1.0 `int64` token IDs of shape `(1, seq_len)`."""
     cleaned = _WHITESPACE_RE.sub(" ", text.strip()).lower()
     if not cleaned:
         return np.array([[0, 0]], dtype=np.int64)
 
-    phonemic = cleaned.replace("-", " ").replace("'", "")
-    for src, dst in _DIGRAPH_RULES:
-        phonemic = phonemic.replace(src, dst)
-    phonemic = phonemic.replace("g", "\u0261").replace("r", "\u0279")
+    if cleaned in _PHRASE_IPA:
+        phonemic = _PHRASE_IPA[cleaned]
+    else:
+        parts: list[str] = []
+        for piece in _WORD_TOKEN_RE.findall(cleaned):
+            if piece in _WORD_IPA:
+                parts.append(_WORD_IPA[piece])
+            elif piece.isalpha() or "'" in piece:
+                parts.append(_phonemize_fallback_word(piece))
+            else:
+                parts.append(" " if piece == "-" else piece)
+        phonemic = "".join(parts)
 
     ids: list[int] = []
     for ch in phonemic:

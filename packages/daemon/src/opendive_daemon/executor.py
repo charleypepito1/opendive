@@ -173,14 +173,18 @@ def _execute_step(step: PlannedStep, adapter: OSAdapter) -> AdapterResult:
             direction = str(step.params.get("direction") or step.target or "down")
             raw_amt = step.params.get("amount", 960)
             amt = int(raw_amt) if isinstance(raw_amt, (int, float)) else 960
-            return scroll_with_focus_restore(direction, amt)
+            region_raw = step.params.get("region")
+            region = str(region_raw) if isinstance(region_raw, str) and region_raw.strip() else None
+            return scroll_with_focus_restore(direction, amt, region=region) if region else scroll_with_focus_restore(direction, amt)
         if raw_cmd == "slow_scroll":
             from opendive_os.native_actions import slow_scroll
 
             direction = str(step.params.get("direction") or step.target or "down")
             raw_steps = step.params.get("steps", 12)
             steps = int(raw_steps) if isinstance(raw_steps, (int, float)) else 12
-            return slow_scroll(direction, steps=steps)
+            region_raw = step.params.get("region")
+            region = str(region_raw) if isinstance(region_raw, str) and region_raw.strip() else None
+            return slow_scroll(direction, steps=steps, region=region) if region else slow_scroll(direction, steps=steps)
         combo_map = {
             "next_tab": "ctrl+tab",
             "prev_tab": "ctrl+shift+tab",
