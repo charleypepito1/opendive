@@ -7,11 +7,11 @@ function createHudOrb(stage, timers, reduced = { matches: true }) {
   const now = () => timers?.now?.() ?? (typeof performance !== "undefined" ? performance.now() : Date.now());
   const doc = stage.ownerDocument || (typeof document !== "undefined" ? document : null);
   const style = typeof getComputedStyle === "function" ? getComputedStyle(stage) : null;
-  const color = name => style?.getPropertyValue?.("--" + name)?.trim();
-  const ember = color("orb-ember"), light = color("orb-light"), sun = color("orb-sun");
-  const fire = color("orb-fire"), pearl = color("orb-pearl"), solar = color("orb-solar");
-  const umber = color("orb-umber"), coal = color("orb-coal");
-  const ink = color("rail-ink"), signal = color("rail-signal");
+  const color = (name, fallback) => style?.getPropertyValue?.("--" + name)?.trim() || fallback;
+  const ember = color("orb-ember", "#f19e37"), light = color("orb-light", "#ffd58a"), sun = color("orb-sun", "#ffb646");
+  const fire = color("orb-fire", "rgba(248,138,48,.5)"), pearl = color("orb-pearl", "#fffada"), solar = color("orb-solar", "#ef7f18");
+  const umber = color("orb-umber", "#372a20"), coal = color("orb-coal", "#7f310b");
+  const ink = color("rail-ink", "#0c0c0c"), signal = color("rail-signal", "#b76a0a");
   const levels = new Float32Array(79), targets = new Float32Array(79);
   let mode = "", rail = false, speed = 1, scale = 1, phase = "";
   let frame, tick, started = null, lastDraw, nextDraw, lastAudio, motion = 0, energy = 0, target = 0;
