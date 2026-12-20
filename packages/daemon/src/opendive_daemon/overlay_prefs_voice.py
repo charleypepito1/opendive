@@ -27,8 +27,9 @@ _TRAIL_NOUN_RE = re.compile(r"\b(?:trail|tail|comet|ribbon|tra[iî]n[eé]e)\b", 
 _LABEL_NOUN_RE = re.compile(r"\b(?:action\s+labels?|labels?|badges?|tags?|click\s+badges?|etiquettes?)\b", re.IGNORECASE)
 _ANIM_NOUN_RE = re.compile(r"\b(?:animations?|motion|overlay\s+animations?)\b", re.IGNORECASE)
 _ACK_NOUN_RE = re.compile(r"\b(?:voice\s+acks?|voice\s+acknowledg\w*|spoken\s+acks?|voice\s+replies|voice\s+responses?|acknowledg\w*)\b", re.IGNORECASE)
-_THEME_RAIL_RE = re.compile(r"\b(?:precision\s+rail|minimal\s+rail|rail\s+(?:mode|theme|style|preset|hud)|clean\s+rail|minimal\s+theme|non[- ]?invasive\s+(?:mode|preset|theme))\b", re.IGNORECASE)
-_THEME_ORB_RE = re.compile(r"\b(?:ambient\s+orb|companion\s+orb|orb\s+(?:mode|theme|style|preset|hud)|companion\s+(?:mode|theme|preset))\b", re.IGNORECASE)
+_THEME_RAIL_RE = re.compile(r"\b(?:precision\s+rail|minimal\s+rail|rail\s+(?:mode|theme|style|preset|hud)|clean\s+rail|minimal\s+theme|non[- ]?invasive\s+(?:mode|preset|theme|hud))\b", re.IGNORECASE)
+_THEME_ORB_RE = re.compile(r"\b(?:ambient\s+orb|companion\s+orb|star[- ]?orb|orb\s+(?:mode|theme|style|preset|hud)|companion\s+(?:mode|theme|preset))\b", re.IGNORECASE)
+_THEME_TOGGLE_RE = re.compile(r"\b(?:(?:switch|change|swap|flip)\s+(?:to\s+)?(?:the\s+)?other\s+(?:hud|theme|style|preset|bar)|other\s+(?:hud|theme|style)|toggle\s+(?:the\s+)?(?:hud\s+)?(?:theme|style))\b", re.IGNORECASE)
 _HUD_NOUN_RE = re.compile(
     r"\b(?:(?:your\s+)?(?:answers?|replies|responses?|hud|pill|bar|overlay|notifications?|cards?|popups?|dot|r[eé]ponses?)|the\s+(?:hud|pill|overlay|dot|answer\s+(?:box|card)))\b",
     re.IGNORECASE,
@@ -165,7 +166,7 @@ def parse_overlay_pref_command(
     has_minimal = bool(_MINIMAL_RE.search(lower))
     has_form_verb = bool(_FORM_VERB_RE.search(lower))
     has_form_mode = bool(re.search(r"\b(?:dot|pill|compact)\s+mode\b", lower))
-    has_theme = bool(_THEME_RAIL_RE.search(lower) or _THEME_ORB_RE.search(lower))
+    has_theme = bool(_THEME_RAIL_RE.search(lower) or _THEME_ORB_RE.search(lower) or _THEME_TOGGLE_RE.search(lower))
 
     if not (has_cursor or has_trail or has_labels or has_anim or has_ack or has_hud or has_minimal or has_follow or has_stop_follow or has_form_mode or has_theme):
         return None
@@ -258,13 +259,17 @@ def parse_overlay_pref_command(
         updates.update({"hud_anchor": "follow_cursor", "hud_x": None, "hud_y": None})
         notes.append("following cursor")
 
-    # HUD visual theme ("switch to precision rail" / "switch to ambient orb")
+    # HUD visual theme ("switch to precision rail" / "switch to ambient orb" / "switch to the other HUD")
     if _THEME_RAIL_RE.search(lower):
         updates["hud_theme"] = "rail"
         notes.append("HUD theme: Precision Rail")
     elif _THEME_ORB_RE.search(lower):
         updates["hud_theme"] = "orb"
         notes.append("HUD theme: Ambient Companion Orb")
+    elif _THEME_TOGGLE_RE.search(lower):
+        next_theme = "rail" if current.hud_theme == "orb" else "orb"
+        updates["hud_theme"] = next_theme
+        notes.append("HUD theme: Precision Rail" if next_theme == "rail" else "HUD theme: Ambient Companion Orb")
 
     # HUD form ("turn into a dot", "switch back to pill", "compact bar")
     if not has_cursor and not has_theme and (has_form_verb or re.search(r"\b(?:dot|pill|compact)\s+mode\b", lower)):

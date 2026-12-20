@@ -36,6 +36,20 @@ def test_directional_hud_move_and_resize_match_tier0_directly() -> None:
     smaller = parse_overlay_pref_command("can you resize your HUD to make it smaller", base)
     assert smaller is not None and smaller[0].hud_scale < base.hud_scale
 
+    toggle = parse_overlay_pref_command("switch to the other HUD", base)
+    assert toggle is not None and toggle[0].hud_theme == "rail"
+    toggle_back = parse_overlay_pref_command("switch to the other HUD", toggle[0])
+    assert toggle_back is not None and toggle_back[0].hud_theme == "orb"
+
+
+def test_less_invasive_hud_proposes_precision_rail_and_dot() -> None:
+    events: list[Any] = []
+    daemon = HeadlessDaemon(OpenDiveConfig(), on_event=events.append)
+    out = daemon.on_utterance("can you make your HUD less invasive", TriggerSource.HOTKEY)
+    assert out.status == "executed"
+    qa = [e for e in events if isinstance(e, ev.QaAnswerEvent)]
+    assert qa and "Switch to Precision Rail" in qa[-1].citations and "Turn into a dot" in qa[-1].citations
+
 
 def test_open_ended_self_ui_request_offers_clickable_presets_and_applies_reply() -> None:
     events: list[Any] = []

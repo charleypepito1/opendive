@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 _SELF_UI_NOUN_RE = re.compile(
     r"\b(?:your\s+(?:hud|pill|bar|orb|star|dot|overlay|ui|style|theme|look|appearance|size|position|cursor|pointer|voice|answers?)|"
     r"(?:the\s+)?(?:hud|overlay)\s+(?:style|theme|size|position|look|settings?)|"
+    r"(?:less\s+(?:invasive|intrusive|distracting|annoying|obvious|big)|more\s+minimal)\b|"
     r"what\s+styles?\s+(?:do\s+you\s+have|are\s+there)|"
     r"change\s+your\s+(?:style|theme|look|size|position|hud)|"
     r"resize\s+(?:your\s+|the\s+)?(?:hud|pill|bar|overlay|yourself)|"
@@ -207,7 +208,13 @@ def try_dispatch_self_ui_or_teach(
         return None
     prefs: OverlayPrefs = daemon.config.overlay.prefs
     low = cleaned.lower()
-    if any(w in low for w in ("size", "resize", "big", "small", "shrink", "grow")):
+    if any(w in low for w in ("invasive", "intrusive", "distracting", "annoying", "clutter", "subtle", "minimal")):
+        question = (
+            f"Want a less invasive HUD? Current: {prefs.hud_theme} ({prefs.hud_form}, {int(prefs.hud_scale * 100)}%). "
+            "Pick an option:"
+        )
+        options = ("Switch to Precision Rail", "Turn into a dot", "Make HUD smaller", "Move HUD to bottom")
+    elif any(w in low for w in ("size", "resize", "big", "small", "shrink", "grow")):
         question = (
             f"Current HUD scale is {int(prefs.hud_scale * 100)}% ({prefs.hud_theme} / {prefs.hud_form}). "
             "Pick a change or tell me what you want:"
