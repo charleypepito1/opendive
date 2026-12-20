@@ -54,8 +54,7 @@ function createHudOrb(stage, timers, reduced = { matches: true }) {
     circle(ctx, x, y, radius, paint);
   }
 
-  // Cache the fine spherical threads and sparks once, then turn this transparent
-  // layer over the independently lit core. No path construction per audio frame.
+  // Cache silky spherical filament rings and micro-sparks once (zero path churn per frame).
   function weave() {
     const layer = doc?.createElement?.("canvas"), ctx = context(layer);
     if (!ctx) return null;
@@ -64,24 +63,24 @@ function createHudOrb(stage, timers, reduced = { matches: true }) {
     ctx.globalCompositeOperation = "lighter";
     let seed = 87433;
     const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
-    ctx.globalAlpha = .16;
-    for (let j = 0; j < 100; j++) {
-      const p = j / 100 * tau;
+    ctx.globalAlpha = .14;
+    for (let j = 0; j < 72; j++) {
+      const p = j / 72 * tau;
       ctx.beginPath();
-      for (let i = 0; i <= 240; i++) {
-        const a = i / 240 * tau;
-        const bend = .8 * Math.sin(2*a+p) + .36 * Math.cos(3*a-p) + .14 * Math.sin(6*a+3*p);
-        const r = 30 * Math.cos(bend * .88) + 1.6 * Math.sin(p + 5*a);
+      for (let i = 0; i <= 180; i++) {
+        const a = i / 180 * tau;
+        const drift = .52 * Math.sin(2 * a + p) + .26 * Math.cos(3 * a - p);
+        const r = 27.5 * Math.cos(drift * .65) + 2.2 * Math.sin(a * 2 - p);
         ctx.lineTo(r * Math.cos(a), r * Math.sin(a));
       }
-      ctx.strokeStyle = j % 6 ? ember : light;
-      ctx.lineWidth = .26 + random() * .35;
+      ctx.strokeStyle = j % 5 ? ember : light;
+      ctx.lineWidth = .32 + random() * .38;
       ctx.stroke();
     }
-    for (let i = 0; i < 1500; i++) {
-      const a = random() * tau, r = 31 * (1 - (random() - .1) ** 3);
-      ctx.globalAlpha = random() * .86;
-      circle(ctx, r * Math.sin(a), r * Math.cos(a), .1 + random() * .42, light);
+    for (let i = 0; i < 900; i++) {
+      const a = random() * tau, r = 29 * (1 - (random() - .08) ** 3);
+      ctx.globalAlpha = random() * .78;
+      circle(ctx, r * Math.sin(a), r * Math.cos(a), .14 + random() * .42, light);
     }
     return layer;
   }
@@ -91,19 +90,61 @@ function createHudOrb(stage, timers, reduced = { matches: true }) {
     if (filaments === undefined) filaments = weave();
     prepare(globe, orb, 100, 100);
     globe.translate(50, 50);
-    const pulse = reduced.matches ? 1 : .94 + .025 * Math.sin(2.6*t) + .15 * energy;
+    const live = !reduced.matches;
+    const pulse = live ? .94 + .035 * Math.sin(3.1 * t) + .14 * energy : 1;
     globe.scale(pulse, pulse);
-    globe.globalAlpha = .68 + .32 * energy;
-    glow(globe, 0, 0, 45, [[0, sun], [.55, ember], [.68, fire], [1, "transparent"]]);
+    globe.globalAlpha = .72 + .28 * energy;
+    glow(globe, 0, 0, 46, [[0, sun], [.52, ember], [.7, fire], [1, "transparent"]]);
     globe.globalAlpha = 1;
-    glow(globe, 0, 0, 31, [[0, umber], [.6, coal], [.86, solar], [1, sun]]);
+    glow(globe, 0, 0, 31, [[0, umber], [.56, coal], [.84, solar], [1, sun]]);
+
+    // Drifting warm internal plasma pockets that brighten with voice energy.
+    globe.globalCompositeOperation = "lighter";
+    const ox = live ? Math.cos(t * 1.9) * 8.5 : -4, oy = live ? Math.sin(t * 1.5) * 7.5 : -4;
+    globe.globalAlpha = .58 + .35 * energy;
+    glow(globe, ox, oy, 22 + 5 * energy, [[0, pearl], [.38, light], [.75, solar], [1, "transparent"]]);
+    globe.globalAlpha = .42 + .3 * energy;
+    glow(globe, -ox * .85, -oy * .9, 20 + 4 * energy, [[0, sun], [.55, ember], [1, "transparent"]]);
+
+    // Counter-rotating cached filament layers create fluid 3D swirling shimmer.
     if (filaments) {
-      globe.rotate(.23 * Math.sin(.7*t) + .12 * t);
-      globe.globalCompositeOperation = "lighter";
-      globe.globalAlpha = .87 + .13 * energy;
+      const w1 = live ? .08 * Math.sin(t * 2.4) : 0, w2 = live ? .07 * Math.cos(t * 1.8) : 0;
+      globe.save?.();
+      globe.rotate(live ? t * .95 : 0);
+      globe.scale(1 + w1, 1 - w1);
+      globe.globalAlpha = .62 + .22 * energy;
       globe.drawImage(filaments, -50, -50, 100, 100);
-      globe.globalCompositeOperation = "source-over";
+      globe.restore?.();
+
+      globe.save?.();
+      globe.rotate(live ? -t * .72 + 1.1 : 1.1);
+      globe.scale(1 - w2, 1 + w2);
+      globe.globalAlpha = .48 + .25 * energy;
+      globe.drawImage(filaments, -50, -50, 100, 100);
+      globe.restore?.();
     }
+
+    // Three live voice-reactive golden aurora ribbons flowing around the limb.
+    for (let k = 0; k < 3; k++) {
+      const dir = k % 2 ? -1 : 1, band = levels[k * 24 + 10] || 0;
+      const baseR = 23.5 + k * 2.4 + energy * 2.2;
+      globe.beginPath();
+      for (let i = 0; i <= 48; i++) {
+        const a = i / 48 * tau;
+        const ripple = live
+          ? (1.6 + 3.6 * energy + 2.4 * band) * Math.sin(3 * a + dir * t * (2.6 + k * .7) + k * 2.1)
+            + (1.1 + 1.8 * energy) * Math.cos(2 * a - dir * t * 1.9 + k)
+          : 0;
+        const r = baseR + ripple;
+        const px = r * Math.cos(a), py = r * Math.sin(a);
+        if (i === 0) globe.moveTo(px, py); else globe.lineTo(px, py);
+      }
+      globe.strokeStyle = k === 0 ? pearl : k === 1 ? light : ember;
+      globe.lineWidth = k === 0 ? 1.15 : 1.45;
+      globe.globalAlpha = (.32 + .46 * energy) * (1 - k * .18);
+      globe.stroke();
+    }
+    globe.globalCompositeOperation = "source-over";
   }
 
   function audio({ bands = [], peak = 0, is_speech }) {
