@@ -23,6 +23,7 @@ from opendive_daemon.audio_runner import AudioPipelineRunner
 from opendive_daemon.browser_bridge import BrowserBridgeServer
 from opendive_daemon.diag_log import close_daemon_log, init_daemon_log, log_diag
 from opendive_daemon.headless import HeadlessDaemon
+from opendive_daemon.human_tone import create_runtime_micro_acks, handle_micro_ack_event
 from opendive_daemon.local_llm_manager import LocalLlamaManager, diagnose_router_readiness
 from opendive_daemon.overlay_prefs_voice import persist_overlay_prefs
 from opendive_daemon.telemetry import LatencyLogger
@@ -62,8 +63,7 @@ def _load_runtime_context(
     if scoped_app:
         config = config.model_copy(update={"safety": config.safety.model_copy(update={"scoped_app": scoped_app})})
     m_path = _sw.resolve_default_macros_path(macros_path, config=config)
-    macros = load_macros(m_path) if m_path is not None else MacrosFile()
-    return config, macros, (adapter if adapter is not None else (None if dry_run else get_os_adapter()))
+    return config, (load_macros(m_path) if m_path is not None else MacrosFile()), (adapter if adapter is not None else (None if dry_run else get_os_adapter()))
 
 
 class RuntimeSettingsController:
@@ -199,7 +199,6 @@ def run_headless_loop(
         live_guard.start(require_attached=(daemon.execution_mode == ev.ExecutionMode.DRIVE))
     if not no_audio and commands is None:
         audio_runner = audio_runner_ref[0] = AudioPipelineRunner(daemon, stream=DuplexAudioStream(config.audio), clap_detector=clap_detector, speech_branch=speech_branch)
-
     shutdown, previous_handlers = (stop_event or threading.Event()), {}
     if install_signal_handlers and threading.current_thread() is threading.main_thread():
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -209,8 +208,7 @@ def run_headless_loop(
         if audio_runner is not None:
             try:
                 audio_runner.start()
-                sel = audio_runner.stream.selected_devices if audio_runner.stream else None
-                log_diag(f"audio_started: mode={audio_runner.mic_privacy_mode} mic_open={audio_runner.mic_hardware_open} devices={sel} stt={type(getattr(audio_runner.speech_branch, 'transcriber', None)).__name__}")
+                log_diag(f"audio_started: mode={audio_runner.mic_privacy_mode} mic_open={audio_runner.mic_hardware_open} stt={type(getattr(audio_runner.speech_branch, 'transcriber', None)).__name__}")
             except Exception as exc:
                 log_diag(f"audio_start_failed: {exc!r}")
                 audio_runner = audio_runner_ref[0] = None
@@ -234,13 +232,11 @@ def run_headless_loop(
         for sig, prev in previous_handlers.items():
             signal.signal(sig, prev)
 
-
 def run_idle_housekeeping(
     learning_runtime: Any | None, *, idle_seconds: float, battery_guard: Any | None = None,
     emit: Callable[[Any], None] | None = None, reflector_fn: Any | None = None,
     ram_gb: float = 8.0, is_windows: bool = False, online: bool = True, now: int | None = None,
 ) -> Any:
-    """Invoke battery-gated v3.6 idle housekeeping & optional skill reflection."""
     return _v36.run_idle_housekeeping_v36(learning_runtime, idle_seconds=idle_seconds, battery_guard=battery_guard, emit=emit, reflector_fn=reflector_fn, ram_gb=ram_gb, is_windows=is_windows, online=online, now=now)
 
 
@@ -258,13 +254,14 @@ async def run_ws_server_loop(
     if not dry_run and (not config.router.skip_systemone_on_explicit_trigger or config.profile in {"local_8gb", "local_16gb"}):
         llama_mgr.ensure_running(wait_s=6.0)
     resolved_client, readiness = _sw.build_live_systemone_client(config), diagnose_router_readiness(config, auto_started=llama_mgr.auto_started)
-    loop, shutdown_evt = asyncio.get_running_loop(), asyncio.Event()
-    server_holder: list[LoopbackWsServer] = []
+    loop, shutdown_evt, server_holder = asyncio.get_running_loop(), asyncio.Event(), []
+    micro_acks = create_runtime_micro_acks(config, dry_run=dry_run, no_audio=no_audio)
 
     def _on_daemon_event(event: Any) -> None:
         et = getattr(event, "type", "")
         if et != "audio_level":
             log_diag(f"event_out: {et} {event.model_dump() if hasattr(event, 'model_dump') else event}")
+        handle_micro_ack_event(micro_acks, event)
         if server_holder:
             srv = server_holder[0]
             loop.call_soon_threadsafe(lambda: asyncio.create_task(srv.broadcast(event)))
@@ -338,6 +335,7 @@ async def run_ws_server_loop(
         elif isinstance(event, ev.ConfirmDecisionEvent):
             await asyncio.to_thread(daemon.confirm_red, event.action_id, approved=(event.decision == "approve"))
         elif isinstance(event, ev.AbortRequestEvent):
+            micro_acks.stop()
             runtime_ctrl.cancel_live(event.reason)
             if event.reason == "mouse_override" and daemon.fsm.state in {ev.DaemonState.EXECUTING, ev.DaemonState.AWAITING_CONFIRM}:
                 daemon.handle_mouse_takeover("mouse_override")
@@ -366,6 +364,7 @@ async def run_ws_server_loop(
         elif isinstance(event, ev.UpdateRuntimeSettingsEvent):
             runtime_ctrl.apply_update(event)
         elif isinstance(event, ev.VoiceTriggerEvent):
+            micro_acks.stop()
             last_activity[0] = time.monotonic()
             if audio_runner_ref[0] is not None:
                 audio_runner_ref[0].handle_voice_trigger(event.action)
@@ -429,6 +428,7 @@ async def run_ws_server_loop(
         return 0
     finally:
         log_diag("daemon_shutdown")
+        micro_acks.stop()
         if idle_task is not None:
             idle_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

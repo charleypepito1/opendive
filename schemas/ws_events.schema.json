@@ -781,6 +781,16 @@
           "default": true,
           "title": "Show Action Labels",
           "type": "boolean"
+        },
+        "voice_acks": {
+          "default": "brief",
+          "enum": [
+            "brief",
+            "text_only",
+            "off"
+          ],
+          "title": "Voice Acks",
+          "type": "string"
         }
       },
       "title": "OverlayPrefs",

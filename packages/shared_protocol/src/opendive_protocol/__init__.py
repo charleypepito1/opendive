@@ -78,7 +78,13 @@ from opendive_protocol.events import (
     WsEnvelope,
     WsEvent,
 )
-from opendive_protocol.overlay_prefs import CursorShape, HudAnchor, HudForm, OverlayPrefs
+from opendive_protocol.overlay_prefs import (
+    CursorShape,
+    HudAnchor,
+    HudForm,
+    OverlayPrefs,
+    VoiceAckMode,
+)
 from opendive_protocol.systemone import (
     ChoiceQuestion,
     ChoiceResult,
@@ -164,6 +170,7 @@ __all__ = [
     "UpdateRuntimeSettingsEvent",
     "VisionConfig",
     "VisualMemoryStatusEvent",
+    "VoiceAckMode",
     "VoiceTriggerEvent",
     "WsEnvelope",
     "WsEvent",

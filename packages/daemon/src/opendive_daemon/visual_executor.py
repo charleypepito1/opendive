@@ -19,6 +19,7 @@ from opendive_daemon import v38_overlay_feedback as _v38
 from opendive_daemon import verification as _ver
 from opendive_daemon.agent_backends import AgentRunResult, ObservationSnapshot
 from opendive_daemon.diag_log import log_diag
+from opendive_daemon.human_tone import format_friendly_error, format_seeing_status
 from opendive_daemon.speculative_capture import SpeculativeCaptureBuffer, capture_via_win_rpc
 from opendive_daemon.telemetry import LatencyLogger
 from opendive_mcp import vision_helpers as _vh
@@ -290,7 +291,7 @@ class VisualActionExecutor:
                     return AgentRunResult(status="ok", message=f"Paused - you switched to {cur_app}", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 prev_nav_action, step_pre_app, step_may_shift = False, "", False
                 t_step = time.perf_counter()
-                self._emit(_ev.StatusUpdateEvent(phase="seeing", detail=f"Seeing {probe.active_app or 'screen'}…", step_index=step_idx, total_steps=max_steps))
+                self._emit(_ev.StatusUpdateEvent(phase="seeing", detail=format_seeing_status(probe.active_app), step_index=step_idx, total_steps=max_steps))
                 prefetched = (await self.speculative_capture.consume_fresh_async() if hasattr(self.speculative_capture, "consume_fresh_async") else self.speculative_capture.consume_fresh()) if (step_idx == 1 and self.speculative_capture is not None) else None
                 if prefetched is not None:
                     captured, base_img = prefetched.captured, prefetched.base_img
@@ -317,7 +318,7 @@ class VisualActionExecutor:
                     live_app = self._active_app_name() or probe.active_app
                     outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=history, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res)
                 except Exception as exc:
-                    return AgentRunResult(status="error", message=scrub_secrets(f"Visual planner failed: {exc}"), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
+                    return AgentRunResult(status="error", message=format_friendly_error(scrub_secrets(f"Visual planner failed: {exc}")), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 inf_ms = (time.perf_counter() - t_inf0) * 1000.0
                 batch = outcome.steps if outcome.steps else (outcome.step,)
                 log_diag(f"visual_step: step={step_idx} obs_ms={obs_ms:.0f} inf_ms={inf_ms:.0f} kb={len(frame_bytes)//1024} provider={outcome.provider} act={batch[0].action}")

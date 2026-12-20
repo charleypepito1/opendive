@@ -26,6 +26,7 @@ _CURSOR_NOUN_RE = re.compile(r"\b(?:cursor|pointer|curseur|pointeur)\b", re.IGNO
 _TRAIL_NOUN_RE = re.compile(r"\b(?:trail|tail|comet|ribbon|tra[iî]n[eé]e)\b", re.IGNORECASE)
 _LABEL_NOUN_RE = re.compile(r"\b(?:action\s+labels?|labels?|badges?|tags?|click\s+badges?|etiquettes?)\b", re.IGNORECASE)
 _ANIM_NOUN_RE = re.compile(r"\b(?:animations?|motion|overlay\s+animations?)\b", re.IGNORECASE)
+_ACK_NOUN_RE = re.compile(r"\b(?:voice\s+acks?|voice\s+acknowledg\w*|spoken\s+acks?|voice\s+replies|voice\s+responses?|acknowledg\w*)\b", re.IGNORECASE)
 _HUD_NOUN_RE = re.compile(
     r"\b(?:(?:your\s+)?(?:answers?|replies|responses?|hud|pill|bar|overlay|notifications?|cards?|popups?|dot|r[eé]ponses?)|the\s+(?:hud|pill|overlay|dot|answer\s+(?:box|card)))\b",
     re.IGNORECASE,
@@ -152,13 +153,14 @@ def parse_overlay_pref_command(
     has_trail = bool(_TRAIL_NOUN_RE.search(lower))
     has_labels = bool(_LABEL_NOUN_RE.search(lower))
     has_anim = bool(_ANIM_NOUN_RE.search(lower))
+    has_ack = bool(_ACK_NOUN_RE.search(lower))
     has_hud = bool(_HUD_NOUN_RE.search(lower))
     has_self = bool(_SELF_QUAL_RE.search(lower))
     has_minimal = bool(_MINIMAL_RE.search(lower))
     has_form_verb = bool(_FORM_VERB_RE.search(lower))
     has_form_mode = bool(re.search(r"\b(?:dot|pill|compact)\s+mode\b", lower))
 
-    if not (has_cursor or has_trail or has_labels or has_anim or has_hud or has_minimal or has_follow or has_stop_follow or has_form_mode):
+    if not (has_cursor or has_trail or has_labels or has_anim or has_ack or has_hud or has_minimal or has_follow or has_stop_follow or has_form_mode):
         return None
 
     # Full reset for overlay/HUD/animations
@@ -229,6 +231,17 @@ def parse_overlay_pref_command(
             sp = _clamp(current.animation_speed - 0.25, 0.5, 2.0)
             updates["animation_speed"] = sp
             notes.append(f"animations {sp:.2g}x")
+
+    if has_ack:
+        if re.search(r"\b(?:text\s+only|hud\s+only|silent|quiet)\b", lower):
+            updates["voice_acks"] = "text_only"
+            notes.append("voice acks: text only")
+        elif _HIDE_RE.search(lower):
+            updates["voice_acks"] = "off"
+            notes.append("voice acks off")
+        elif _SHOW_RE.search(lower) or re.search(r"\bbrief\b", lower):
+            updates["voice_acks"] = "brief"
+            notes.append("voice acks: brief")
 
     # Follow cursor mode ("follow my cursor" / "stop following my cursor")
     if has_stop_follow:

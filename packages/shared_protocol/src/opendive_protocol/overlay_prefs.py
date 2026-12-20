@@ -19,6 +19,7 @@ HudAnchor = Literal[
 ]
 HudForm = Literal["pill", "dot", "compact"]
 CursorShape = Literal["arrow", "dot", "ring", "crosshair"]
+VoiceAckMode = Literal["brief", "text_only", "off"]
 
 
 class OverlayPrefs(BaseModel):
@@ -37,6 +38,7 @@ class OverlayPrefs(BaseModel):
     cursor_trail: bool = True
     show_action_labels: bool = True
     animation_speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    voice_acks: VoiceAckMode = "brief"
 
 
-__all__ = ["CursorShape", "HudAnchor", "HudForm", "OverlayPrefs"]
+__all__ = ["CursorShape", "HudAnchor", "HudForm", "OverlayPrefs", "VoiceAckMode"]

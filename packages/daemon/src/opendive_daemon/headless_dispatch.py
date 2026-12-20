@@ -18,6 +18,7 @@ from opendive_daemon.agent_backends import AgentRunResult, dispatch_mcp_step
 from opendive_daemon.cli import execute_plan
 from opendive_daemon.dispatch_helpers import DispatchOutcome, PendingConfirmation
 from opendive_daemon.form_executor import try_execute_fastpath_via_bridge
+from opendive_daemon.human_tone import format_thinking_status
 from opendive_daemon.speculative_capture import CapturePermissionError
 from opendive_daemon.substrate import build_whyline_response, is_whyline_query
 from opendive_daemon.verification import OutcomeCode
@@ -188,7 +189,6 @@ def handle_confirm_red(daemon: HeadlessDaemon, action_id: str, *, approved: bool
     if pending.step_json:
         return execute_gated_step_direct(daemon, replace(pending, plan=plan, probe=probe), PlannerStep.model_validate_json(pending.step_json), started=started)
     return daemon._execute_verified_plan(plan, risk=RiskTier.RED, human_approved=True, stt_ms=pending.stt_ms, router_ms=pending.router_ms, started=started, stage="executed_red_approved", probe=probe)
-
 def run_live_agent_controlled(
     daemon: HeadlessDaemon, utterance: str, probe: ContextProbe, *, tier: ExecutionTier,
     trigger_source: TriggerSource, stt_ms: float, router_ms: float, started: float,
@@ -404,7 +404,7 @@ def dispatch_systemone(
         if (paused := _pause_destructive_if_needed(daemon, probe, cleaned, trigger_source, stt_ms, router_ms, started)) is not None:
             return paused
         is_qa = _is_screen_qa_utterance(cleaned)
-        daemon._emit(ev.StatusUpdateEvent(phase="thinking", detail=f"Checking {probe.active_app or 'screen'}…"))
+        daemon._emit(ev.StatusUpdateEvent(phase="thinking", detail=format_thinking_status(probe.active_app, turn_index=len(daemon.recent_actions))))
         return daemon._run_live_agent(cleaned, probe, tier=ExecutionTier.QA if is_qa else ExecutionTier.TIER2, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
 
     if daemon.systemone_client is not None:

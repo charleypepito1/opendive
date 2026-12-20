@@ -42,6 +42,7 @@ from opendive_audio.feedback import (
     earcon_cache_bytes,
     synthesize_earcon,
 )
+from opendive_audio.micro_acks import AckCategory, MicroAckPlayer, VoiceAckMode
 from opendive_audio.moonshine_stt import (
     MoonshineArchName,
     MoonshineTranscriberWrapper,
@@ -79,6 +80,7 @@ from opendive_audio.whisper_stt import (
 
 __all__ = [
     "DEFAULT_CONTEXTUAL_PHRASES",
+    "AckCategory",
     "AecMode",
     "AppleSpeechTranscriber",
     "AudioDeviceInfo",
@@ -96,6 +98,7 @@ __all__ = [
     "HybridStreamingTranscriber",
     "LazyKokoroTts",
     "LocalKwsHook",
+    "MicroAckPlayer",
     "MoonshineArchName",
     "MoonshineTranscriberWrapper",
     "NoiseEscapeTracker",
@@ -109,6 +112,7 @@ __all__ = [
     "Stage1Result",
     "TurnPrediction",
     "UtteranceResult",
+    "VoiceAckMode",
     "WarmWhisperServerTranscriber",
     "WhisperCppTranscriber",
     "YamnetOnnxScorer",
