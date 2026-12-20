@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import re
 import sys
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -164,18 +166,103 @@ _APP_PROCESSES = {
 }
 
 
+_APP_EXT_RE = re.compile(r"\.(?:lnk|exe)$", re.IGNORECASE)
+_TRAILING_PAREN_RE = re.compile(r"\s*\([^)]*\)\s*$")
+_SW_RESTORE = 9
+
+
+def _strip_app_qualifiers(text: str) -> str:
+    """Strip file path, ``.lnk``/``.exe`` suffixes, and trailing parenthetical qualifiers like ``(64bit)``."""
+    raw = text.strip()
+    if not raw:
+        return ""
+    if "\\" in raw or "/" in raw:
+        raw = re.split(r"[\\/]", raw)[-1].strip()
+    stem = _APP_EXT_RE.sub("", raw).strip()
+    cleaned = stem
+    while True:
+        next_val = _TRAILING_PAREN_RE.sub("", cleaned).strip()
+        if next_val == cleaned or not next_val:
+            break
+        cleaned = next_val
+    return cleaned or stem
+
+
+def normalize_app_window_queries(query: str, matched_name: str = "") -> list[str]:
+    """Return ordered, deduplicated window-match queries stripped of path, extensions, and ``(64bit)`` tags."""
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: str) -> None:
+        item = val.strip()
+        key = item.lower()
+        if item and key not in seen:
+            seen.add(key)
+            candidates.append(item)
+
+    for raw in (query, matched_name):
+        text = (raw or "").strip()
+        if not text:
+            continue
+        base = re.split(r"[\\/]", text)[-1].strip() if ("\\" in text or "/" in text) else text
+        stem = _APP_EXT_RE.sub("", base).strip()
+        stripped = _strip_app_qualifiers(text)
+        _add(stripped)
+        _add(stem)
+        if "\\" not in text and "/" not in text:
+            _add(text)
+    return candidates
+
+
+def force_foreground_window(user32: Any, hwnd: int, *, kernel32: Any | None = None) -> bool:
+    """Bring ``hwnd`` to the foreground using ``ShowWindow(SW_RESTORE)`` and ``AttachThreadInput`` fallback."""
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, _SW_RESTORE)
+    if user32.SetForegroundWindow(hwnd):
+        return True
+    fg_hwnd = 0
+    with contextlib.suppress(AttributeError, OSError):
+        fg_hwnd = int(user32.GetForegroundWindow())
+    k32 = kernel32 if kernel32 is not None else getattr(getattr(ctypes, "windll", None), "kernel32", None)
+    if k32 is not None and hasattr(k32, "GetCurrentThreadId"):
+        cur_tid = int(k32.GetCurrentThreadId())
+    elif hasattr(user32, "GetCurrentThreadId"):
+        cur_tid = int(user32.GetCurrentThreadId())
+    else:
+        cur_tid = threading.get_ident() & 0xFFFFFFFF
+    fg_tid = 0
+    with contextlib.suppress(AttributeError, OSError):
+        if fg_hwnd:
+            fg_tid = int(user32.GetWindowThreadProcessId(fg_hwnd, None))
+    attached = False
+    if cur_tid and fg_tid and cur_tid != fg_tid:
+        with contextlib.suppress(AttributeError, OSError):
+            attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+    try:
+        with contextlib.suppress(AttributeError, OSError):
+            user32.BringWindowToTop(hwnd)
+        return bool(user32.SetForegroundWindow(hwnd))
+    finally:
+        if attached:
+            with contextlib.suppress(AttributeError, OSError):
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+
+
 def _window_match_rank(needle: str, title: str, proc: str) -> int:
     """Prefer executable identity and known app names, then exact titles, then loose matches."""
-    compact = needle.replace(" ", "")
-    stem = proc.removesuffix(".exe").replace(" ", "")
+    clean_needle = _strip_app_qualifiers(needle).lower()
+    low_title = title.lower()
+    low_proc = proc.lower()
+    compact = clean_needle.replace(" ", "")
+    stem = low_proc.removesuffix(".exe").replace(" ", "")
     if stem and (stem == compact.removesuffix(".exe") or stem in _APP_PROCESSES.get(compact, ())):
         return 4
-    if title.strip() == needle:
+    if low_title.strip() == clean_needle:
         return 3
-    if needle in title or needle in proc or (len(compact) >= 3 and (compact in stem or compact in title.replace(" ", ""))):
+    if clean_needle in low_title or clean_needle in low_proc or (len(compact) >= 3 and (compact in stem or compact in low_title.replace(" ", ""))):
         return 2
     # A single word of a multi-word query is weaker than a full title substring.
-    parts = [p for p in needle.split() if len(p) >= 3 and p not in {"the", "app", "window", "browser", "studio"}]
+    parts = [p for p in clean_needle.split() if len(p) >= 3 and p not in {"the", "app", "window", "browser", "studio"}]
     return int(any(stem.startswith(p) for p in parts))
 
 
@@ -206,6 +293,10 @@ def find_matching_window(user32: Any, query: str, get_text: Callable[[int], str]
     return best_hwnd
 
 
+class _Point(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_int32), ("y", ctypes.c_int32)]
+
+
 class _Rect(ctypes.Structure):
     _fields_ = [(name, ctypes.c_int32) for name in ("left", "top", "right", "bottom")]
 
@@ -215,6 +306,51 @@ class _MonitorInfo(ctypes.Structure):
         ("cbSize", ctypes.c_uint32), ("rcMonitor", _Rect),
         ("rcWork", _Rect), ("dwFlags", ctypes.c_uint32),
     ]
+
+
+def monitor_rect_for_point(
+    x: float,
+    y: float,
+    *,
+    user32: Any | None = None,
+    shcore: Any | None = None,
+) -> tuple[float, float, float, float, float] | None:
+    """Return ``(left, top, width, height, dpi_scale)`` for the monitor containing ``(x, y)``."""
+    windll = getattr(ctypes, "windll", None)
+    u32 = user32 if user32 is not None else (windll.user32 if sys.platform == "win32" and windll is not None else None)
+    if u32 is None:
+        return None
+    with contextlib.suppress(AttributeError, OSError):
+        mon_from_pt = u32.MonitorFromPoint
+        if hasattr(mon_from_pt, "restype"):
+            mon_from_pt.argtypes = [_Point, ctypes.c_uint32]
+            mon_from_pt.restype = ctypes.c_void_p
+            u32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        hmon = mon_from_pt(_Point(round(float(x)), round(float(y))), 2)  # MONITOR_DEFAULTTONEAREST
+        if not hmon:
+            return None
+        info = _MonitorInfo(cbSize=ctypes.sizeof(_MonitorInfo))
+        if not u32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+            return None
+        rc = info.rcMonitor
+        mw, mh = float(rc.right - rc.left), float(rc.bottom - rc.top)
+        if mw < 320.0 or mh < 240.0:
+            return None
+        scale = 1.0
+        sc = shcore if shcore is not None else (getattr(windll, "shcore", None) if windll is not None else None)
+        if sc is not None:
+            with contextlib.suppress(AttributeError, OSError):
+                dpi_fn = sc.GetDpiForMonitor
+                if hasattr(dpi_fn, "restype"):
+                    dpi_fn.argtypes = [
+                        ctypes.c_void_p, ctypes.c_uint32,
+                        ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
+                    ]
+                dpi_x, dpi_y = ctypes.c_uint32(96), ctypes.c_uint32(96)
+                if dpi_fn(hmon, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y)) == 0 and dpi_x.value > 0:
+                    scale = max(0.5, float(dpi_x.value) / 96.0)
+        return (float(rc.left), float(rc.top), mw, mh, scale)
+    return None
 
 
 def window_work_area(user32: Any, hwnd: int) -> _Rect:
@@ -277,5 +413,6 @@ def list_visible_windows(user32: Any, get_text: Callable[[int], str], get_proc: 
 
 __all__ = [
     "discover_windows_apps", "ensure_windows_dpi_aware", "find_matching_window",
-    "list_visible_windows", "window_in_work_area", "window_work_area",
+    "force_foreground_window", "list_visible_windows", "monitor_rect_for_point",
+    "normalize_app_window_queries", "window_in_work_area", "window_work_area",
 ]

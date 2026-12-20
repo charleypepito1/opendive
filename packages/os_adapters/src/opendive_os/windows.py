@@ -165,10 +165,7 @@ class _LazyWin32Backend:
         return windows_apps.list_visible_windows(self._user32(), self.get_window_text, self.get_window_process_name)
 
     def set_foreground_window(self, hwnd: int) -> bool:
-        user32 = self._user32()
-        if user32.IsIconic(hwnd):
-            user32.ShowWindow(hwnd, SW_RESTORE)
-        return bool(user32.SetForegroundWindow(hwnd))
+        return windows_apps.force_foreground_window(self._user32(), hwnd)
 
     def show_window(self, hwnd: int, cmd_show: int) -> bool:
         u = self._user32()
@@ -307,8 +304,7 @@ class WindowsAdapter:
         query = app_name_or_path.strip()
         if not query:
             return AdapterResult(ok=False, code="invalid_target", message="Application name is empty")
-        target = query
-        matched_name = ""
+        target, matched_name = query, ""
         if not Path(query).exists():
             needle, compact = query.lower(), query.lower().replace(" ", "")
             installed = self.list_installed_apps()
@@ -317,10 +313,13 @@ class WindowsAdapter:
                 match = next((e for e in installed if needle in e.name.lower() or compact in e.name.lower().replace(" ", "")), None)
             if match is not None:
                 target, matched_name = match.path, match.name
-            for win_q in (query, matched_name):
-                if win_q and (existing_hwnd := self._win32.find_window(win_q)) is not None and self._win32.set_foreground_window(existing_hwnd):
-                    return AdapterResult(ok=True, message=f"Focused {matched_name or query}", data={"hwnd": existing_hwnd, "reused": True})
         try:
+            for win_q in windows_apps.normalize_app_window_queries(query, matched_name):
+                if (existing_hwnd := self._win32.find_window(win_q)) is not None:
+                    focused = self._win32.set_foreground_window(existing_hwnd)
+                    label = matched_name or win_q
+                    msg = f"Focused {label}" if focused else f"{label} is already running"
+                    return AdapterResult(ok=True, message=msg, data={"hwnd": existing_hwnd, "reused": True, "focused": focused})
             self._startfile(target)
         except FileNotFoundError:
             return AdapterResult(ok=False, code="app_not_found", message=f"App not found: {query}")

@@ -16,11 +16,17 @@ from typing import Literal
 
 import numpy as np
 
-from opendive_audio.feedback import KOKORO_SAMPLE_RATE, LazyKokoroTts
+from opendive_audio.feedback import (
+    KOKORO_SAMPLE_RATE,
+    TARGET_SAMPLE_RATE,
+    LazyKokoroTts,
+    resample_24k_to_16k_int16,
+)
 
 AckCategory = Literal["working", "done", "confirm"]
 VoiceAckMode = Literal["brief", "text_only", "off"]
 PlaybackFn = Callable[[np.ndarray, int], None]
+DuplexPlaybackFn = Callable[[np.ndarray], bool]
 StopPlaybackFn = Callable[[], None]
 
 DEFAULT_ACK_PHRASES: dict[AckCategory, tuple[str, ...]] = {
@@ -101,6 +107,8 @@ class MicroAckPlayer:
         sample_rate: int = KOKORO_SAMPLE_RATE,
         play_fn: PlaybackFn | None = None,
         stop_fn: StopPlaybackFn | None = None,
+        duplex_playback_fn: DuplexPlaybackFn | None = None,
+        duplex_stop_fn: StopPlaybackFn | None = None,
         clock: Callable[[], float] | None = None,
         phrases: dict[AckCategory, tuple[str, ...]] | None = None,
     ) -> None:
@@ -110,6 +118,8 @@ class MicroAckPlayer:
         self._sample_rate = int(sample_rate)
         self._play_fn: PlaybackFn = play_fn or _default_play_pcm
         self._stop_fn: StopPlaybackFn = stop_fn or _default_stop_pcm
+        self._duplex_playback_fn: DuplexPlaybackFn | None = duplex_playback_fn
+        self._duplex_stop_fn: StopPlaybackFn | None = duplex_stop_fn
         self._clock: Callable[[], float] = clock or time.monotonic
         self._phrases = phrases or DEFAULT_ACK_PHRASES
         self._lock = threading.Lock()
@@ -118,16 +128,33 @@ class MicroAckPlayer:
         self._last_played_at: float = -1e9
         self._last_phrase: str | None = None
         self._warm_started: bool = False
+        self._blindfold_active: bool = False
 
     @property
     def mode(self) -> VoiceAckMode:
         return self._mode
 
+    @property
+    def blindfold_active(self) -> bool:
+        with self._lock:
+            return self._blindfold_active
+
+    def set_blindfold(self, active: bool) -> None:
+        with self._lock:
+            self._blindfold_active = bool(active)
+        if active:
+            self.stop()
+
     def set_mode(self, mode: VoiceAckMode) -> None:
+        should_warm = False
         with self._lock:
             self._mode = mode
+            if mode == "brief" and not self._cache and self._tts is not None:
+                should_warm = True
         if mode != "brief":
             self.stop()
+        elif should_warm:
+            self.warm_cache_async(unload_after=True)
 
     @property
     def cached_bytes(self) -> int:
@@ -165,6 +192,10 @@ class MicroAckPlayer:
         if built:
             with self._lock:
                 self._cache.update(built)
+        else:
+            with self._lock:
+                if not self._cache:
+                    self._warm_started = False
         return len(built)
 
     def warm_cache_async(self, *, unload_after: bool = True) -> None:
@@ -180,7 +211,7 @@ class MicroAckPlayer:
             daemon=True,
         ).start()
 
-    def _pick_phrase(self, category: AckCategory) -> str | None:
+    def _select_cached_phrase(self, category: AckCategory) -> tuple[str, np.ndarray] | None:
         pool = self._phrases.get(category, ())
         if not pool:
             return None
@@ -189,8 +220,20 @@ class MicroAckPlayer:
         if len(pool) > 1 and phrase == self._last_phrase:
             idx = (idx + 1) % len(pool)
             phrase = pool[idx]
+        pcm = self._cache.get(phrase)
+        if pcm is None or pcm.size == 0:
+            return None
         self._cursor[category] = (idx + 1) % len(pool)
-        return phrase
+        return (phrase, pcm)
+
+    def _to_16k_pcm(self, pcm: np.ndarray) -> np.ndarray:
+        if self._sample_rate == TARGET_SAMPLE_RATE:
+            return pcm
+        return resample_24k_to_16k_int16(
+            pcm.astype(np.float64) / 32767.0,
+            src_rate=self._sample_rate,
+            dst_rate=TARGET_SAMPLE_RATE,
+        )
 
     def play(
         self,
@@ -203,19 +246,24 @@ class MicroAckPlayer:
         if blindfold_active:
             return None
         with self._lock:
-            if self._mode != "brief":
+            if self._blindfold_active or self._mode != "brief":
                 return None
             now = self._clock()
             if not force and (now - self._last_played_at) < self._cooldown_s:
                 return None
-            phrase = self._pick_phrase(category)
-            if phrase is None:
+            hit = self._select_cached_phrase(category)
+            if hit is None:
                 return None
-            pcm = self._cache.get(phrase)
-            if pcm is None or pcm.size == 0:
-                return None
+            phrase, pcm = hit
             self._last_played_at = now
             self._last_phrase = phrase
+            duplex_fn = self._duplex_playback_fn
+        if duplex_fn is not None:
+            routed = False
+            with contextlib.suppress(Exception):
+                routed = bool(duplex_fn(self._to_16k_pcm(pcm)))
+            if routed:
+                return phrase
         try:
             self._play_fn(pcm, self._sample_rate)
         except Exception:
@@ -224,6 +272,9 @@ class MicroAckPlayer:
 
     def stop(self) -> None:
         """Immediately halt any active micro-ack playback (barge-in, Esc, or abort)."""
+        if self._duplex_stop_fn is not None:
+            with contextlib.suppress(Exception):
+                self._duplex_stop_fn()
         with contextlib.suppress(Exception):
             self._stop_fn()
 
@@ -232,6 +283,7 @@ __all__ = [
     "DEFAULT_ACK_PHRASES",
     "DEFAULT_COOLDOWN_S",
     "AckCategory",
+    "DuplexPlaybackFn",
     "MicroAckPlayer",
     "VoiceAckMode",
 ]

@@ -355,11 +355,9 @@ class WhisperCppTranscriber:
         _ = sample_rate
         self._chunks.append(chunk_to_float32(chunk).copy())
 
-    def finalize_stream(self) -> tuple[str, float]:
-        if not self._chunks:
-            return ("", 0.0)
-        audio = np.concatenate(self._chunks)
-        self._chunks.clear()
+    def transcribe_samples(self, samples: np.ndarray) -> tuple[str, float]:
+        """Transcribe a detached float32 audio buffer via ``whisper-cli`` without mutating ``_chunks``."""
+        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
         if audio.size < int(self.sample_rate * 0.15):
             self.last_debug = f"too_short samples={audio.size}"
             return ("", 0.0)
@@ -424,6 +422,13 @@ class WhisperCppTranscriber:
             with contextlib.suppress(OSError):
                 wav_path.unlink(missing_ok=True)
                 tmp_dir.rmdir()
+
+    def finalize_stream(self) -> tuple[str, float]:
+        if not self._chunks:
+            return ("", 0.0)
+        audio = np.concatenate(self._chunks)
+        self._chunks.clear()
+        return self.transcribe_samples(audio)
 
     def close(self) -> None:
         self.stop()

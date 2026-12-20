@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import os
 import re
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -328,6 +329,7 @@ class LazyKokoroTts:
         self._voices_loader: VoicesLoader = voices_loader or _default_voices_loader
         self._clock: Callable[[], float] = clock or time.monotonic
 
+        self._lock = threading.Lock()
         self._session: OnnxSessionProtocol | None = None
         self._voices: Mapping[str, np.ndarray] | None = None
         self.last_used_monotonic: float | None = None
@@ -336,9 +338,10 @@ class LazyKokoroTts:
 
     @property
     def is_loaded(self) -> bool:
-        return self._session is not None and self._voices is not None
+        with self._lock:
+            return self._session is not None and self._voices is not None
 
-    def _ensure_loaded(self) -> tuple[OnnxSessionProtocol, Mapping[str, np.ndarray]]:
+    def _ensure_loaded_locked(self) -> tuple[OnnxSessionProtocol, Mapping[str, np.ndarray]]:
         if self._session is None or self._voices is None:
             session = self._session_factory(self.model_path, self._cfg)
             voices = self._voices_loader(self.voices_path)
@@ -348,6 +351,10 @@ class LazyKokoroTts:
             self._voices = voices
             self.load_count += 1
         return self._session, self._voices
+
+    def _ensure_loaded(self) -> tuple[OnnxSessionProtocol, Mapping[str, np.ndarray]]:
+        with self._lock:
+            return self._ensure_loaded_locked()
 
     def synthesize(
         self,
@@ -360,29 +367,29 @@ class LazyKokoroTts:
         """Lazy-load Kokoro int8 ONNX, synthesize 24 kHz float32, and return 16 kHz int16."""
         if speed <= 0.0:
             raise ValueError(f"speed must be positive, got {speed}")
-        session, voices = self._ensure_loaded()
-        tokens = text_to_tokens(text)
-        inner_len = max(0, int(tokens.shape[1]) - 2)
+        with self._lock:
+            session, voices = self._ensure_loaded_locked()
+            tokens = text_to_tokens(text)
+            inner_len = max(0, int(tokens.shape[1]) - 2)
 
-        voice_key = voice or self.default_voice
-        voice_table = voices[voice_key] if voice_key in voices else next(iter(voices.values()))
-        style = _select_style_vector(voice_table, inner_len)
-        speed_arr = np.array([float(speed)], dtype=np.float32)
+            voice_key = voice or self.default_voice
+            voice_table = voices[voice_key] if voice_key in voices else next(iter(voices.values()))
+            style = _select_style_vector(voice_table, inner_len)
+            speed_arr = np.array([float(speed)], dtype=np.float32)
 
-        outputs = session.run(None, {"tokens": tokens, "style": style, "speed": speed_arr})
-        if not outputs:
-            raise RuntimeError("Kokoro ONNX session returned no output tensors")
-        audio_24k = np.asarray(outputs[0], dtype=np.float32)
-        self.last_used_monotonic = self._clock()
+            outputs = session.run(None, {"tokens": tokens, "style": style, "speed": speed_arr})
+            if not outputs:
+                raise RuntimeError("Kokoro ONNX session returned no output tensors")
+            audio_24k = np.asarray(outputs[0], dtype=np.float32)
+            self.last_used_monotonic = self._clock()
         return resample_24k_to_16k_int16(
             audio_24k,
             src_rate=KOKORO_SAMPLE_RATE,
             dst_rate=sample_rate,
         )
 
-    def unload(self) -> bool:
-        """Release ONNX session & voices and force GC to reclaim arena-free heap memory."""
-        if not self.is_loaded:
+    def _unload_locked(self) -> bool:
+        if self._session is None and self._voices is None:
             return False
         session = self._session
         voices = self._voices
@@ -393,11 +400,17 @@ class LazyKokoroTts:
         self.unload_count += 1
         return True
 
+    def unload(self) -> bool:
+        """Release ONNX session & voices and force GC to reclaim arena-free heap memory."""
+        with self._lock:
+            return self._unload_locked()
+
     def unload_if_idle(self, now: float | None = None) -> bool:
         """Unload Kokoro if idle for at least `idle_timeout_s` seconds (default 60 s)."""
-        if not self.is_loaded or self.last_used_monotonic is None:
+        with self._lock:
+            if self._session is None or self._voices is None or self.last_used_monotonic is None:
+                return False
+            current = self._clock() if now is None else now
+            if (current - self.last_used_monotonic) >= self.idle_timeout_s:
+                return self._unload_locked()
             return False
-        current = self._clock() if now is None else now
-        if (current - self.last_used_monotonic) >= self.idle_timeout_s:
-            return self.unload()
-        return False

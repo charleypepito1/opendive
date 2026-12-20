@@ -7,6 +7,7 @@ import importlib
 import importlib.util
 import io
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -85,6 +86,12 @@ def _pick_free_loopback_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _validate_non_silent(samples: np.ndarray, sample_rate: int) -> str | None:
+    if samples.size < int(sample_rate * 0.12):
+        return f"short_audio samples={samples.size}"
+    return f"digital_silence_mic_permission samples={samples.size}" if float(np.max(np.abs(samples))) < 1e-6 else None
+
+
 def encode_wav_bytes(samples_f32: np.ndarray, sample_rate: int = SAMPLE_RATE) -> bytes:
     """Encode peak-normalized float32 mono PCM into in-memory 16-bit WAV bytes."""
     arr = np.asarray(samples_f32, dtype=np.float32).reshape(-1)
@@ -94,14 +101,41 @@ def encode_wav_bytes(samples_f32: np.ndarray, sample_rate: int = SAMPLE_RATE) ->
     arr = np.clip(arr * min(10.0, 0.75 / peak), -1.0, 1.0) if 1e-4 < peak < 0.25 else np.clip(arr, -1.0, 1.0)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
+        wf.setparams((1, 2, sample_rate, 0, "NONE", "not compressed"))
         wf.writeframes((arr * 32767.0).astype(np.int16).tobytes())
     return buf.getvalue()
 
 
-class WarmWhisperServerTranscriber:
+class _ChunkBufferMixin:
+    _chunks: list[np.ndarray]
+    last_debug: str
+
+    def stop(self) -> None:
+        self._chunks.clear()
+
+    start_stream = stop
+
+    def add_audio(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
+        _ = sample_rate
+        if (arr := chunk_to_float32(chunk)).size:
+            self._chunks.append(arr)
+
+    def feed_chunk(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
+        self.add_audio(chunk, sample_rate)
+
+    def transcribe_samples(self, samples: np.ndarray) -> tuple[str, float]:
+        raise NotImplementedError
+
+    def finalize_stream(self) -> tuple[str, float]:
+        if not self._chunks:
+            self.last_debug = "empty_buffer"
+            return ("", 0.0)
+        audio = np.concatenate(self._chunks)
+        self._chunks.clear()
+        return self.transcribe_samples(audio)
+
+
+class WarmWhisperServerTranscriber(_ChunkBufferMixin):
     """Persistent loopback ``whisper-server`` (127.0.0.1 only, bilingual ``language=auto`` default)."""
 
     def __init__(
@@ -201,30 +235,27 @@ class WarmWhisperServerTranscriber:
     def set_focused_window(self, title: str | None) -> None:
         self._focused_window = " ".join((title or "").strip().split()) or None
 
-    def start_stream(self) -> None:
-        self._chunks.clear()
-
-    def feed_chunk(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
-        self.add_audio(chunk, sample_rate)
-
-    def add_audio(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
-        _ = sample_rate
-        if (arr := chunk_to_float32(chunk)).size:
-            self._chunks.append(arr)
-
-    def stop(self) -> None:
-        self._chunks.clear()
+    def _signal_proc_group(self, proc: subprocess.Popen[Any], sig: int) -> bool:
+        killpg = getattr(os, "killpg", None) if os.name == "posix" else None
+        getpgid = getattr(os, "getpgid", None) if os.name == "posix" else None
+        if not (callable(killpg) and callable(getpgid)):
+            return False
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            killpg(getpgid(proc.pid), sig)
+        return True
 
     def close(self) -> None:
         self._chunks.clear()
         with self._lock:
             proc, self._proc, self._port, self._ready = self._proc, None, None, False
         if proc is not None and proc.poll() is None:
-            with contextlib.suppress(OSError):
-                proc.terminate()
+            if not self._signal_proc_group(proc, signal.SIGTERM):
+                with contextlib.suppress(OSError):
+                    proc.terminate()
             try:
                 proc.wait(timeout=1.0)
             except subprocess.TimeoutExpired:
+                self._signal_proc_group(proc, signal.SIGKILL)
                 with contextlib.suppress(OSError):
                     proc.kill()
         if self._owns_client:
@@ -234,12 +265,8 @@ class WarmWhisperServerTranscriber:
     def transcribe_samples(self, samples: np.ndarray) -> tuple[str, float]:
         """Transcribe an in-memory float32 buffer against resident ``whisper-server``."""
         started = time.perf_counter()
-        if samples.size < int(self.sample_rate * 0.12):
-            self.last_debug = f"short_audio samples={samples.size}"
-            return ("", (time.perf_counter() - started) * 1000.0)
-        peak = float(np.max(np.abs(samples)))
-        if peak < 1e-6:
-            self.last_debug = f"digital_silence_mic_permission samples={samples.size}"
+        if (err := _validate_non_silent(samples, self.sample_rate)) is not None:
+            self.last_debug = err
             return ("", (time.perf_counter() - started) * 1000.0)
         if not self.ensure_started() or not (wav_bytes := encode_wav_bytes(samples, sample_rate=self.sample_rate)):
             return ("", (time.perf_counter() - started) * 1000.0)
@@ -263,16 +290,8 @@ class WarmWhisperServerTranscriber:
         self.last_debug = f"ok warm_whisper lang={self.language} ms={ms:.0f} text={text!r}"
         return (text, ms)
 
-    def finalize_stream(self) -> tuple[str, float]:
-        if not self._chunks:
-            self.last_debug = "empty_buffer"
-            return ("", 0.0)
-        audio = np.concatenate(self._chunks)
-        self._chunks.clear()
-        return self.transcribe_samples(audio)
 
-
-class SherpaQwen3AsrTranscriber:
+class SherpaQwen3AsrTranscriber(_ChunkBufferMixin):
     """Optional Apache-2.0 ``Qwen3-ASR-0.6B`` adapter via lazily imported ``sherpa-onnx`` int8."""
 
     def __init__(
@@ -325,32 +344,14 @@ class SherpaQwen3AsrTranscriber:
     def set_keyterms(self, terms: Sequence[str]) -> None:
         _ = terms
 
-    def start_stream(self) -> None:
-        self._chunks.clear()
-
-    def feed_chunk(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
-        _ = sample_rate
-        if (arr := chunk_to_float32(chunk)).size:
-            self._chunks.append(arr)
-
-    def add_audio(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
-        self.feed_chunk(chunk, sample_rate)
-
-    def stop(self) -> None:
-        self._chunks.clear()
-
     def close(self) -> None:
         self._chunks.clear()
         self._recognizer = None
 
     def transcribe_samples(self, samples: np.ndarray) -> tuple[str, float]:
         started = time.perf_counter()
-        if samples.size < int(self.sample_rate * 0.12):
-            self.last_debug = f"short_audio samples={samples.size}"
-            return ("", (time.perf_counter() - started) * 1000.0)
-        peak = float(np.max(np.abs(samples)))
-        if peak < 1e-6:
-            self.last_debug = f"digital_silence_mic_permission samples={samples.size}"
+        if (err := _validate_non_silent(samples, self.sample_rate)) is not None:
+            self.last_debug = err
             return ("", (time.perf_counter() - started) * 1000.0)
         if (rec := self._ensure_recognizer()) is None:
             return ("", (time.perf_counter() - started) * 1000.0)
@@ -368,14 +369,6 @@ class SherpaQwen3AsrTranscriber:
             return ("", ms)
         self.last_debug = f"ok sherpa_qwen3 ms={ms:.0f} text={text!r}"
         return (text, ms)
-
-    def finalize_stream(self) -> tuple[str, float]:
-        if not self._chunks:
-            self.last_debug = "empty_buffer"
-            return ("", 0.0)
-        audio = np.concatenate(self._chunks)
-        self._chunks.clear()
-        return self.transcribe_samples(audio)
 
 
 class HybridStreamingTranscriber:
@@ -403,6 +396,25 @@ class HybridStreamingTranscriber:
     def get_partial_text(self) -> str:
         return self.streamer.get_partial_text()
 
+    def transcribe_samples(self, samples: np.ndarray) -> tuple[str, float]:
+        """Transcribe a detached float32 buffer via the warm finalizer (or streamer fallback)."""
+        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+        if audio.size == 0:
+            return ("", 0.0)
+        fn: Any = getattr(self.finalizer, "transcribe_samples", None) if self.finalizer is not None else None
+        if callable(fn):
+            fin_res: Any = fn(audio)
+            if fin_res[0]:
+                self.last_debug = f"hybrid_refined ms={float(fin_res[1]):.0f}"
+                return (str(fin_res[0]), float(fin_res[1]))
+        s_fn: Any = getattr(self.streamer, "transcribe_samples", None)
+        if callable(s_fn):
+            res: Any = s_fn(audio)
+            return (str(res[0]), float(res[1]))
+        self.streamer.stop()
+        self.streamer.add_audio(audio, self.sample_rate)
+        return self.streamer.finalize_stream()
+
     def finalize_stream(self) -> tuple[str, float]:
         started = time.perf_counter()
         moonshine_text, moonshine_ms = self.streamer.finalize_stream()
@@ -412,21 +424,20 @@ class HybridStreamingTranscriber:
             if refined:
                 self.last_debug = f"hybrid_refined ms={fin_ms:.0f}"
                 return (refined, fin_ms)
-        total_ms = (time.perf_counter() - started) * 1000.0
         self.last_debug = f"hybrid_moonshine ms={moonshine_ms:.0f}"
-        return (moonshine_text, max(moonshine_ms, total_ms))
+        return (moonshine_text, max(moonshine_ms, (time.perf_counter() - started) * 1000.0))
+
+    def _teardown(self, method: str) -> None:
+        self._raw_chunks.clear()
+        getattr(self.streamer, method)()
+        if self.finalizer is not None and hasattr(self.finalizer, method):
+            getattr(self.finalizer, method)()
 
     def stop(self) -> None:
-        self._raw_chunks.clear()
-        self.streamer.stop()
-        if self.finalizer is not None and hasattr(self.finalizer, "stop"):
-            self.finalizer.stop()
+        self._teardown("stop")
 
     def close(self) -> None:
-        self._raw_chunks.clear()
-        self.streamer.close()
-        if self.finalizer is not None and hasattr(self.finalizer, "close"):
-            self.finalizer.close()
+        self._teardown("close")
 
 
 __all__ = [

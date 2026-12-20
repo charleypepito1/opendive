@@ -17,7 +17,7 @@ from opendive_os import macos_input as _mi
 from opendive_os import smooth_pointer as _sp
 from opendive_os.base import AdapterResult
 from opendive_os.tab_switcher import scroll_viewport
-from opendive_os.windows_apps import ensure_windows_dpi_aware
+from opendive_os.windows_apps import ensure_windows_dpi_aware, monitor_rect_for_point
 
 _LOCK = threading.Lock()
 _LAST_NON_HUD_HWND, _LAST_NON_HUD_APP = 0, ""
@@ -100,10 +100,11 @@ def _get_main_screen_size() -> tuple[float, float] | None:
             return (float(u32.GetSystemMetrics(0)), float(u32.GetSystemMetrics(1)))
     return None
 
-def _resolve_safe_scroll_point(x: float | None, y: float | None, *, region: str | None = None, cursor_pos_fn: Callable[[], tuple[float, float] | None] | None = None, screen_size_fn: Callable[[], tuple[float, float] | None] | None = None, last_agent_click: tuple[float, float] | object | None = _UNSET) -> tuple[float, float] | None:
-    """Return safe scroll coords, honoring explicit region and escaping chrome/flyout popups."""
+def _resolve_safe_scroll_point(x: float | None, y: float | None, *, region: str | None = None, cursor_pos_fn: Callable[[], tuple[float, float] | None] | None = None, screen_size_fn: Callable[[], tuple[float, float] | None] | None = None, last_agent_click: tuple[float, float] | object | None = _UNSET, monitor_rect: tuple[float, float, float, float, float] | None = None) -> tuple[float, float] | None:
+    """Return safe scroll coords, honoring explicit region and multi-monitor DPI-scaled bounds."""
     lac: tuple[float, float] | None = _LAST_AGENT_CLICK_XY if last_agent_click is _UNSET else last_agent_click  # type: ignore[assignment]
-    return _sp.resolve_scroll_target_point(x, y, region=region, cursor_pos_fn=cursor_pos_fn or _get_cursor_pos, screen_size_fn=screen_size_fn or _get_main_screen_size, last_agent_click=lac)
+    mon_fn = monitor_rect_for_point if (monitor_rect is None and screen_size_fn is None and sys.platform == "win32") else None
+    return _sp.resolve_scroll_target_point(x, y, region=region, cursor_pos_fn=cursor_pos_fn or _get_cursor_pos, screen_size_fn=screen_size_fn or _get_main_screen_size, last_agent_click=lac, monitor_rect=monitor_rect, monitor_rect_fn=mon_fn)
 
 def parse_hotkey_combo(combo: str) -> list[str]:
     """Parse a hotkey string into ordered key tokens, preserving literal ``+`` and ``-`` keys."""

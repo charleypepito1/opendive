@@ -170,6 +170,15 @@ class AudioPipelineRunner:
         msg = "Mic returned silence - allow OpenDive in System Settings → Privacy & Security → Microphone" if "digital_silence" in dbg else "Didn't catch that - speak clearly or run `opendive doctor` to check mic"
         self._emit_error("empty-voice", "rejected", msg)
 
+    def _drain_stream_frames(self) -> None:
+        drain_fn: Any = getattr(self.stream, "drain_frames", None)
+        if callable(drain_fn):
+            drained: Any = drain_fn()
+            for near_160, far_160 in drained:
+                if self.daemon.fsm.state not in {DaemonState.ARMED, DaemonState.DICTATING}:
+                    break
+                self.process_frame_pair(near_160, far_160)
+
     def handle_voice_trigger(self, action: str) -> None:
         """Handle explicit tap-toggle or push-to-talk hotkey lifecycle without focus theft."""
         if action == "cancel":
@@ -219,6 +228,7 @@ class AudioPipelineRunner:
                     self.close_mic_if_trigger_only("ptt_release_no_branch")
                 return
             is_dict = self.daemon.fsm.state == DaemonState.DICTATING
+            self._drain_stream_frames()
             if self.daemon.on_event is not None:
                 self.daemon.on_event(StatusUpdateEvent(phase="transcribing", detail="Finishing transcript…"))
             if self.finalizer_worker is not None and isinstance(self.speech_branch, _oa.SpeechBranch):
@@ -227,7 +237,8 @@ class AudioPipelineRunner:
                     if not is_dict:
                         self.close_mic_if_trigger_only("ptt_release")
                     return
-                had_audio = bool(self.speech_branch._speech_active or self.speech_branch._speech_chunks or self.speech_branch._preroll)
+                sb = self.speech_branch
+                had_audio = bool(sb._speech_active or sb._speech_chunks or sb._ptt_raw_chunks or sb._preroll)
                 if had_audio:
                     if self.daemon._armed_trigger is None:
                         self.daemon._armed_trigger = TriggerSource.HOTKEY
@@ -371,17 +382,14 @@ class AudioPipelineRunner:
     def _emit_audio_level(self, frame: np.ndarray) -> None:
         if self.daemon.on_event is None or frame.size == 0:
             return
-        arr = np.asarray(frame, dtype=np.float32)
-        if np.issubdtype(frame.dtype, np.integer):
-            arr = arr / 32768.0
-        peak = float(min(1.0, np.max(np.abs(arr))))
-        rms = float(np.sqrt(np.mean(arr * arr)))
+        arr = np.asarray(frame, dtype=np.float32) / (32768.0 if np.issubdtype(frame.dtype, np.integer) else 1.0)
+        peak, rms = float(min(1.0, np.max(np.abs(arr)))), float(np.sqrt(np.mean(arr * arr)))
         rms_db = 20.0 * math.log10(max(rms, 1e-6))
         spec = np.abs(np.fft.rfft(arr))
         bins = np.array_split(spec[1:], 8) if spec.size > 8 else [spec]
-        bands = [float(min(1.0, np.mean(b) * 0.15)) if b.size else 0.0 for b in bins]
+        bands = [round(float(min(1.0, np.mean(b) * 0.15)), 4) if b.size else 0.0 for b in bins]
         is_speech = rms > 0.015
-        self.daemon.on_event(AudioLevelEvent(rms_db=round(rms_db, 2), peak=round(peak, 4), bands=[round(v, 4) for v in bands], vad_prob=0.8 if is_speech else 0.1, is_speech=is_speech))
+        self.daemon.on_event(AudioLevelEvent(rms_db=round(rms_db, 2), peak=round(peak, 4), bands=bands, vad_prob=0.8 if is_speech else 0.1, is_speech=is_speech))
 
     def _pump_loop(self) -> None:
         assert self.stream is not None

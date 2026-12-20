@@ -255,7 +255,8 @@ async def run_ws_server_loop(
         llama_mgr.ensure_running(wait_s=6.0)
     resolved_client, readiness = _sw.build_live_systemone_client(config), diagnose_router_readiness(config, auto_started=llama_mgr.auto_started)
     loop, shutdown_evt, server_holder = asyncio.get_running_loop(), asyncio.Event(), []
-    micro_acks = create_runtime_micro_acks(config, dry_run=dry_run, no_audio=no_audio)
+    audio_runner_ref: list[AudioPipelineRunner | None] = [None]
+    micro_acks = create_runtime_micro_acks(config, dry_run=dry_run, no_audio=no_audio, audio_runner_ref=audio_runner_ref)
 
     def _on_daemon_event(event: Any) -> None:
         et = getattr(event, "type", "")
@@ -280,7 +281,6 @@ async def run_ws_server_loop(
         browser_bridge.set_state_trigger_handler(bundle.watcher.on_browser_state_trigger)
     agent_loop = LiveAgentLoop(config=config, adapter=resolved_adapter, browser_bridge=browser_bridge, telemetry=lat_logger, win_native_rpc=win_rpc, keyframe_ring=bundle.ring, keyframe_watcher=bundle.watcher, mog_grounder=bundle.mog_grounder, learning_runtime=bundle.learning_runtime, on_event=_on_daemon_event)
     daemon_ref: list[HeadlessDaemon] = []
-    audio_runner_ref: list[AudioPipelineRunner | None] = [None]
 
     def _on_guard_abort(reason: str) -> None:
         if not daemon_ref:
@@ -341,7 +341,7 @@ async def run_ws_server_loop(
                 daemon.handle_mouse_takeover("mouse_override")
             elif event.reason == "hotkey" and daemon.fsm.state in {ev.DaemonState.EXECUTING, ev.DaemonState.ROUTING} and audio_runner_ref[0] is not None:
                 daemon.on_abort("hotkey_barge_in")
-                audio_runner_ref[0].handle_voice_trigger("arm")
+                await asyncio.to_thread(audio_runner_ref[0].handle_voice_trigger, "arm")
             else:
                 daemon.on_abort(event.reason)
                 if audio_runner_ref[0] is not None:
@@ -367,7 +367,7 @@ async def run_ws_server_loop(
             micro_acks.stop()
             last_activity[0] = time.monotonic()
             if audio_runner_ref[0] is not None:
-                audio_runner_ref[0].handle_voice_trigger(event.action)
+                await asyncio.to_thread(audio_runner_ref[0].handle_voice_trigger, event.action)
                 broadcast_runtime_settings()
             elif event.action in {"arm", "toggle"} and daemon.fsm.state == ev.DaemonState.IDLE:
                 daemon.capture_trigger_context(ev.TriggerSource.HOTKEY)

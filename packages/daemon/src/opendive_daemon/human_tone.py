@@ -175,10 +175,39 @@ def format_friendly_error(raw_message: str) -> str:
     return msg
 
 
-def create_runtime_micro_acks(config: OpenDiveConfig, *, dry_run: bool, no_audio: bool) -> MicroAckPlayer:
-    """Create & lazily warm a ``MicroAckPlayer`` (no-op in dry-run/no-audio mode)."""
+def create_runtime_micro_acks(
+    config: OpenDiveConfig,
+    *,
+    dry_run: bool,
+    no_audio: bool,
+    audio_runner_ref: list[Any] | None = None,
+) -> MicroAckPlayer:
+    """Create & lazily warm a ``MicroAckPlayer`` (routing 16 kHz PCM into AEC3 when mic is open)."""
     tts = None if (dry_run or no_audio) else LazyKokoroTts(config.audio)
-    player = MicroAckPlayer(tts=tts, mode=config.overlay.prefs.voice_acks)
+    duplex_play = None
+    duplex_stop = None
+    if audio_runner_ref is not None and tts is not None:
+        def _duplex_play(pcm_16k: Any) -> bool:
+            ar = audio_runner_ref[0] if audio_runner_ref else None
+            stream = getattr(ar, "stream", None) if ar is not None else None
+            if stream is not None and getattr(stream, "is_running", False):
+                return int(stream.enqueue_playback(pcm_16k)) > 0
+            return False
+
+        def _duplex_stop() -> None:
+            ar = audio_runner_ref[0] if audio_runner_ref else None
+            stream = getattr(ar, "stream", None) if ar is not None else None
+            if stream is not None and hasattr(stream, "clear_playback"):
+                stream.clear_playback()
+
+        duplex_play, duplex_stop = _duplex_play, _duplex_stop
+
+    player = MicroAckPlayer(
+        tts=tts,
+        mode=config.overlay.prefs.voice_acks,
+        duplex_playback_fn=duplex_play,
+        duplex_stop_fn=duplex_stop,
+    )
     if tts is not None and config.overlay.prefs.voice_acks == "brief":
         player.warm_cache_async(unload_after=True)
     return player
@@ -191,11 +220,13 @@ def handle_micro_ack_event(player: MicroAckPlayer, event: Any) -> None:
         prefs = getattr(event, "overlay_prefs", None)
         if prefs is not None and getattr(prefs, "voice_acks", None) in {"brief", "text_only", "off"}:
             player.set_mode(prefs.voice_acks)
+    elif et == "blindfold_status":
+        player.set_blindfold(bool(getattr(event, "active", False)))
     elif et == "status_update" and getattr(event, "phase", "") == "thinking":
         player.play("working")
     elif et == "confirm_request" and getattr(event, "risk", "") == "red":
         player.play("confirm")
-    elif et in {"blindfold_status", "hold_state"} and (getattr(event, "active", False) or getattr(event, "held", False)):
+    elif et == "hold_state" and getattr(event, "held", False):
         player.stop()
 
 
