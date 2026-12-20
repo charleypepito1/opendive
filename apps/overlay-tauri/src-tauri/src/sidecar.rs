@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::job_win::{configure_command_process_group, ProcessJobGuard};
+
 /// Default daemon executable name (override via `OPENDIVE_DAEMON_BIN`).
 pub const DEFAULT_DAEMON_BIN: &str = "opendive";
 
@@ -81,6 +83,7 @@ pub struct DaemonSidecar {
     handshake: WsHandshake,
     stdin_pipe: Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
+    job_guard: Mutex<Option<ProcessJobGuard>>,
 }
 
 fn find_venv_daemon_under(root: &Path) -> Option<PathBuf> {
@@ -222,9 +225,12 @@ impl DaemonSidecar {
             cmd.arg("--dry-run");
         }
 
+        configure_command_process_group(&mut cmd);
+
         let mut child = cmd
             .spawn()
             .map_err(|err| format!("failed to spawn OpenDive daemon '{}': {}", bin, err))?;
+        let job_guard = ProcessJobGuard::attach(&child);
 
         let stdin = child
             .stdin
@@ -240,6 +246,7 @@ impl DaemonSidecar {
             Ok(hs) => hs,
             Err(err) => {
                 drop(stdin);
+                job_guard.kill_tree();
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(err);
@@ -264,6 +271,7 @@ impl DaemonSidecar {
             handshake,
             stdin_pipe: Mutex::new(Some(stdin)),
             child: Mutex::new(Some(child)),
+            job_guard: Mutex::new(Some(job_guard)),
         })
     }
 
@@ -287,16 +295,31 @@ impl DaemonSidecar {
         };
 
         let deadline = Instant::now() + Duration::from_millis(SHUTDOWN_GRACE_MS);
+        let mut exited_cleanly = false;
         while Instant::now() < deadline {
             match child.try_wait() {
-                Ok(Some(_)) => return,
+                Ok(Some(_)) => {
+                    exited_cleanly = true;
+                    break;
+                }
                 Ok(None) => thread::sleep(Duration::from_millis(20)),
                 Err(_) => break,
             }
         }
 
-        let _ = child.kill();
-        let _ = child.wait();
+        if let Ok(mut guard_slot) = self.job_guard.lock() {
+            if let Some(guard) = guard_slot.take() {
+                if !exited_cleanly {
+                    guard.kill_tree();
+                }
+                drop(guard);
+            }
+        }
+
+        if !exited_cleanly {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 

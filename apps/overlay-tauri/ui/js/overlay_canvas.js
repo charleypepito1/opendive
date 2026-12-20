@@ -398,7 +398,11 @@ function createOverlay(root, timers) {
           void syncOverlayVisible(true);
         }
         break;
-      case "action_result": finishActions(); break;
+      case "action_result":
+      case "qa_answer":
+      case "confirm_request":
+        finishActions();
+        break;
       case "hold_state":
         if (event.held) finishActions();
         break;
@@ -406,7 +410,7 @@ function createOverlay(root, timers) {
       case "blindfold_status":
         blindfold = event.blindfold_active ?? event.active ?? blindfold;
         if (blindfold) clear();
-        else if (event.state === "IDLE" || event.state === "HELD") finishActions();
+        else if (event.state === "IDLE" || event.state === "HELD" || event.state === "AWAITING_CONFIRM" || event.state === "ARMED") finishActions();
         break;
     }
   }

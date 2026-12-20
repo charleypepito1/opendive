@@ -155,7 +155,7 @@ function createHud(stage, client, timers = window) {
     else if (active) syncWindowSize(barW, barH);
     else if (v34H || feedbackError) syncWindowSize(540, v34H + (feedback ? feedbackError ? 132 : 52 : 0));
     else syncWindowSize(prefs?.isCompact() ? 360 : 524, 52);
-    const needEsc = Boolean(answer || pending || hasPlan || hasSurface || command || v34H > 0 || state === "ARMED" || (state !== "IDLE" && !finished));
+    const needEsc = Boolean(answer || pending || hasPlan || hasSurface || state === "ARMED");
     if (needEsc !== lastEscHook) { lastEscHook = needEsc; callTauri("set_escape_dismiss", { active: needEsc }); }
   }
 
@@ -260,9 +260,9 @@ function createHud(stage, client, timers = window) {
         state = event.state; finished = false; lastEsc = -Infinity;
         if (state !== "AWAITING_CONFIRM") clearConfirm();
         if (state !== "HELD") planCtrl?.clearHold();
-        if (state === "EXECUTING") planCtrl?.clearPlan();
+        if (state !== "AWAITING_CONFIRM" && state !== "HELD") planCtrl?.clearPlan();
         if (!wasWorking || (state !== "ROUTING" && state !== "EXECUTING")) clearProgress();
-        if (state !== "IDLE") answer = feedback = false;
+        if (state !== "IDLE") { answer = feedback = false; surfaceCtrl?.dismiss(true); }
         if (state === "ROUTING" || state === "EXECUTING") command = false;
         if (state === "IDLE" || state === "ARMED") {
           partial = false; phaseLabel = "";

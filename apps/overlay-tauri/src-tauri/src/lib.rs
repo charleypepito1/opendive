@@ -14,6 +14,7 @@ pub mod capture_win;
 pub mod dxgi_diff_win;
 mod hotkey_util;
 pub mod hud_pos;
+pub mod job_win;
 pub mod native_rpc_win;
 pub mod ocr_win;
 pub mod panel_macos;
@@ -61,6 +62,7 @@ pub const GLOBAL_HOTKEY_CONFLICT_EVENT: &str = "hotkey-conflict";
 pub const HUD_ESCAPE_EVENT: &str = "hud-escape";
 
 const PTT_HOLD_THRESHOLD_MS: u128 = 250;
+pub const HOTKEY_STALE_MS: u128 = 15_000;
 const HUD_PILL_WIDTH: f64 = 160.0;
 const HUD_PILL_HEIGHT: f64 = 28.0;
 
@@ -189,9 +191,7 @@ pub mod commands {
 
         let _ = app.emit_to(HUD_PILL_LABEL, "sidecar-restarted", ());
         let _ = app.emit_to(OVERLAY_CANVAS_LABEL, "sidecar-restarted", ());
-        if let Some(win) = app.get_webview_window(SETUP_WINDOW_LABEL) {
-            let _ = win.close();
-        }
+        if let Some(win) = app.get_webview_window(SETUP_WINDOW_LABEL) { let _ = win.close(); }
         let _ = show_hud_panel(&app, true);
         let _ = app.emit_to(HUD_PILL_LABEL, "tray-show-hud", ());
         Ok(())
@@ -203,23 +203,17 @@ pub(crate) fn position_hud_pill(app: &AppHandle, width: f64, height: f64) -> Res
 }
 
 fn configure_window_geometry(app: &AppHandle) -> Result<(), String> {
-    let canvas = app
-        .get_webview_window(OVERLAY_CANVAS_LABEL)
+    let canvas = app.get_webview_window(OVERLAY_CANVAS_LABEL)
         .ok_or_else(|| format!("missing window '{}'", OVERLAY_CANVAS_LABEL))?;
-
     // Hard invariant: overlay-canvas is ALWAYS click-through.
-    canvas
-        .set_ignore_cursor_events(true)
+    canvas.set_ignore_cursor_events(true)
         .map_err(|err| format!("failed to lock overlay-canvas click-through: {}", err))?;
-
     if let Ok(Some(monitor)) = app.primary_monitor() {
-        let size = *monitor.size();
-        let pos = *monitor.position();
+        let (size, pos) = (*monitor.size(), *monitor.position());
         let _ = canvas.set_position(PhysicalPosition::new(pos.x, pos.y));
         let _ = canvas.set_size(PhysicalSize::new(size.width, size.height));
     }
-    position_hud_pill(app, HUD_PILL_WIDTH, HUD_PILL_HEIGHT)?;
-    Ok(())
+    position_hud_pill(app, HUD_PILL_WIDTH, HUD_PILL_HEIGHT)
 }
 
 pub(crate) fn resolve_browser_token_dir() -> Option<PathBuf> {
@@ -308,6 +302,9 @@ fn resolve_global_hotkey() -> (String, Shortcut) {
     (GLOBAL_HOTKEY_LABEL.to_string(), default_global_shortcut())
 }
 
+/// Return `true` when no press is latched or a missed `Released` event has gone stale.
+pub fn should_accept_hotkey_press(prev_elapsed_ms: Option<u128>) -> bool { prev_elapsed_ms.map_or(true, |ms| ms >= HOTKEY_STALE_MS) }
+
 fn register_global_hotkey(app: &AppHandle) -> Result<(), (String, String)> {
     let (hotkey_label, shortcut) = resolve_global_hotkey();
     let pressed_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
@@ -316,7 +313,7 @@ fn register_global_hotkey(app: &AppHandle) -> Result<(), (String, String)> {
             match event.state {
                 ShortcutState::Pressed => {
                     if let Ok(mut guard) = pressed_at.lock() {
-                        if guard.is_none() {
+                        if should_accept_hotkey_press(guard.map(|t| t.elapsed().as_millis())) {
                             *guard = Some(Instant::now());
                             let _ = show_hud_panel(app_handle, false);
                             let _ = app_handle.emit_to(HUD_PILL_LABEL, GLOBAL_HOTKEY_EVENT, "pressed");
@@ -420,6 +417,8 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            let _ = set_global_escape_dismiss(app_handle, false);
+            hud_pos::stop_follow_cursor_loop(app_handle);
             tray::teardown_tray(app_handle);
             if let Some(rpc) = app_handle.try_state::<NativeRpcState>() { rpc.shutdown(); }
             if let Some(sidecar) = app_handle.try_state::<SidecarState>() { sidecar.shutdown(); }
@@ -436,5 +435,10 @@ mod tests {
         assert!(parse_global_hotkey("Option+Space").is_some() && parse_global_hotkey("Space").is_none());
         let win_sc = parse_global_hotkey("Win+Alt+Space").expect("Win+Alt+Space should parse");
         assert_eq!(win_sc, Shortcut::new(Some(Modifiers::SUPER | Modifiers::ALT), Code::Space));
+    }
+    #[test]
+    fn hotkey_press_recovers_after_stale_release() {
+        assert!(should_accept_hotkey_press(None) && !should_accept_hotkey_press(Some(100)));
+        assert!(!should_accept_hotkey_press(Some(HOTKEY_STALE_MS - 1)) && should_accept_hotkey_press(Some(16_000)));
     }
 }

@@ -312,11 +312,11 @@ function createSurfaceCardController(stage, onChange = () => {}) {
     }
   }
 
-  function dismiss() {
+  function dismiss(silent = false) {
     if (!activeCard) return false;
     activeCard = null;
     if (previewEl) previewEl.hidden = true;
-    onChange();
+    if (!silent) onChange();
     return true;
   }
 

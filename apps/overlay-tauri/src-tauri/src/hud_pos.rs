@@ -1,11 +1,11 @@
 //! Multi-anchor, custom `(x, y)`, and smooth follow-cursor positioning for `hud-pill`.
 
 use std::fs;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager};
+use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition};
 
 use crate::hotkey_util::resolve_config_toml_path;
 use crate::panel_macos::HUD_PILL_LABEL;
@@ -18,6 +18,16 @@ const FOLLOW_OFFSET_Y: f64 = 20.0;
 const FOLLOW_LERP: f64 = 0.28;
 const FOLLOW_INTERVAL_MS: u64 = 33;
 
+/// Monitor bounds in physical pixels plus DPI scale factor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhysicalMonitor {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct HudAnchorPref {
     pub anchor: String,
@@ -29,64 +39,67 @@ pub struct HudAnchorPref {
 
 impl Default for HudAnchorPref {
     fn default() -> Self {
-        Self {
-            anchor: "auto".to_string(),
-            custom_x: None,
-            custom_y: None,
-            last_w: 160.0,
-            last_h: 28.0,
-        }
+        Self { anchor: "auto".to_string(), custom_x: None, custom_y: None, last_w: 160.0, last_h: 28.0 }
     }
 }
 
 pub struct HudAnchorState {
     pub pref: Mutex<HudAnchorPref>,
-    pub follow_running: Arc<AtomicBool>,
+    /// Monotonic generation counter: even = stopped, odd = active follow-cursor thread generation.
+    pub follow_gen: Arc<AtomicU64>,
 }
 
 impl Default for HudAnchorState {
     fn default() -> Self {
-        Self {
-            pref: Mutex::new(load_initial_anchor_pref()),
-            follow_running: Arc::new(AtomicBool::new(false)),
+        Self { pref: Mutex::new(load_initial_anchor_pref()), follow_gen: Arc::new(AtomicU64::new(0)) }
+    }
+}
+
+/// Claim a new active (odd) generation if no follow-cursor thread is currently running.
+pub fn start_follow_gen(gen: &AtomicU64) -> Option<u64> {
+    let mut cur = gen.load(Ordering::SeqCst);
+    loop {
+        if cur % 2 == 1 { return None; }
+        match gen.compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return Some(cur + 1),
+            Err(actual) => cur = actual,
         }
     }
+}
+
+/// Advance the generation counter to a strictly higher stopped (even) value.
+pub fn stop_follow_gen(gen: &AtomicU64) -> u64 {
+    let mut cur = gen.load(Ordering::SeqCst);
+    loop {
+        let next = if cur % 2 == 1 { cur + 1 } else { cur + 2 };
+        match gen.compare_exchange(cur, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return next,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+/// Signal any active follow-cursor thread to exit immediately (called on anchor change and app exit).
+pub fn stop_follow_cursor_loop(app: &AppHandle) {
+    if let Some(st) = app.try_state::<HudAnchorState>() { let _ = stop_follow_gen(&st.follow_gen); }
 }
 
 pub fn parse_overlay_prefs_toml(toml_text: &str) -> (String, Option<f64>, Option<f64>) {
     let (mut in_prefs, mut anchor, mut x, mut y) = (false, "auto".to_string(), None, None);
     for raw in toml_text.lines() {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            in_prefs = line == "[overlay.prefs]";
-            continue;
-        }
-        if !in_prefs {
-            continue;
-        }
+        if line.is_empty() || line.starts_with('#') { continue; }
+        if line.starts_with('[') && line.ends_with(']') { in_prefs = line == "[overlay.prefs]"; continue; }
+        if !in_prefs { continue; }
         let Some((k, v)) = line.split_once('=') else { continue; };
-        let key = k.trim();
-        let val = v.trim();
+        let (key, val) = (k.trim(), v.trim());
         match key {
             "hud_anchor" => {
                 let cleaned = val.trim_matches(|c| c == '"' || c == '\'').trim();
-                if !cleaned.is_empty() {
-                    anchor = cleaned.to_string();
-                }
+                if !cleaned.is_empty() { anchor = cleaned.to_string(); }
             }
-            "hud_x" => {
-                if let Ok(n) = val.parse::<f64>() {
-                    if n.is_finite() { x = Some(n); }
-                }
-            }
-            "hud_y" => {
-                if let Ok(n) = val.parse::<f64>() {
-                    if n.is_finite() { y = Some(n); }
-                }
-            }
+            "hud_x" => { if let Ok(n) = val.parse::<f64>() { if n.is_finite() { x = Some(n); } } }
+            "hud_y" => { if let Ok(n) = val.parse::<f64>() { if n.is_finite() { y = Some(n); } } }
             _ => {}
         }
     }
@@ -98,16 +111,14 @@ fn load_initial_anchor_pref() -> HudAnchorPref {
     if let Some(path) = resolve_config_toml_path() {
         if let Ok(text) = fs::read_to_string(path) {
             let (anchor, cx, cy) = parse_overlay_prefs_toml(&text);
-            pref.anchor = anchor;
-            pref.custom_x = cx;
-            pref.custom_y = cy;
+            pref.anchor = anchor; pref.custom_x = cx; pref.custom_y = cy;
         }
     }
     pref
 }
 
 #[cfg(target_os = "macos")]
-pub fn get_os_cursor_logical() -> Option<(f64, f64)> {
+fn get_os_cursor_macos_logical() -> Option<(f64, f64)> {
     #[repr(C)]
     struct CGPoint { x: f64, y: f64 }
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -118,9 +129,7 @@ pub fn get_os_cursor_logical() -> Option<(f64, f64)> {
     }
     unsafe {
         let ev = CGEventCreate(std::ptr::null());
-        if ev.is_null() {
-            return None;
-        }
+        if ev.is_null() { return None; }
         let pt = CGEventGetLocation(ev);
         CFRelease(ev);
         if pt.x.is_finite() && pt.y.is_finite() { Some((pt.x, pt.y)) } else { None }
@@ -128,32 +137,47 @@ pub fn get_os_cursor_logical() -> Option<(f64, f64)> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn get_os_cursor_logical() -> Option<(f64, f64)> {
+fn get_os_cursor_physical_for(_monitors: &[PhysicalMonitor]) -> Option<(f64, f64)> {
     use windows::Win32::Foundation::POINT;
-    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
-    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
-
     unsafe {
         let mut pt = POINT::default();
-        if GetCursorPos(&mut pt).is_err() {
-            return None;
-        }
-        let mut scale = 1.0_f64;
-        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        if !hmon.is_invalid() {
-            let (mut dpi_x, mut dpi_y) = (96_u32, 96_u32);
-            if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() && dpi_x >= 96 {
-                scale = (dpi_x as f64) / 96.0;
-            }
-        }
-        Some(((pt.x as f64) / scale, (pt.y as f64) / scale))
+        GetCursorPos(&mut pt).ok().map(|()| (pt.x as f64, pt.y as f64))
     }
 }
 
+#[cfg(target_os = "macos")]
+fn get_os_cursor_physical_for(monitors: &[PhysicalMonitor]) -> Option<(f64, f64)> {
+    let (lx, ly) = get_os_cursor_macos_logical()?;
+    let scale = select_monitor_logical(monitors, Some((lx, ly))).map(|m| m.scale.max(1.0)).unwrap_or(1.0);
+    Some((lx * scale, ly * scale))
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn get_os_cursor_logical() -> Option<(f64, f64)> {
-    None
+fn get_os_cursor_physical_for(_monitors: &[PhysicalMonitor]) -> Option<(f64, f64)> { None }
+
+/// Hit-test a physical cursor point against monitors in physical pixel coordinates.
+pub fn select_monitor_physical(monitors: &[PhysicalMonitor], pt: Option<(f64, f64)>) -> Option<PhysicalMonitor> {
+    if let Some((px, py)) = pt {
+        if let Some(&m) = monitors.iter().find(|m| px >= m.x && px < m.x + m.width && py >= m.y && py < m.y + m.height) { return Some(m); }
+        if let Some(&m) = monitors.iter().find(|m| px >= m.x && px <= m.x + m.width && py >= m.y && py <= m.y + m.height) { return Some(m); }
+    }
+    monitors.first().copied()
+}
+
+/// Hit-test a logical point against monitors converted by each monitor's scale factor.
+pub fn select_monitor_logical(monitors: &[PhysicalMonitor], pt: Option<(f64, f64)>) -> Option<PhysicalMonitor> {
+    if let Some((lx, ly)) = pt {
+        let contains = |m: &&PhysicalMonitor, closed: bool| {
+            let s = m.scale.max(1.0);
+            let (mx, my, mw, mh) = (m.x / s, m.y / s, m.width / s, m.height / s);
+            if closed { lx >= mx && lx <= mx + mw && ly >= my && ly <= my + mh }
+            else { lx >= mx && lx < mx + mw && ly >= my && ly < my + mh }
+        };
+        if let Some(&m) = monitors.iter().find(|m| contains(m, false)) { return Some(m); }
+        if let Some(&m) = monitors.iter().find(|m| contains(m, true)) { return Some(m); }
+    }
+    monitors.first().copied()
 }
 
 /// Compute offset logical `(x, y, dock)` beside the live cursor without clipping monitor edges.
@@ -214,44 +238,62 @@ pub fn compute_hud_origin(
     }
 }
 
-fn pick_monitor_rect(app: &AppHandle, point_x: Option<f64>, point_y: Option<f64>) -> Option<(f64, f64, f64, f64)> {
-    if let (Some(cx), Some(cy)) = (point_x, point_y) {
-        if let Ok(monitors) = app.available_monitors() {
-            for mon in monitors {
-                let (pos, size, scale) = (*mon.position(), *mon.size(), mon.scale_factor().max(1.0));
-                let (mx, my, mw, mh) = (pos.x as f64 / scale, pos.y as f64 / scale, size.width as f64 / scale, size.height as f64 / scale);
-                if cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh {
-                    return Some((mx, my, mw, mh));
-                }
-            }
-        }
+/// Compute physical HUD origin `(phys_x, phys_y, logical_x, logical_y, dock)` on `mon`
+/// using monitor-local logical coordinates scaled by `mon.scale`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_hud_physical_origin(
+    mon: PhysicalMonitor, w_log: f64, h_log: f64, anchor: &str,
+    cursor_phys: Option<(f64, f64)>, custom_log: Option<(f64, f64)>, is_macos: bool,
+) -> (i32, i32, f64, f64, &'static str) {
+    let scale = mon.scale.max(1.0);
+    let (mon_w_log, mon_h_log) = (mon.width / scale, mon.height / scale);
+    let local_pt = match anchor {
+        "follow_cursor" => cursor_phys.map(|(px, py)| ((px - mon.x) / scale, (py - mon.y) / scale)),
+        "custom" => custom_log.map(|(lx, ly)| (lx - mon.x / scale, ly - mon.y / scale)),
+        _ => None,
+    };
+    let (local_lx, local_ly, dock) = compute_hud_origin(
+        0.0, 0.0, mon_w_log, mon_h_log, w_log, h_log, anchor,
+        local_pt.map(|p| p.0), local_pt.map(|p| p.1), is_macos,
+    );
+    let phys_x = (mon.x + local_lx * scale).round() as i32;
+    let phys_y = (mon.y + local_ly * scale).round() as i32;
+    (phys_x, phys_y, mon.x / scale + local_lx, mon.y / scale + local_ly, dock)
+}
+
+fn collect_physical_monitors(app: &AppHandle) -> Vec<PhysicalMonitor> {
+    let to_mon = |mon: tauri::Monitor| {
+        let (pos, size, scale) = (*mon.position(), *mon.size(), mon.scale_factor().max(1.0));
+        PhysicalMonitor { x: pos.x as f64, y: pos.y as f64, width: size.width as f64, height: size.height as f64, scale }
+    };
+    let mut out: Vec<PhysicalMonitor> = app.available_monitors().map(|v| v.into_iter().map(to_mon).collect()).unwrap_or_default();
+    if out.is_empty() {
+        if let Ok(Some(mon)) = app.primary_monitor() { out.push(to_mon(mon)); }
     }
-    let mon = app.primary_monitor().ok()??;
-    let (pos, size, scale) = (*mon.position(), *mon.size(), mon.scale_factor().max(1.0));
-    Some((pos.x as f64 / scale, pos.y as f64 / scale, size.width as f64 / scale, size.height as f64 / scale))
+    out
 }
 
 fn ensure_follow_cursor_loop(app: &AppHandle) {
     let Some(st) = app.try_state::<HudAnchorState>() else { return; };
-    if st.follow_running.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let flag = Arc::clone(&st.follow_running);
+    let Some(my_gen) = start_follow_gen(&st.follow_gen) else { return; };
+    let gen = Arc::clone(&st.follow_gen);
     let handle = app.clone();
     std::thread::spawn(move || {
         let mut smooth: Option<(f64, f64)> = None;
-        while flag.load(Ordering::SeqCst) {
+        while gen.load(Ordering::SeqCst) == my_gen {
             let (is_follow, w, h) = handle.try_state::<HudAnchorState>()
                 .and_then(|s| s.pref.lock().ok().map(|g| (g.anchor == "follow_cursor", g.last_w, g.last_h)))
                 .unwrap_or((false, 160.0, 28.0));
-            if !is_follow {
-                break;
-            }
+            if !is_follow { break; }
             // Hold expanded cards steady so users can click Dismiss/Approve/type without chasing them.
             if h <= 90.0 {
-                if let Some((cx, cy)) = get_os_cursor_logical() {
-                    if let Some((mx, my, mw, mh)) = pick_monitor_rect(&handle, Some(cx), Some(cy)) {
-                        let (tx, ty, _) = compute_follow_origin(mx, my, mw, mh, w, h, cx, cy, cfg!(target_os = "macos"));
+                let monitors = collect_physical_monitors(&handle);
+                if let Some((cx, cy)) = get_os_cursor_physical_for(&monitors) {
+                    if let Some(mon) = select_monitor_physical(&monitors, Some((cx, cy))) {
+                        let (tx_i, ty_i, _, _, _) = compute_hud_physical_origin(
+                            mon, w, h, "follow_cursor", Some((cx, cy)), None, cfg!(target_os = "macos"),
+                        );
+                        let (tx, ty) = (tx_i as f64, ty_i as f64);
                         let (nx, ny) = match smooth {
                             Some((sx, sy)) => (sx + (tx - sx) * FOLLOW_LERP, sy + (ty - sy) * FOLLOW_LERP),
                             None => (tx, ty),
@@ -259,45 +301,47 @@ fn ensure_follow_cursor_loop(app: &AppHandle) {
                         let moved = smooth.map(|(sx, sy)| (nx - sx).abs() > 0.4 || (ny - sy).abs() > 0.4).unwrap_or(true);
                         smooth = Some((nx, ny));
                         if moved {
-                            if let Some(hud) = handle.get_webview_window(HUD_PILL_LABEL) {
-                                let _ = hud.set_position(LogicalPosition::new(nx, ny));
-                            }
+                            let (main_handle, main_gen) = (handle.clone(), Arc::clone(&gen));
+                            let (px, py) = (nx.round() as i32, ny.round() as i32);
+                            let _ = handle.run_on_main_thread(move || {
+                                if main_gen.load(Ordering::SeqCst) != my_gen { return; }
+                                if let Some(hud) = main_handle.get_webview_window(HUD_PILL_LABEL) {
+                                    let _ = hud.set_position(PhysicalPosition::new(px, py));
+                                }
+                            });
                         }
                     }
                 }
             }
             std::thread::sleep(Duration::from_millis(FOLLOW_INTERVAL_MS));
         }
-        flag.store(false, Ordering::SeqCst);
+        let _ = gen.compare_exchange(my_gen, my_gen + 1, Ordering::SeqCst, Ordering::SeqCst);
     });
 }
 
 pub fn position_hud_pill(app: &AppHandle, width: f64, height: f64) -> Result<serde_json::Value, String> {
     let hud = app.get_webview_window(HUD_PILL_LABEL).ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
     let (clamped_w, clamped_h) = (width.clamp(32.0, 620.0), height.clamp(24.0, 440.0));
-    let (anchor, mut cx, mut cy) = if let Some(st) = app.try_state::<HudAnchorState>() {
-        if let Ok(mut g) = st.pref.lock() {
-            g.last_w = clamped_w;
-            g.last_h = clamped_h;
-            (g.anchor.clone(), g.custom_x, g.custom_y)
-        } else {
-            ("auto".to_string(), None, None)
-        }
-    } else {
-        ("auto".to_string(), None, None)
-    };
-    if anchor == "follow_cursor" {
-        if let Some((px, py)) = get_os_cursor_logical() {
-            cx = Some(px);
-            cy = Some(py);
-        }
+    let (anchor, cx, cy) = app.try_state::<HudAnchorState>()
+        .and_then(|st| st.pref.lock().ok().map(|mut g| { g.last_w = clamped_w; g.last_h = clamped_h; (g.anchor.clone(), g.custom_x, g.custom_y) }))
+        .unwrap_or_else(|| ("auto".to_string(), None, None));
+    let monitors = collect_physical_monitors(app);
+    let cursor_phys = if anchor == "follow_cursor" {
         ensure_follow_cursor_loop(app);
-    }
+        get_os_cursor_physical_for(&monitors)
+    } else { None };
+    let custom_log = cx.zip(cy);
     let _ = hud.set_size(LogicalSize::new(clamped_w, clamped_h));
-    if let Some((mx, my, mw, mh)) = pick_monitor_rect(app, cx, cy) {
-        let is_macos = cfg!(target_os = "macos");
-        let (lx, ly, dock) = compute_hud_origin(mx, my, mw, mh, clamped_w, clamped_h, &anchor, cx, cy, is_macos);
-        let _ = hud.set_position(LogicalPosition::new(lx, ly));
+    let chosen = match anchor.as_str() {
+        "follow_cursor" => select_monitor_physical(&monitors, cursor_phys),
+        "custom" => select_monitor_logical(&monitors, custom_log),
+        _ => monitors.first().copied(),
+    };
+    if let Some(mon) = chosen {
+        let (phys_x, phys_y, lx, ly, dock) = compute_hud_physical_origin(
+            mon, clamped_w, clamped_h, &anchor, cursor_phys, custom_log, cfg!(target_os = "macos"),
+        );
+        let _ = hud.set_position(PhysicalPosition::new(phys_x, phys_y));
         return Ok(serde_json::json!({ "x": lx, "y": ly, "dock": dock, "anchor": anchor }));
     }
     Ok(serde_json::json!({ "x": 0.0, "y": 0.0, "dock": if cfg!(target_os = "macos") { "top" } else { "bottom" }, "anchor": anchor }))
@@ -305,20 +349,12 @@ pub fn position_hud_pill(app: &AppHandle, width: f64, height: f64) -> Result<ser
 
 pub fn set_hud_anchor(app: &AppHandle, anchor: String, x: Option<f64>, y: Option<f64>) -> Result<serde_json::Value, String> {
     let (w, h) = if let Some(st) = app.try_state::<HudAnchorState>() {
-        if anchor != "follow_cursor" {
-            st.follow_running.store(false, Ordering::SeqCst);
-        }
+        if anchor != "follow_cursor" { let _ = stop_follow_gen(&st.follow_gen); }
         if let Ok(mut g) = st.pref.lock() {
-            g.anchor = anchor;
-            g.custom_x = x.filter(|v| v.is_finite());
-            g.custom_y = y.filter(|v| v.is_finite());
+            g.anchor = anchor; g.custom_x = x.filter(|v| v.is_finite()); g.custom_y = y.filter(|v| v.is_finite());
             (g.last_w, g.last_h)
-        } else {
-            (160.0, 28.0)
-        }
-    } else {
-        (160.0, 28.0)
-    };
+        } else { (160.0, 28.0) }
+    } else { (160.0, 28.0) };
     position_hud_pill(app, w, h)
 }
 
@@ -331,7 +367,6 @@ mod tests {
         let (x_top, y_top, dock_top) = compute_hud_origin(0.0, 0.0, 1440.0, 900.0, 540.0, 280.0, "custom", Some(1400.0), Some(120.0), true);
         assert_eq!(dock_top, "top");
         assert!(x_top + 540.0 <= 1440.0 && y_top >= 0.0);
-
         let (x_bot, y_bot, dock_bot) = compute_hud_origin(0.0, 0.0, 1440.0, 900.0, 540.0, 280.0, "custom", Some(700.0), Some(820.0), false);
         assert_eq!(dock_bot, "bottom");
         assert!(x_bot >= 16.0 && y_bot + 280.0 <= 900.0 - WIN_BOTTOM_MARGIN + 0.1);
@@ -347,11 +382,32 @@ mod tests {
     }
 
     #[test]
+    fn mixed_dpi_dual_monitor_selects_monitor_2_in_physical_pixels() {
+        let mon1 = PhysicalMonitor { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0, scale: 1.0 };
+        let mon2 = PhysicalMonitor { x: 1920.0, y: 0.0, width: 2560.0, height: 1440.0, scale: 1.5 };
+        let picked = select_monitor_physical(&[mon1, mon2], Some((2200.0, 300.0))).expect("monitor 2");
+        assert_eq!(picked, mon2);
+        let (phys_x, phys_y, _, _, dock) = compute_hud_physical_origin(picked, 160.0, 28.0, "follow_cursor", Some((2200.0, 300.0)), None, false);
+        assert_eq!(dock, "top");
+        assert!((1920..4480).contains(&phys_x) && (0..1440).contains(&phys_y));
+    }
+
+    #[test]
+    fn follow_gen_rapid_toggle_cancels_prior_generation_without_duplicates() {
+        let gen = AtomicU64::new(0);
+        let g1 = start_follow_gen(&gen).expect("first start");
+        assert_eq!(g1, 1);
+        assert_eq!(start_follow_gen(&gen), None);
+        assert_eq!(stop_follow_gen(&gen), 2);
+        let g2 = start_follow_gen(&gen).expect("rapid re-start");
+        assert_eq!(g2, 3);
+        assert_ne!(gen.load(Ordering::SeqCst), g1);
+        assert_eq!(stop_follow_gen(&gen), 4);
+    }
+
+    #[test]
     fn parses_overlay_prefs_toml_block() {
         let raw = "[overlay]\nglobal_hotkey = \"Option+Space\"\n\n[overlay.prefs]\nhud_anchor = \"follow_cursor\"\nhud_x = 640.5\nhud_y = 320.0\n";
-        let (a, x, y) = parse_overlay_prefs_toml(raw);
-        assert_eq!(a, "follow_cursor");
-        assert_eq!(x, Some(640.5));
-        assert_eq!(y, Some(320.0));
+        assert_eq!(parse_overlay_prefs_toml(raw), ("follow_cursor".to_string(), Some(640.5), Some(320.0)));
     }
 }

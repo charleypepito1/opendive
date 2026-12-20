@@ -192,24 +192,33 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
+pub const ERROR_ACCESS_DENIED: u32 = 5;
+pub const ERROR_ALREADY_EXISTS: u32 = 183;
+
+/// Return `false` when `CreateMutexW` reports another instance owns the mutex
+/// (`ERROR_ALREADY_EXISTS`, or `ERROR_ACCESS_DENIED` on an elevated owner).
+pub fn classify_mutex_result(is_null: bool, last_error: u32) -> bool {
+    if last_error == ERROR_ALREADY_EXISTS {
+        return false;
+    }
+    !(is_null && last_error == ERROR_ACCESS_DENIED)
+}
+
 /// Acquire a per-user Windows named mutex; returns `None` when another live instance already owns it.
 pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     #[cfg(target_os = "windows")]
     {
-        const ERROR_ALREADY_EXISTS: u32 = 183;
         let wide: Vec<u16> = "Local\\OpenDiveOverlaySingleInstance"
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
         unsafe {
             let handle = CreateMutexW(std::ptr::null(), 0, wide.as_ptr());
-            if handle.is_null() {
-                return Some(SingleInstanceGuard {
-                    handle: std::ptr::null_mut(),
-                });
-            }
-            if GetLastError() == ERROR_ALREADY_EXISTS {
-                CloseHandle(handle);
+            let last_error = GetLastError();
+            if !classify_mutex_result(handle.is_null(), last_error) {
+                if !handle.is_null() {
+                    CloseHandle(handle);
+                }
                 return None;
             }
             return Some(SingleInstanceGuard { handle });
@@ -218,5 +227,19 @@ pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     #[cfg(not(target_os = "windows"))]
     {
         Some(SingleInstanceGuard {})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_mutex_result_rejects_access_denied_and_already_exists() {
+        assert!(!classify_mutex_result(true, ERROR_ACCESS_DENIED));
+        assert!(!classify_mutex_result(false, ERROR_ALREADY_EXISTS));
+        assert!(!classify_mutex_result(true, ERROR_ALREADY_EXISTS));
+        assert!(classify_mutex_result(false, 0));
+        assert!(classify_mutex_result(true, 0));
     }
 }
