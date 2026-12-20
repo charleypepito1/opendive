@@ -753,6 +753,15 @@
           "title": "Hud Scale",
           "type": "number"
         },
+        "hud_theme": {
+          "default": "orb",
+          "enum": [
+            "orb",
+            "rail"
+          ],
+          "title": "Hud Theme",
+          "type": "string"
+        },
         "hud_x": {
           "anyOf": [
             {

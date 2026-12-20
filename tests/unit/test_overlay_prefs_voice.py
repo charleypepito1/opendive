@@ -104,6 +104,12 @@ def test_parse_hud_forms_follow_cursor_and_cursor_shapes() -> None:
     cur_big_dot = parse_overlay_pref_command("make your cursor bigger and change it to a dot", base)
     assert cur_big_dot is not None and cur_big_dot[0].cursor_scale == 1.35 and cur_big_dot[0].cursor_shape == "dot"
 
+    rail_theme = parse_overlay_pref_command("switch to precision rail", base)
+    assert rail_theme is not None and rail_theme[0].hud_theme == "rail"
+
+    orb_theme = parse_overlay_pref_command("switch to companion orb", rail_theme[0])
+    assert orb_theme is not None and orb_theme[0].hud_theme == "orb"
+
 
 def test_unrelated_desktop_commands_do_not_trigger_overlay_prefs() -> None:
     base = OverlayPrefs()

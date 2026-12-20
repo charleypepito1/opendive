@@ -82,6 +82,7 @@ from opendive_protocol.overlay_prefs import (
     CursorShape,
     HudAnchor,
     HudForm,
+    HudTheme,
     OverlayPrefs,
     VoiceAckMode,
 )
@@ -124,6 +125,7 @@ __all__ = [
     "HudAnchor",
     "HudFocusChangedEvent",
     "HudForm",
+    "HudTheme",
     "KeyframeMemoryConfig",
     "MacroDecisionEvent",
     "MacroDefinition",

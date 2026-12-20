@@ -1,15 +1,16 @@
 // Shared by the Tauri window and the offline player. Only the host owns a socket.
 function createHud(stage, client, timers = window) {
   const states = {
-    IDLE: "", ARMED: "Listening", ROUTING: "Routing", EXECUTING: "Working",
+    IDLE: "", ARMED: "Listening", ROUTING: "Thinking", EXECUTING: "On it",
     AWAITING_CONFIRM: "Waiting for confirmation", HELD: "On hold", DICTATING: "Dictating",
   };
   const sources = { ax: "Accessibility", dom: "DOM", vision: "Vision", general: "General" };
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const reduced = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : { matches: true };
   const $ = id => stage.querySelector("#" + id);
   const { OpenDivePlanCard: planMod, OpenDiveA2uiCards: a2uiMod, OpenDiveV34Surfaces: v34Mod } =
     typeof globalThis !== "undefined" ? globalThis : window;
-  const ua = navigator.platform || navigator.userAgent || "", isMac = /mac/i.test(ua), isWin = /win/i.test(ua);
+  const ua = typeof navigator === "undefined" ? "" : navigator.platform || navigator.userAgent || "";
+  const isMac = /mac/i.test(ua), isWin = /win/i.test(ua);
   const modKey = isMac ? "⌘D" : "Click";
   let globalHotkeyHint = isMac ? "⌥Space" : (isWin ? "Win+Alt+Space" : "Ctrl+Space");
   if (!isMac && stage.dataset) stage.dataset.dock = "bottom";
@@ -18,9 +19,11 @@ function createHud(stage, client, timers = window) {
   stage.innerHTML = `
     <button id="btn-command" aria-label="Type a command" aria-keyshortcuts="Meta+D Control+D"><span><kbd id="hotkey-hint">${globalHotkeyHint}</kbd><kbd>${modKey}</kbd></span></button>
     <div id="hud-pill" class="hud-strip" role="status" hidden>
+      <canvas id="companion-orb" aria-hidden="true" hidden></canvas>
       <canvas id="voice-trace" aria-hidden="true"></canvas><canvas id="work-trace" aria-hidden="true"></canvas>
-      <b id="state-label"></b><span id="transcript-text"></span><code id="step-count"></code>
-      <button id="btn-abort">Stop <kbd>Esc×2</kbd></button>
+      <div class="hud-copy"><b id="state-label"></b><span id="transcript-text"></span></div>
+      <code id="step-count"></code><time id="listen-elapsed" aria-hidden="true" hidden></time>
+      <button id="btn-abort" aria-label="Stop" title="Stop"><kbd>Esc×2</kbd></button>
     </div>
     <div id="result" class="hud-strip" role="status" hidden><div id="result-heard" hidden></div><div class="result-top"><b id="result-message"></b><time id="result-meta"></time><button type="button" id="result-close" aria-label="Dismiss" hidden>×</button></div><div id="result-fix" hidden></div></div>
     <div id="context-strip" class="hud-strip" hidden><span id="context-text"></span></div>
@@ -43,22 +46,27 @@ function createHud(stage, client, timers = window) {
              aria-labelledby="confirm-risk confirm-title" aria-describedby="confirm-summary confirm-details" hidden>
       <div class="confirm-copy" tabindex="0">
         <header class="hud-row">
-          <strong id="confirm-risk"></strong><h2 id="confirm-title"></h2>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 3q2-2 4 0l7 7q2 2 0 4l-7 7q-2 2-4 0l-7-7q-2-2 0-4Z M12 7v6m0 2v2"/></svg>
+          <strong id="confirm-risk"></strong>
           <time id="countdown-label"></time>
         </header>
+        <h2 id="confirm-title"></h2>
         <p id="confirm-summary"></p>
         <pre id="confirm-details"></pre>
       </div>
       <div class="hud-row confirm-actions">
         <button type="button" id="btn-veto">Veto <kbd>Esc</kbd></button>
         <button type="button" id="btn-cancel">Cancel <kbd>Esc</kbd></button>
-        <button type="button" id="btn-approve">Approve</button>
+        <button type="button" id="btn-approve">Approve <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
       </div>
       <div id="countdown-track"><div id="countdown-fill"></div></div>
     </section>
     <article id="qa-card" class="hud-sheet" hidden>
-      <header class="hud-row"><b id="qa-source"></b><span id="qa-tts">Speaking</span><button id="qa-close">Dismiss <kbd>Esc</kbd></button></header>
-      <div class="qa-body" tabindex="0"><p id="qa-answer" role="status"></p><div id="qa-citations"></div></div>
+      <header class="hud-row">
+        <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9.5"/><path d="m8 12 2.7 2.7L16 9"/></svg>
+        <b id="qa-source"></b><span id="qa-tts">Speaking</span><button id="qa-close">Dismiss <kbd>Esc</kbd></button>
+      </header>
+      <div class="qa-body" tabindex="0"><p id="qa-query"></p><p id="qa-answer" role="status"></p><div id="qa-citations"></div></div>
     </article>
     <section id="blindfold" class="hud-sheet" role="status" hidden>
       <div class="hud-row"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3"/></svg><b id="blindfold-app"></b></div>
@@ -67,14 +75,13 @@ function createHud(stage, client, timers = window) {
 
   const input = $("command-input"), transcript = $("transcript-text");
   const voice = $("voice-trace"), work = $("work-trace");
-  const levels = new Float32Array(48), target = new Float32Array(48);
-  let state, pending, step, resultTimer, countdownTimer, stepTimer, phaseLabel = "";
+  const visual = typeof createHudOrb === "function" ? createHudOrb(stage, timers, reduced) : null;
+  let state, pending, step, highlight, resultTimer, countdownTimer, stepTimer, phaseLabel, statusDetail;
   let command, answer, paused, feedback, feedbackError, finished, lastEsc, text, partial;
   let execMode = "background", scopedApp = null, allowDrive = false;
   let rt = { mic_privacy_mode: "mic_only_on_trigger", mic_hardware_open: false, live_mode_enabled: false, active_brain: "", browser_bridge_connected: false, global_hotkey: "" };
   const modeLabels = { dry_run: "DRY-RUN", background: "BG", drive: "DRIVE", guide: "GUIDE" };
-  let focused = document.hasFocus(), lastEscHook = false, lastHudVis = isMac ? true : null;
-  let canvas, frame, lastDraw, lastWinW = 0, lastWinH = 0;
+  let focused = document.hasFocus(), lastEscHook = false, lastWinW = 0, lastWinH = 0;
   const planCtrl = planMod ? planMod.createPlanAndHoldController(stage, client, timers, () => render()) : null;
   const surfaceCtrl = a2uiMod ? a2uiMod.createSurfaceCardController(stage, () => render()) : null;
   const v34Ctrl = v34Mod ? v34Mod.createV34SurfacesController(stage, client, timers, () => render()) : null;
@@ -91,68 +98,19 @@ function createHud(stage, client, timers = window) {
     callTauri("resize_hud_pill", { width, height });
   }
 
-  function audio(event) {
-    const { bands, peak, is_speech } = event;
-    for (let i = 0; i < target.length; i++) {
-      const pos = i * (bands.length - 1) / (target.length - 1);
-      const lo = Math.floor(pos), f = pos - lo;
-      const band = bands.length ? bands[lo] * (1 - f) + bands[Math.ceil(pos)] * f : peak;
-      target[i] = Math.max(0, Math.min(1, band * .72 + peak * .4)) * (is_speech ? 1 : .28);
-    }
-    if (reduced.matches && canvas === voice) paint(0);
-  }
-
-  function paint(ms) {
-    if (!canvas || document.hidden) return;
-    if (!reduced.matches) frame = requestAnimationFrame(paint);
-    if (ms && ms - lastDraw < 1000 / 60 - 1) return;
-    lastDraw = ms;
-    const ctx = canvas.getContext("2d");
-    const wave = canvas === voice;
-    const w = wave ? 48 : 16, h = wave ? 18 : 16;
-    const scale = Math.max(2, devicePixelRatio);
-    if (canvas.width !== Math.round(w * scale)) { canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale); }
-    ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = ctx.strokeStyle = "#e8e6e3";
-    const tau = Math.PI * 2, sec = ms / 1000;
-    if (wave) {
-      for (let i = 0; i < levels.length; i++) {
-        const speed = target[i] > levels[i] ? .28 : .13;
-        levels[i] += (target[i] - levels[i]) * (reduced.matches ? 1 : speed);
-      }
-      ctx.beginPath(); ctx.lineWidth = 1;
-      for (let x = 0; x <= w; x += .25) {
-        const u = x / w, i = u * (levels.length - 1), f = i % 1;
-        const level = levels[Math.floor(i)] * (1 - f) + levels[Math.ceil(i)] * f;
-        const amp = .15 + level * (6.6 * Math.exp(-(((u - .36) / .135) ** 2))
-          + 4.5 * Math.exp(-(((u - .68) / .105) ** 2)));
-        ctx.lineTo(x, 9.5 + amp * (Math.sin(8 * tau * u - 4 * sec) + .17 * Math.sin(13 * tau * u + sec)));
-      }
-      ctx.stroke();
-    } else {
-      // Fit the study's 21-point figure eight into 16px without clipping its head.
-      ctx.translate(8, 8); ctx.scale(16 / 21, 16 / 21);
-      for (let i = 0; i <= 110; i++) {
-        const u = i / 110, a = tau * (sec / 3 + .12 - .85 * (1 - u)), r = .28 + 1.9 * u ** 1.5;
-        ctx.beginPath(); ctx.arc(7.65 * Math.sin(a), 4.15 * Math.sin(2 * a), r, 0, tau); ctx.fill();
-      }
-    }
-  }
-
-  function restart() { cancelAnimationFrame(frame); paint(0); }
-  reduced.addEventListener("change", restart);
-  document.addEventListener("visibilitychange", restart);
-
   function render() {
     stage.dataset.state = state;
     const hasHold = Boolean(planCtrl?.isHeld()), hasPlan = Boolean(planCtrl?.hasPlan()), hasSurface = Boolean(surfaceCtrl?.hasCard());
-    const surfaceBlocked = paused || hasHold || hasPlan || Boolean(pending) || command, v34Blocked = surfaceBlocked || Boolean(answer) || hasSurface, v34H = v34Ctrl?.preferredHeight(v34Blocked) || 0;
+    const surfaceBlocked = paused || hasHold || hasPlan || Boolean(pending) || command;
     const busy = state !== "IDLE" && !finished;
-    const active = busy && !paused && !pending && !hasHold && !hasPlan && !hasSurface && !feedback && !answer;
+    const active = busy && !surfaceBlocked && !hasSurface && !feedback && !answer;
+    const v34Blocked = surfaceBlocked || Boolean(answer) || hasSurface || active;
+    const v34H = v34Ctrl?.preferredHeight(v34Blocked) || 0;
     const listening = state === "ARMED" || state === "DICTATING";
-    const isIdle = !(busy || paused || pending != null || hasHold || hasPlan || hasSurface || command || answer || feedback || v34H > 0), keepIdleDot = Boolean(prefs?.isDot() || prefs?.isFollow());
-    $("btn-command").hidden = (!isMac && !keepIdleDot) || !isIdle;
+    const working = state === "ROUTING" || state === "EXECUTING";
+    const theme = prefs?.getTheme() || "orb";
+    const isIdle = !(busy || surfaceBlocked || hasSurface || answer || feedback || v34H);
+    $("btn-command").hidden = !isIdle;
     $("blindfold").hidden = !paused;
     $("confirm-card").hidden = !pending || hasHold || hasPlan;
     $("command-bar").hidden = !command || hasHold || hasPlan;
@@ -160,19 +118,19 @@ function createHud(stage, client, timers = window) {
     $("result").hidden = !feedback || paused || !!pending || hasHold || hasPlan || hasSurface || answer || command;
     planCtrl?.render(paused);
     surfaceCtrl?.render(surfaceBlocked); v34Ctrl?.render(v34Blocked);
-    const context = pending ? text : answer && !command ? $("qa-card").getAttribute("aria-label") : "";
+    const context = pending ? text : "";
     $("context-strip").hidden = !context || hasHold || hasPlan || hasSurface;
     $("context-text").textContent = context;
     $("hud-pill").hidden = !active;
-    $("state-label").textContent = phaseLabel || states[state];
+    stage.dataset.activity = listening ? "listen" : working ? "work" : "wait";
+    $("state-label").textContent = (working && phaseLabel) || states[state];
     voice.hidden = !listening;
-    work.hidden = listening || state === "AWAITING_CONFIRM" || state === "HELD";
-    const trace = listening ? voice : work;
-    const next = active && !trace.hidden ? trace : null;
-    if (next !== canvas) { canvas = next; restart(); }
-    const showStep = state === "EXECUTING" && step;
-    $("step-count").hidden = !showStep;
-    $("step-count").textContent = showStep ? `${step.step_index ?? 1}/${step.total_steps ?? 1}` : "";
+    work.hidden = !working;
+    const progress = working && (step || highlight);
+    $("step-count").hidden = !progress;
+    const total = progress?.total_steps ? "/" + progress.total_steps : "";
+    $("step-count").textContent = progress ? `Step ${progress.step_index ?? 1}${total}` : "";
+    visual?.update({ active, listening, working, theme, phaseLabel, prefs: rt.overlay_prefs, step: progress });
     $("btn-mode").textContent = (modeLabels[execMode] || "BG") + (scopedApp ? ` · ${scopedApp}` : "");
     stage.dataset.mode = execMode;
     const micBtn = $("btn-mic-privacy"), liveBtn = $("btn-live-mode"), bridgeDot = $("bridge-dot");
@@ -180,14 +138,23 @@ function createHud(stage, client, timers = window) {
     if (liveBtn) { liveBtn.textContent = rt.live_mode_enabled ? "Live: On" : "Live: Off"; liveBtn.dataset.active = String(Boolean(rt.live_mode_enabled)); }
     if (bridgeDot) { bridgeDot.dataset.connected = String(Boolean(rt.browser_bridge_connected)); bridgeDot.textContent = rt.browser_bridge_connected ? "Bridge: On" : "Bridge"; bridgeDot.title = rt.browser_bridge_connected ? "Chrome Bridge: Connected" : "Chrome Bridge: Offline"; }
     transcript.classList.toggle("partial", partial && listening);
-    transcript.textContent = (showStep && step.label) || text || (listening ? "Speak · say 'thank you' or release" : "");
+    const detail = working && (statusDetail || highlight?.label);
+    transcript.textContent = detail || text || (listening ? statusDetail : "");
+    $("state-label").hidden = Boolean(detail || (listening && transcript.textContent));
     transcript.title = transcript.textContent;
-    transcript.scrollLeft = partial && listening ? transcript.scrollWidth : 0;
-    const hasSheet = Boolean(pending || answer || paused || hasHold || hasPlan || hasSurface || v34H > 0 || (feedback && feedbackError));
-    const sheetHeight = hasSurface ? 360 : (hasPlan ? 350 : (hasHold ? 220 : (answer ? 320 : (feedback && feedbackError ? 132 : (pending || paused ? 300 : v34H)))));
-    const bar = active || command || feedback, idleDot = isIdle && Boolean(prefs?.isDot()), barW = prefs?.isCompact() ? 360 : 524;
-    syncWindowSize(hasSheet ? 540 : bar ? barW : (idleDot ? 36 : 160), hasSheet ? sheetHeight : command ? 86 : bar ? 48 : (idleDot ? 36 : 28));
-    if (!isMac) { const vis = !isIdle || keepIdleDot; if (vis !== lastHudVis) { lastHudVis = vis; if (!vis) callTauri("hide_hud_pill"); else if (!command) callTauri("show_hud_pill"); } }
+    const streaming = partial && listening;
+    transcript.scrollLeft = streaming ? transcript.scrollWidth : 0;
+    transcript.classList.toggle("scrolled", streaming && transcript.scrollLeft > 0);
+    const sheetHeight = paused || pending ? 300 : hasHold ? 220 : hasPlan ? 350 : hasSurface ? 360 : answer ? 320 : 0;
+    const idleDot = theme === "orb" && (prefs?.isDot() || prefs?.isFollow());
+    const barW = prefs?.isCompact() ? 360 : listening ? 510 : theme === "orb" ? 384 : 430;
+    const barH = theme === "orb" ? (listening ? 126 : 90) : (listening ? 60 : 56);
+    if (isIdle) syncWindowSize(idleDot ? 36 : 160, idleDot ? 36 : 32);
+    else if (command) syncWindowSize(524, 90);
+    else if (sheetHeight) syncWindowSize(540, sheetHeight);
+    else if (active) syncWindowSize(barW, barH);
+    else if (v34H || feedbackError) syncWindowSize(540, v34H + (feedback ? feedbackError ? 132 : 52 : 0));
+    else syncWindowSize(prefs?.isCompact() ? 360 : 524, 52);
     const needEsc = Boolean(answer || pending || hasPlan || hasSurface || command || v34H > 0 || state === "ARMED" || (state !== "IDLE" && !finished));
     if (needEsc !== lastEscHook) { lastEscHook = needEsc; callTauri("set_escape_dismiss", { active: needEsc }); }
   }
@@ -199,8 +166,7 @@ function createHud(stage, client, timers = window) {
     command = answer = feedback = false;
     const red = event.risk === "red";
     $("confirm-card").dataset.risk = event.risk;
-    $("confirm-risk").textContent = red ? "Confirm" : "Auto-run";
-    // The risk heading already says “Confirm” on red requests.
+    $("confirm-risk").textContent = red ? "Approval required" : "Auto-run";
     $("confirm-title").textContent = red ? event.title.replace(/^Confirm\s+/i, "") : event.title;
     $("confirm-summary").textContent = event.summary;
     $("confirm-details").textContent = event.details || "";
@@ -252,6 +218,7 @@ function createHud(stage, client, timers = window) {
     btn.appendChild(num); btn.appendChild(document.createTextNode(value));
     btn.onclick = () => {
       client.sendTypedCommand(value, "hud_pill");
+      clearProgress();
       answer = partial = finished = false; phaseLabel = "Thinking"; state = "ROUTING"; text = value;
       render();
     };
@@ -267,12 +234,18 @@ function createHud(stage, client, timers = window) {
     paused = active;
   }
 
+  function clearProgress() {
+    step = highlight = null;
+    phaseLabel = statusDetail = "";
+    timers.clearTimeout(stepTimer);
+  }
+
   function reset() {
-    clearConfirm(); planCtrl?.reset(); surfaceCtrl?.reset(); v34Ctrl?.reset(); timers.clearTimeout(stepTimer); timers.clearTimeout(resultTimer);
-    state = "IDLE"; step = null; phaseLabel = "";
+    clearConfirm(); clearProgress(); planCtrl?.reset(); surfaceCtrl?.reset(); v34Ctrl?.reset(); timers.clearTimeout(resultTimer);
+    state = "IDLE";
     command = answer = feedback = feedbackError = paused = partial = finished = false;
     lastEsc = -Infinity; text = input.value = "";
-    levels.fill(0); target.fill(0); render();
+    render();
   }
 
   function dispatchEvent(event) {
@@ -280,22 +253,23 @@ function createHud(stage, client, timers = window) {
     if (paused && !["state_changed", "blindfold_status", "runtime_settings"].includes(event.type)) return;
     switch (event.type) {
       case "blindfold_status": blindfold(event.active, event.app_name, event.message); break;
-      case "state_changed":
+      case "state_changed": {
         if (event.blindfold_active && !paused) blindfold(true, event.blindfold_reason);
         if (event.blindfold_active === false) paused = false;
+        const wasWorking = state === "ROUTING" || state === "EXECUTING";
         state = event.state; finished = false; lastEsc = -Infinity;
         if (state !== "AWAITING_CONFIRM") clearConfirm();
         if (state !== "HELD") planCtrl?.clearHold();
         if (state === "EXECUTING") planCtrl?.clearPlan();
-        if (state !== "EXECUTING") step = null;
+        if (!wasWorking || (state !== "ROUTING" && state !== "EXECUTING")) clearProgress();
         if (state !== "IDLE") answer = feedback = false;
         if (state === "ROUTING" || state === "EXECUTING") command = false;
         if (state === "IDLE" || state === "ARMED") {
           partial = false; phaseLabel = "";
           if (state === "IDLE" || event.trigger_source !== "typed") text = "";
-          target.fill(0); levels.fill(0);
         }
         break;
+      }
       case "hold_state":
         planCtrl?.onHoldState(event);
         if (event.held) { clearConfirm(); command = answer = feedback = finished = false; state = "HELD"; }
@@ -309,17 +283,17 @@ function createHud(stage, client, timers = window) {
         return;
       case "status_update":
         phaseLabel = event.phase ? event.phase[0].toUpperCase() + event.phase.slice(1) : "";
-        if (event.detail) text = event.detail;
-        if (event.step_index) step = { step_index: event.step_index, total_steps: event.total_steps || 1, label: event.detail || "" };
+        statusDetail = event.detail || "";
+        if (event.step_index) step = event;
         break;
-      case "audio_level": audio(event); return;
+      case "audio_level": visual?.audio(event); return;
       case "transcript_update": text = event.text; partial = !event.is_final; break;
       case "overlay_highlight":
-        step = event; timers.clearTimeout(stepTimer);
-        if (event.ttl_ms !== 0) stepTimer = timers.setTimeout(() => { step = null; render(); }, event.ttl_ms ?? 3000);
+        highlight = event; timers.clearTimeout(stepTimer);
+        if (event.ttl_ms !== 0) stepTimer = timers.setTimeout(() => { highlight = null; render(); }, event.ttl_ms ?? 3000);
         break;
       case "overlay_clear":
-        if (event.target_id == null || event.target_id === step?.target_id) step = null;
+        if (event.target_id == null || event.target_id === highlight?.target_id) highlight = null;
         break;
       case "confirm_request":
         confirm(event); render();
@@ -330,6 +304,8 @@ function createHud(stage, client, timers = window) {
         answer = finished = true;
         $("qa-card").setAttribute("aria-label", event.query);
         $("qa-card").dataset.kind = isQuestion ? "question" : "answer";
+        $("qa-card").dataset.brief = String(!isQuestion && event.answer.length <= 16);
+        if ($("qa-query")) $("qa-query").textContent = isQuestion ? "" : event.query;
         $("qa-source").textContent = isQuestion ? "QUESTION" : (sources[event.source] || "Answer");
         $("qa-tts").hidden = !event.speaking_tts;
         $("qa-answer").textContent = event.answer;
@@ -399,7 +375,7 @@ function createHud(stage, client, timers = window) {
     else if (surfaceCtrl?.hasCard()) surfaceCtrl.dismiss();
     else if (pending) decide(pending.risk === "red" ? "cancel" : "veto");
     else if (answer) dismiss();
-    else if (v34Ctrl?.handleEscape()) return;
+    else if ($("hud-pill").hidden && v34Ctrl?.handleEscape()) return;
     else if (state === "ARMED") client.sendAbortRequest("hotkey");
     else if (state !== "IDLE" && !finished) {
       const now = performance.now();
@@ -429,7 +405,12 @@ function createHud(stage, client, timers = window) {
   $("command-bar").onsubmit = event => {
     event.preventDefault();
     const value = input.value.trim(); if (!value) return;
-    if (client.sendTypedCommand(value, "hud_pill")) { text = value; partial = false; phaseLabel = "Thinking"; state = "ROUTING"; finished = false; setCommand(false, { clear: true }); }
+    if (client.sendTypedCommand(value, "hud_pill")) {
+      clearProgress();
+      text = value; partial = answer = feedback = finished = false;
+      phaseLabel = "Thinking"; state = "ROUTING";
+      setCommand(false, { clear: true });
+    }
     else { setCommand(false); feedback = true; $("result-message").textContent = "Daemon not connected - open Tray → Setup & Doctor"; $("result-meta").textContent = "offline"; render(); timers.clearTimeout(resultTimer); resultTimer = timers.setTimeout(() => { feedback = false; render(); }, 3500); }
   };
   function focus() { focused = true; }
@@ -441,6 +422,7 @@ function createHud(stage, client, timers = window) {
   });
 
   reset();
+  if (!isMac) callTauri("show_hud_pill");
   return { client, dispatchEvent, reset, focus, resignKey, setCommand, handleEscape, getState: () => ({
     daemonState: state, activeConfirm: pending, commandOpen: command, isHudFocused: focused,
     executionMode: execMode, scopedApp,

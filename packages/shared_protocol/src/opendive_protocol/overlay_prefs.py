@@ -18,6 +18,7 @@ HudAnchor = Literal[
     "follow_cursor",
 ]
 HudForm = Literal["pill", "dot", "compact"]
+HudTheme = Literal["orb", "rail"]
 CursorShape = Literal["arrow", "dot", "ring", "crosshair"]
 VoiceAckMode = Literal["brief", "text_only", "off"]
 
@@ -32,6 +33,7 @@ class OverlayPrefs(BaseModel):
     hud_y: float | None = None
     hud_scale: float = Field(default=1.0, ge=0.65, le=1.6)
     hud_form: HudForm = "pill"
+    hud_theme: HudTheme = "orb"
     cursor_scale: float = Field(default=1.0, ge=0.5, le=2.5)
     cursor_shape: CursorShape = "arrow"
     cursor_enabled: bool = True
@@ -41,4 +43,4 @@ class OverlayPrefs(BaseModel):
     voice_acks: VoiceAckMode = "brief"
 
 
-__all__ = ["CursorShape", "HudAnchor", "HudForm", "OverlayPrefs", "VoiceAckMode"]
+__all__ = ["CursorShape", "HudAnchor", "HudForm", "HudTheme", "OverlayPrefs", "VoiceAckMode"]

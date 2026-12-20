@@ -1,6 +1,8 @@
 // Native geometry is in logical pixels. CSS zoom keeps card layout and hit areas in sync.
 function createHudPrefs(stage, timers, invoke) {
   let scale = 1, form = "pill", anchorMode = "auto", previous = null, position = null, flashTimer = null;
+  let theme = "orb";
+  if (stage.dataset) stage.dataset.theme = theme;
   const scaled = (value, min, max) => Math.max(min, Math.min(max, Math.round(value * scale)));
 
   async function setAnchor(request) {
@@ -16,7 +18,9 @@ function createHudPrefs(stage, timers, invoke) {
     const { hud_anchor: anchor = "auto", hud_x: x = null, hud_y: y = null } = prefs;
     anchorMode = anchor;
     form = prefs.hud_form || "pill";
+    theme = prefs.hud_theme || "orb";
     if (stage.dataset) {
+      stage.dataset.theme = theme;
       stage.dataset.form = form;
       stage.dataset.anchor = anchorMode;
     }
@@ -41,6 +45,7 @@ function createHudPrefs(stage, timers, invoke) {
   return {
     apply,
     size,
+    getTheme: () => theme,
     isDot: () => form === "dot",
     isCompact: () => form === "compact",
     isFollow: () => anchorMode === "follow_cursor",
