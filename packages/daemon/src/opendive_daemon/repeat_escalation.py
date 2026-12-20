@@ -176,6 +176,19 @@ def is_retry_vision_goal(text: str) -> bool:
     return text.lstrip().startswith("[RETRY:")
 
 
+def strip_retry_header(text: str) -> str:
+    """Return the clean user utterance without any internal ``[RETRY: ...]`` prefix."""
+    raw = (text or "").strip()
+    if raw.startswith("[RETRY:"):
+        _, sep, rest = raw.partition("\nGoal:")
+        if sep and rest.strip():
+            return rest.strip()
+        _, sep2, rest2 = raw.partition("] ")
+        if sep2 and rest2.strip():
+            return rest2.strip()
+    return raw
+
+
 def _record_repeat_failure(
     learning_runtime: Any,
     previous_turn: Any,
@@ -248,4 +261,5 @@ __all__ = [
     "is_naturally_repeatable",
     "is_retry_vision_goal",
     "normalize_repeat_key",
+    "strip_retry_header",
 ]

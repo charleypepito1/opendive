@@ -172,3 +172,19 @@ async def test_visual_executor_verifies_press_before_trailing_done_and_recovers(
     assert executed == ["press:f", "click:Fullscreen button"]
     assert len(histories) >= 2
     assert any("[NO visual change" in h for h in histories[1])
+
+
+def test_retry_goal_never_routes_to_qa_and_relative_tab_skips_literal_fastpath() -> None:
+    from opendive_daemon.headless_dispatch import _is_screen_qa_utterance
+    from opendive_daemon.repeat_escalation import strip_retry_header
+    from opendive_router import match_fastpath
+
+    retry_goal = "[RETRY: Previous attempt did NOT take effect.]\nGoal: Can you check the other YouTube tab?"
+    assert _is_screen_qa_utterance(retry_goal) is False
+    assert strip_retry_header(retry_goal) == "Can you check the other YouTube tab?"
+
+    # "other YouTube tab" must NOT search for literal title "other YouTube" (lets Vision/bridge click it).
+    assert match_fastpath("Can you click the other YouTube tab?") is None
+    # Explicit tab name still uses instant Tier-1.5 tab switch.
+    direct = match_fastpath("Can you open the YouTube tab?")
+    assert direct is not None and direct.steps[0].params.get("tab_query") == "YouTube"

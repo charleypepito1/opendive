@@ -19,6 +19,7 @@ from opendive_daemon.cli import execute_plan
 from opendive_daemon.dispatch_helpers import DispatchOutcome, PendingConfirmation
 from opendive_daemon.form_executor import try_execute_fastpath_via_bridge
 from opendive_daemon.human_tone import format_thinking_status
+from opendive_daemon.repeat_escalation import strip_retry_header
 from opendive_daemon.self_ui_and_teach import ensure_teach_option
 from opendive_daemon.speculative_capture import CapturePermissionError
 from opendive_daemon.substrate import build_whyline_response, is_whyline_query
@@ -52,8 +53,7 @@ class _BoundConfirmation(PendingConfirmation):
 def _approval_param_hash(summary: str, bounds: ev.ScreenRect | None, probe: ContextProbe) -> str:
     return hashlib.sha256(json.dumps({"action_summary": summary, "target_bounds": bounds.model_dump() if bounds else None, "active_app": probe.active_app, "window_title": probe.active_window_title}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
-def _clear_pending(daemon: HeadlessDaemon) -> None:
-    daemon.pending_confirmation = daemon._pending_gated_step = daemon._pending_approval_id = None
+def _clear_pending(daemon: HeadlessDaemon) -> None: daemon.pending_confirmation = daemon._pending_gated_step = daemon._pending_approval_id = None
 
 def normalize_utterance_text(text: str, trigger_source: TriggerSource) -> tuple[str, bool]:
     """Strip trailing EN/FR goodbye cues ONLY for voice triggers, preserving typed/CLI literals."""
@@ -242,10 +242,9 @@ def run_live_agent_controlled(
         daemon._emit(daemon.fsm.complete(res.status))
     if res.status == "ask_user" and daemon._active_task_id in {None, resolved_id}:
         from opendive_daemon.headless import PendingQuestion
-
-        opts = ensure_teach_option(res.question_options)
-        daemon._pending_question = PendingQuestion(original_goal=utterance, question=res.message, options=opts, asked_at=time.monotonic())
-        daemon._emit(ev.QaAnswerEvent(query=f"Question · {utterance}", answer=res.message, citations=list(opts), source="general", speaking_tts=False))
+        opts, clean_q = ensure_teach_option(res.question_options), strip_retry_header(utterance)
+        daemon._pending_question = PendingQuestion(original_goal=clean_q, question=res.message, options=opts, asked_at=time.monotonic())
+        daemon._emit(ev.QaAnswerEvent(query=f"Question · {clean_q}", answer=res.message, citations=list(opts), source="general", speaking_tts=False))
         daemon.recent_actions.append(res.message)
         return DispatchOutcome(status="executed", state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message=res.message, total_ms=total_ms)
     superseded = daemon.fsm.state != DaemonState.IDLE or daemon._active_task_id not in {None, resolved_id} or daemon._suppress_abort_task_id == resolved_id
@@ -372,14 +371,14 @@ _POLITE_ACTION_PREFIXES = ("can you ", "could you ", "would you ", "will you ", 
 _QA_AFTER_POLITE = ("tell me", "read ", "summarize", "explain", "describe", "check what", "see what", "what ", "what's", "who ", "where ", "when ", "why ", "how many", "how much", "dis-moi", "lis ", "résume", "explique")
 
 def _is_screen_qa_utterance(text: str) -> bool:
-    """Return True for genuine screen Q&A questions, NOT polite commands like 'Can you open YouTube?'."""
+    """Return True for genuine screen Q&A questions, NOT polite commands or action retries."""
     lower = text.strip().lower()
+    if lower.startswith("[retry:"):
+        return False
     if lower.startswith(("what's on", "what is on", "read the screen", "what does this say", "summarize this")):
         return True
-    for pref in _POLITE_ACTION_PREFIXES:
-        if lower.startswith(pref):
-            return lower[len(pref) :].strip().startswith(_QA_AFTER_POLITE)
-    return lower.endswith("?")
+    matched = next((lower[len(p) :].strip() for p in _POLITE_ACTION_PREFIXES if lower.startswith(p)), None)
+    return matched.startswith(_QA_AFTER_POLITE) if matched is not None else lower.endswith("?")
 
 def dispatch_systemone(
     daemon: HeadlessDaemon, probe: ContextProbe, cleaned: str, trigger_source: TriggerSource,

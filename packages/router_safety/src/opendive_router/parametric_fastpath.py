@@ -57,6 +57,10 @@ BROWSER_TAB_FOCUS_RE = re.compile(
     r"(?:the\s+|my\s+)?(.+?)\s+tab(?:\s+(?:on\s+(?:my\s+)?screen|in\s+\w+|that(?:'s| is)\s+open))?$",
     flags=re.IGNORECASE,
 )
+_RELATIVE_TAB_PREFIX_RE = re.compile(
+    r"^(?:other|another|next|prev(?:ious)?|first|second|third|last|left|right)\s+",
+    flags=re.IGNORECASE,
+)
 
 SCROLL_RE = re.compile(
     r"^(?:keep\s+)?(?:(?:scroll(?:ing|ed)?|page)(?:\s+back)?|go\s+back)\s+(?:(slowly)\s+)?(down|up)"
@@ -350,7 +354,12 @@ def match_parametric(
 
     # 0a. Open/switch to an already-open browser tab on screen (e.g. "can you open the youtube tab").
     tab_match = BROWSER_TAB_FOCUS_RE.match(normalized)
-    if tab_match is not None and not any(m in normalized.lower() for m in (" and ", " then ")) and (tab_query := tab_match.group(1).strip()):
+    if (
+        tab_match is not None
+        and not any(m in normalized.lower() for m in (" and ", " then "))
+        and (tab_query := tab_match.group(1).strip())
+        and not _RELATIVE_TAB_PREFIX_RE.match(tab_query)
+    ):
         return _tier15_plan(
             utterance=utterance, kind=ActionKind.FOCUS_WINDOW, target=tab_query, summary=f"Switch to {tab_query} tab",
             params={"command": "focus_tab", "tab_query": tab_query}, trigger_source=trigger_source,
