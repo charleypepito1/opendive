@@ -15,6 +15,7 @@ from opendive_daemon import context_binding as _cb
 from opendive_daemon import form_executor as _fe
 from opendive_daemon import headless_dispatch as _hd
 from opendive_daemon import overlay_prefs_voice as _opv
+from opendive_daemon import repeat_escalation as _re
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon.agent_loop import LiveAgentLoop
 from opendive_daemon.control_plane import ControlPlane, PlanRevisionResult, RevisionSlot
@@ -70,21 +71,19 @@ class HeadlessDaemon:
         self.dry_run, self.apps, self.on_event = dry_run or self.execution_mode == ExecutionMode.DRY_RUN, list(apps), on_event
         self.agent_loop, self.input_guard = agent_loop, input_guard
         self.keyframe_ring, self.keyframe_watcher, self.learning_runtime, self._last_prepared_turn = keyframe_ring, keyframe_watcher, learning_runtime, None
+        self.repeat_tracker = _re.RepeatEscalationTracker()
         _v36.sync_agent_loop_v36(self.agent_loop, keyframe_ring, keyframe_watcher, learning_runtime)
         self.control_plane, self.context_binder = control_plane or ControlPlane(), context_binder or _cb.ContextBinder()
-        self.fsm = _rtr.DaemonStateMachine()
+        self.fsm, self.action_memory = _rtr.DaemonStateMachine(), _rtr.RecentActionMemory()
         self.pending_confirmation: PendingConfirmation | None = None
         self._pending_question: PendingQuestion | None = None
         self._pending_gated_step: Any | None = None
-        self._pending_approval_id: str | None = None
-        self._active_task_id: str | None = None
-        self._suppress_abort_task_id: str | None = None
+        self._pending_approval_id = self._active_task_id = self._suppress_abort_task_id = None
         self._active_future: concurrent.futures.Future[Any] | None = None
         self._remaining_steps: list[Any] = []
         self._last_trigger_ref: _cb.TriggerContextRef | None = None
         self._last_deictic: _cb.DeicticResolution | None = None
         self.recent_actions: list[str] = []
-        self.action_memory = _rtr.RecentActionMemory()
         self._armed_trigger: TriggerSource | None = None
 
     def set_mode(
@@ -419,7 +418,9 @@ class HeadlessDaemon:
                     skip_fastpath = True
 
         probe = self._build_probe(cleaned, effective_source)
-        self._last_prepared_turn = _v36.prepare_turn_v36(self.learning_runtime, cleaned, probe)
+        orig_cleaned = cleaned
+        cleaned, skip_fastpath = _re.apply_repeat_precheck(self.repeat_tracker, cleaned, probe, skip_fastpath=skip_fastpath, has_agent_loop=self.agent_loop is not None, learning_runtime=self.learning_runtime, emit=self._emit, config=self.config)
+        self._last_prepared_turn = _v36.prepare_turn_v36(self.learning_runtime, orig_cleaned, probe)
         t_route = time.perf_counter()
         out: DispatchOutcome
         if not skip_fastpath and (why_out := _hd.dispatch_whyline_query(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
@@ -430,6 +431,8 @@ class HeadlessDaemon:
             out = self._dispatch_fastpath(plan, probe, cleaned, effective_source, stt_ms, t_route, started)
         else:
             out = self._dispatch_systemone(probe, cleaned, effective_source, stt_ms, t_route, started)
+        if out.status in {"executed", "rejected"}:
+            self.repeat_tracker.record(orig_cleaned, app_id=probe.active_app, tier=out.tier, message=out.message, prepared_turn=self._last_prepared_turn)
         if self.learning_runtime is not None and self._last_prepared_turn is not None:
             _v36.record_turn_outcome_v36(self.learning_runtime, self._last_prepared_turn, _v36.build_turn_outcome_from_dispatch(out, probe, self._last_prepared_turn, config=self.config), self._emit)
         return out
@@ -438,9 +441,7 @@ class HeadlessDaemon:
         """Compile a user override chord against the last prepared turn and emit #skill-toast."""
         return _v36.handle_override_v36(self.learning_runtime, reason, chord, self._last_prepared_turn, self._emit, blindfold_active=blindfold_active)
 
-    def confirm_red(
-        self, action_id: str, *, approved: bool, epoch: int | None = None, now_ms: int | None = None
-    ) -> DispatchOutcome:
+    def confirm_red(self, action_id: str, *, approved: bool, epoch: int | None = None, now_ms: int | None = None) -> DispatchOutcome:
         """Explicit human decision gate redeeming a one-use epoch-bound ``RED`` approval."""
         return _hd.handle_confirm_red(self, action_id, approved=approved, epoch=epoch, now_ms=now_ms)
 

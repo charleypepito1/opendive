@@ -318,18 +318,20 @@ class LiveAgentLoop:
 
         notes = self.app_notes.get_for_app(probe.active_app)
         goal = utterance if not notes else f"{utterance}\nApp notes: {'; '.join(notes)}"
+        is_vision_retry = utterance.lstrip().startswith("[RETRY:")
 
         eff_filler = self._form_filler if (self._form_filler_explicit or (not (self._planner_explicit or self._visual_planner_explicit) and self._is_browser_probe(probe))) else None
-        form_res, goal = await run_command_form_stage(
-            utterance, goal, probe=probe, browser_bridge=self.browser_bridge, adapter=self._adapter,
-            form_filler=eff_filler, safety=self.config.safety, dry_run=(mode == ev.ExecutionMode.DRY_RUN), emit=self._emit,
-        )
-        if form_res is not None:
-            return form_res
+        if not is_vision_retry:
+            form_res, goal = await run_command_form_stage(
+                utterance, goal, probe=probe, browser_bridge=self.browser_bridge, adapter=self._adapter,
+                form_filler=eff_filler, safety=self.config.safety, dry_run=(mode == ev.ExecutionMode.DRY_RUN), emit=self._emit,
+            )
+            if form_res is not None:
+                return form_res
 
         # Turbo Browser Mode: try zero-screenshot loopback MV3 DOM bridge first on browser tabs.
         if (
-            self.browser_bridge is not None and self.browser_bridge.is_connected
+            not is_vision_retry and self.browser_bridge is not None and self.browser_bridge.is_connected
             and mode != ev.ExecutionMode.DRY_RUN and self._is_browser_probe(probe)
             and not _utterance_targets_other_app(utterance, probe)
         ):
@@ -342,7 +344,7 @@ class LiveAgentLoop:
         # System-1 Direct-Hit Resolver (0 ms) + Spatial Anchor Crop + 0-Image Text-Only G-Buffer Planning.
         use_vision = self.config.vision.enabled or self._visual_planner_explicit
         v37_esc = None
-        if not self._planner_explicit and (self.win_native_rpc is not None or self.desktop_gbuffer.snapshot().elements):
+        if not is_vision_retry and not self._planner_explicit and (self.win_native_rpc is not None or self.desktop_gbuffer.snapshot().elements):
             sys1 = self._system1_planner or (self._visual_planner if (use_vision and isinstance(self._visual_planner, VisualPlannerClient)) else None)
             dh_res, v37_esc = await _v37.try_direct_hit_stage(
                 utterance, probe, gbuffer=self.desktop_gbuffer, resolver=self.direct_hit_resolver, config=self.config,

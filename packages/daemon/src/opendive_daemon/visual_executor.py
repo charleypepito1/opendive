@@ -392,7 +392,7 @@ class VisualActionExecutor:
                         self.whyline_log.record(task_id=resolved_task_id, epoch=epoch, step_index=step_idx, component="visual_executor", outcome=_ver.OutcomeCode.TOOL_ERROR, reason_code=_ver.WhylineReasonCode.UNKNOWN, evidence_fields={"action": step.action})
                         return AgentRunResult(status="error", message=desc, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
 
-                    if step.action in _POINTER_VERIFY_ACTIONS:
+                    if step.action in _POINTER_VERIFY_ACTIONS or (step.action == "press" and (("[RETRY:" in goal) or (b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"))):
                         has_trailing_done = b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"
                         if self.batch_delay_s > 0:
                             await asyncio.sleep(max(self.batch_delay_s, 0.25) if has_trailing_done else self.batch_delay_s)

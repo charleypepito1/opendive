@@ -171,7 +171,7 @@
   background: linear-gradient(155deg, var(--orb-wood), var(--orb-base) 92%);
   box-shadow: var(--orb-float);
 }
-[data-theme="orb"] #work-trace { width: 32px; height: 32px; flex: none; }
+[data-theme="orb"] #work-trace { width: 36px; height: 36px; flex: none; }
 [data-theme="orb"][data-activity="work"] #hud-pill {
   display: flex; align-items: center; gap: 10px;
 }
