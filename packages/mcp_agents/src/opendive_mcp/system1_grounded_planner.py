@@ -157,7 +157,7 @@ _SYSTEM = (
     "a nearby anchor_id. Never guess IDs. Focus other apps first. "
     "focus_app/open_app/press/scroll use action_arg (app/key/up/down). window_manage uses "
     "action_arg (minimize/maximize/close/tile_left/tile_right) and label for window. "
-    "Otherwise ask_user with options or need_vision. Flag destructive, security, payment and send actions."
+    "Otherwise ask_user with options or need_vision. For drawing, dragging, or anything needing sight, emit need_vision instead of refusing. Flag destructive, security, payment and send actions."
 )
 
 

@@ -19,6 +19,7 @@ from opendive_daemon.cli import execute_plan
 from opendive_daemon.dispatch_helpers import DispatchOutcome, PendingConfirmation
 from opendive_daemon.form_executor import try_execute_fastpath_via_bridge
 from opendive_daemon.human_tone import format_thinking_status
+from opendive_daemon.self_ui_and_teach import ensure_teach_option
 from opendive_daemon.speculative_capture import CapturePermissionError
 from opendive_daemon.substrate import build_whyline_response, is_whyline_query
 from opendive_daemon.verification import OutcomeCode
@@ -49,9 +50,7 @@ class _BoundConfirmation(PendingConfirmation):
     from_agent: bool
 
 def _approval_param_hash(summary: str, bounds: ev.ScreenRect | None, probe: ContextProbe) -> str:
-    fields = {"action_summary": summary, "target_bounds": bounds.model_dump() if bounds else None,
-              "active_app": probe.active_app, "window_title": probe.active_window_title}
-    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(json.dumps({"action_summary": summary, "target_bounds": bounds.model_dump() if bounds else None, "active_app": probe.active_app, "window_title": probe.active_window_title}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 def _clear_pending(daemon: HeadlessDaemon) -> None:
     daemon.pending_confirmation = daemon._pending_gated_step = daemon._pending_approval_id = None
@@ -244,8 +243,9 @@ def run_live_agent_controlled(
     if res.status == "ask_user" and daemon._active_task_id in {None, resolved_id}:
         from opendive_daemon.headless import PendingQuestion
 
-        daemon._pending_question = PendingQuestion(original_goal=utterance, question=res.message, options=res.question_options, asked_at=time.monotonic())
-        daemon._emit(ev.QaAnswerEvent(query=f"Question · {utterance}", answer=res.message, citations=list(res.question_options), source="general", speaking_tts=False))
+        opts = ensure_teach_option(res.question_options)
+        daemon._pending_question = PendingQuestion(original_goal=utterance, question=res.message, options=opts, asked_at=time.monotonic())
+        daemon._emit(ev.QaAnswerEvent(query=f"Question · {utterance}", answer=res.message, citations=list(opts), source="general", speaking_tts=False))
         daemon.recent_actions.append(res.message)
         return DispatchOutcome(status="executed", state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message=res.message, total_ms=total_ms)
     superseded = daemon.fsm.state != DaemonState.IDLE or daemon._active_task_id not in {None, resolved_id} or daemon._suppress_abort_task_id == resolved_id

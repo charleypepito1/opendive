@@ -16,6 +16,7 @@ from opendive_daemon import form_executor as _fe
 from opendive_daemon import headless_dispatch as _hd
 from opendive_daemon import overlay_prefs_voice as _opv
 from opendive_daemon import repeat_escalation as _re
+from opendive_daemon import self_ui_and_teach as _st
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon.agent_loop import LiveAgentLoop
 from opendive_daemon.control_plane import ControlPlane, PlanRevisionResult, RevisionSlot
@@ -47,6 +48,7 @@ class PendingQuestion:
     question: str
     options: tuple[str, ...] = ()
     asked_at: float = 0.0
+    mode: str = "clarify"
 
 
 class HeadlessDaemon:
@@ -71,7 +73,9 @@ class HeadlessDaemon:
         self.dry_run, self.apps, self.on_event = dry_run or self.execution_mode == ExecutionMode.DRY_RUN, list(apps), on_event
         self.agent_loop, self.input_guard = agent_loop, input_guard
         self.keyframe_ring, self.keyframe_watcher, self.learning_runtime, self._last_prepared_turn = keyframe_ring, keyframe_watcher, learning_runtime, None
-        self.repeat_tracker = _re.RepeatEscalationTracker()
+        self.repeat_tracker, self.taught_memory = _re.RepeatEscalationTracker(), _st.TaughtMemoryStore(_st.resolve_taught_store_path(self))
+        if self.agent_loop is not None:
+            self.agent_loop.taught_memory = self.taught_memory
         _v36.sync_agent_loop_v36(self.agent_loop, keyframe_ring, keyframe_watcher, learning_runtime)
         self.control_plane, self.context_binder = control_plane or ControlPlane(), context_binder or _cb.ContextBinder()
         self.fsm, self.action_memory = _rtr.DaemonStateMachine(), _rtr.RecentActionMemory()
@@ -81,9 +85,9 @@ class HeadlessDaemon:
         self._pending_approval_id = self._active_task_id = self._suppress_abort_task_id = None
         self._active_future: concurrent.futures.Future[Any] | None = None
         self._remaining_steps: list[Any] = []
+        self.recent_actions: list[str] = []
         self._last_trigger_ref: _cb.TriggerContextRef | None = None
         self._last_deictic: _cb.DeicticResolution | None = None
-        self.recent_actions: list[str] = []
         self._armed_trigger: TriggerSource | None = None
 
     def set_mode(
@@ -407,17 +411,15 @@ class HeadlessDaemon:
                 self.agent_loop.steerer.cancelled_event.set()
             self._emit(self.fsm.steer_mid_task("spoken_steer"))
 
-        if (pq := self._pending_question) is not None:
-            if (time.monotonic() - pq.asked_at) > 90.0:
-                self._pending_question = None
-            else:
-                cancel_plan = _rtr.match_tier0(cleaned, trigger_source=effective_source)
-                self._pending_question = None
-                if not (cancel_plan is not None and cancel_plan.steps and all(s.kind == ActionKind.CANCEL for s in cancel_plan.steps)):
-                    cleaned = f"{pq.original_goal} (Clarification - Assistant asked: {pq.question} | User answered: {cleaned})"
-                    skip_fastpath = True
-
         probe = self._build_probe(cleaned, effective_source)
+        if (pq := self._pending_question) is not None:
+            self._pending_question = None
+            if (time.monotonic() - pq.asked_at) <= 90.0:
+                cancel_plan = _rtr.match_tier0(cleaned, trigger_source=effective_source)
+                if not (cancel_plan is not None and cancel_plan.steps and all(s.kind == ActionKind.CANCEL for s in cancel_plan.steps)):
+                    pq_out, cleaned, skip_fastpath = _st.resolve_pending_question_reply(self, pq, cleaned, probe, stt_ms=stt_ms, started=started)
+                    if pq_out is not None:
+                        return pq_out
         orig_cleaned = cleaned
         cleaned, skip_fastpath = _re.apply_repeat_precheck(self.repeat_tracker, cleaned, probe, skip_fastpath=skip_fastpath, has_agent_loop=self.agent_loop is not None, learning_runtime=self.learning_runtime, emit=self._emit, config=self.config)
         self._last_prepared_turn = _v36.prepare_turn_v36(self.learning_runtime, orig_cleaned, probe)
@@ -427,6 +429,8 @@ class HeadlessDaemon:
             out = why_out
         elif not skip_fastpath and (pref_out := _opv.try_dispatch_overlay_pref(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
             out = pref_out
+        elif not skip_fastpath and (ui_out := _st.try_dispatch_self_ui_or_teach(self, cleaned, probe, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
+            out = ui_out
         elif not skip_fastpath and (plan := self.action_memory.match_followup(cleaned, trigger_source=effective_source) or _rtr.match_fastpath(cleaned, macros=self.macros, apps=self.apps, trigger_source=effective_source, min_score=float(self.config.router.tier0_rapidfuzz_min))) is not None:
             out = self._dispatch_fastpath(plan, probe, cleaned, effective_source, stt_ms, t_route, started)
         else:
@@ -438,11 +442,8 @@ class HeadlessDaemon:
         return out
 
     def record_v36_override(self, reason: str, chord: str, *, blindfold_active: bool = False) -> list[Any]:
-        """Compile a user override chord against the last prepared turn and emit #skill-toast."""
         return _v36.handle_override_v36(self.learning_runtime, reason, chord, self._last_prepared_turn, self._emit, blindfold_active=blindfold_active)
-
     def confirm_red(self, action_id: str, *, approved: bool, epoch: int | None = None, now_ms: int | None = None) -> DispatchOutcome:
-        """Explicit human decision gate redeeming a one-use epoch-bound ``RED`` approval."""
         return _hd.handle_confirm_red(self, action_id, approved=approved, epoch=epoch, now_ms=now_ms)
 
 

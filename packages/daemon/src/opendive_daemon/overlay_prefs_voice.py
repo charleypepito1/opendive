@@ -67,6 +67,10 @@ _ANCHOR_PATTERNS: tuple[tuple[re.Pattern[str], HudAnchor, str], ...] = (
     (re.compile(r"\b(?:bottom[- ]?left|lower[- ]?left|bas[- ]?gauche)\b", re.I), "bottom_left", "bottom left"),
     (re.compile(r"\b(?:bottom[- ]?right|lower[- ]?right|bas[- ]?droite)\b", re.I), "bottom_right", "bottom right"),
     (re.compile(r"\b(?:bottom[- ]?center|bottom[- ]?middle|center[- ]?bottom|en\s+bas)\b", re.I), "bottom_center", "bottom center"),
+    (re.compile(r"\b(?:down|bottom|lower|to\s+the\s+bottom|at\s+the\s+bottom)\b", re.I), "bottom_center", "bottom"),
+    (re.compile(r"\b(?:up|top|higher|to\s+the\s+top|at\s+the\s+top)\b", re.I), "top_center", "top"),
+    (re.compile(r"\b(?:to\s+the\s+left|on\s+the\s+left|left\s+side)\b", re.I), "bottom_left", "left"),
+    (re.compile(r"\b(?:to\s+the\s+right|on\s+the\s+right|right\s+side)\b", re.I), "bottom_right", "right"),
 )
 
 

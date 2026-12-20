@@ -342,6 +342,10 @@ async def try_system1_grounded_stage(
     if dec.decision == "crop_anchor" and dec.escalation is not None:
         return (None, dec.escalation)
     if dec.decision == "ask_user":
+        from opendive_daemon.self_ui_and_teach import is_system1_inability_refusal
+
+        if config.vision.enabled and is_system1_inability_refusal(dec.label or dec.reasoning):
+            return (None, None)
         return (AgentRunResult(status="ask_user", message=dec.label or dec.reasoning or "Needs user input", tier=ExecutionTier.TIER1_5, steps_taken=0, question_options=tuple(dec.options[:4])), None)
     if dec.decision == "click_element" and dec.element_id:
         el = next((e for e in snap.elements if e.id == dec.element_id), None)

@@ -109,6 +109,7 @@ class LiveAgentLoop:
         self.last_observed_bounds: list[ev.ScreenRect] = []
         self._ocu_started, self._pw_started = False, False
         self.keyframe_ring, self.keyframe_watcher, self.mog_grounder, self.learning_runtime = keyframe_ring, keyframe_watcher, mog_grounder, learning_runtime
+        self.taught_memory: Any | None = None
         self.desktop_gbuffer, self.direct_hit_resolver = desktop_gbuffer or DesktopGBuffer(), direct_hit_resolver or DirectHitResolver()
         self._system1_planner, self._gbuffer_refresh_lock, self._last_gbuffer_refresh_thread = system1_planner, threading.Lock(), None
         self.speculative_capture = SpeculativeCaptureBuffer(keyframe_ring=keyframe_ring, keyframe_watcher=keyframe_watcher, mog_grounder=mog_grounder)
@@ -316,7 +317,9 @@ class LiveAgentLoop:
         if mode == ev.ExecutionMode.GUIDE:
             return await self.run_qa(utterance, probe, guide_highlight=True)
 
-        notes = self.app_notes.get_for_app(probe.active_app)
+        notes = list(self.app_notes.get_for_app(probe.active_app))
+        if (tm := getattr(self, "taught_memory", None)) is not None:
+            notes.extend(tm.find_relevant(utterance, app_id=probe.active_app or ""))
         goal = utterance if not notes else f"{utterance}\nApp notes: {'; '.join(notes)}"
         is_vision_retry = utterance.lstrip().startswith("[RETRY:")
 
