@@ -183,6 +183,15 @@ def test_retry_goal_never_routes_to_qa_and_relative_tab_skips_literal_fastpath()
     assert _is_screen_qa_utterance(retry_goal) is False
     assert strip_retry_header(retry_goal) == "Can you check the other YouTube tab?"
 
+    # Conversational lead-ins + Whisper trailing '?' on actions must NEVER route to read-only Q&A!
+    assert _is_screen_qa_utterance("Now can you click the Stormy Rain and Thunder from Inside Car?") is False
+    assert _is_screen_qa_utterance("Okay, hey can you open the video?") is False
+    assert _is_screen_qa_utterance("Wait can you pause it?") is False
+    # Genuine questions still route to Screen Q&A cleanly.
+    assert _is_screen_qa_utterance("Now what is on my screen?") is True
+    assert _is_screen_qa_utterance("Can you tell me what this says?") is True
+    assert _is_screen_qa_utterance("Summarize this page") is True
+
     # "other YouTube tab" must NOT search for literal title "other YouTube" (lets Vision/bridge click it).
     assert match_fastpath("Can you click the other YouTube tab?") is None
     # Explicit tab name still uses instant Tier-1.5 tab switch.

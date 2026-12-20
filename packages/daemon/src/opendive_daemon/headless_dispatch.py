@@ -367,18 +367,17 @@ def dispatch_whyline_query(daemon: HeadlessDaemon, cleaned: str, *, stt_ms: floa
     daemon.latency_logger.log(stage="whyline_query", utterance=cleaned, tier=ExecutionTier.QA.value, total_ms=total_ms, stt_ms=stt_ms, router_ms=router_ms)
     return DispatchOutcome(status="executed", state=daemon.fsm.state, action_id=aid, tier=ExecutionTier.QA.value, message=answer, total_ms=total_ms)
 
-_POLITE_ACTION_PREFIXES = ("can you ", "could you ", "would you ", "will you ", "please ", "peux-tu ", "peux tu ", "pourrais-tu ", "pourrais tu ", "est-ce que tu peux ")
-_QA_AFTER_POLITE = ("tell me", "read ", "summarize", "explain", "describe", "check what", "see what", "what ", "what's", "who ", "where ", "when ", "why ", "how many", "how much", "dis-moi", "lis ", "résume", "explique")
+_CONVO_LEAD_RE = re.compile(r"^(?:(?:now|okay|ok|alright|so|hey|wait|well|and|also|actually|um|uh|then|next|hey\s+opendive|opendive)[,\s]+)+", re.IGNORECASE)
+_POLITE_ACTION_RE = re.compile(r"^(?:can\s+you|could\s+you|would\s+you|will\s+you|please|do\s+you\s+mind|peux[- ]tu|pourrais[- ]tu|est[- ]ce\s+que\s+tu\s+peux)\s+", re.IGNORECASE)
+_QA_LEAD_RE = re.compile(r"^(?:what(?:'s|\s+is|\s+are|\s+does|\s+did|\s+time|\s+happened|\s+do)?\b|who(?:'s|\s+is)?\b|where(?:'s|\s+is)?\b|when(?:'s|\s+is)?\b|why(?:'s|\s+is|\s+did)?\b|how\s+(?:many|much|long|far|old|do|does|is|are)\b|is\s+(?:there|this|that|it)\b|are\s+there\b|does\s+(?:this|that|it)\b|do\s+you\s+see\b|tell\s+me\b|read\b|summarize\b|explain\b|describe\b|check\s+what\b|see\s+what\b|dis[- ]moi\b|lis\b|r[eé]sume\b|explique\b|combien\b|qu'est[- ]ce\b|quel(?:le)?s?\b)", re.IGNORECASE)
 
 def _is_screen_qa_utterance(text: str) -> bool:
-    """Return True for genuine screen Q&A questions, NOT polite commands or action retries."""
+    """Return True ONLY for genuine read-only Q&A questions, NEVER polite spoken actions ending in '?'."""
     lower = text.strip().lower()
     if lower.startswith("[retry:"):
         return False
-    if lower.startswith(("what's on", "what is on", "read the screen", "what does this say", "summarize this")):
-        return True
-    matched = next((lower[len(p) :].strip() for p in _POLITE_ACTION_PREFIXES if lower.startswith(p)), None)
-    return matched.startswith(_QA_AFTER_POLITE) if matched is not None else lower.endswith("?")
+    body = _POLITE_ACTION_RE.sub("", _CONVO_LEAD_RE.sub("", lower).strip()).strip()
+    return bool(_QA_LEAD_RE.match(body))
 
 def dispatch_systemone(
     daemon: HeadlessDaemon, probe: ContextProbe, cleaned: str, trigger_source: TriggerSource,
