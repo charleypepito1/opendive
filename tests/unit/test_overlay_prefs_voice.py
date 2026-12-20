@@ -66,10 +66,43 @@ def test_parse_hud_here_named_anchors_labels_and_minimal_mode() -> None:
     assert faster is not None and faster[0].animation_speed == 1.3
 
     bigger_hud = parse_overlay_pref_command("make your answers bigger", base)
-    assert bigger_hud is not None and bigger_hud[0].hud_scale == 1.12
+    assert bigger_hud is not None and bigger_hud[0].hud_scale == 1.15
 
     reset_pos = parse_overlay_pref_command("reset your answers position", here[0])
     assert reset_pos is not None and reset_pos[0].hud_anchor == "auto" and reset_pos[0].hud_x is None
+
+
+def test_parse_hud_forms_follow_cursor_and_cursor_shapes() -> None:
+    base = OverlayPrefs()
+
+    dot_follow = parse_overlay_pref_command("can you turn into a dot and follow my cursor", base)
+    assert dot_follow is not None
+    assert dot_follow[0].hud_form == "dot"
+    assert dot_follow[0].hud_anchor == "follow_cursor"
+
+    smaller_dot = parse_overlay_pref_command("make the dot smaller", dot_follow[0])
+    assert smaller_dot is not None and smaller_dot[0].hud_scale == 0.85
+
+    stop_follow = parse_overlay_pref_command("stop following my cursor", dot_follow[0])
+    assert stop_follow is not None and stop_follow[0].hud_anchor == "auto"
+
+    back_pill = parse_overlay_pref_command("switch back to pill", dot_follow[0])
+    assert back_pill is not None and back_pill[0].hud_form == "pill"
+
+    compact = parse_overlay_pref_command("switch to compact mode", base)
+    assert compact is not None and compact[0].hud_form == "compact"
+
+    cur_dot = parse_overlay_pref_command("make your cursor a dot", base)
+    assert cur_dot is not None and cur_dot[0].cursor_shape == "dot"
+
+    cur_ring = parse_overlay_pref_command("change your cursor to a ring", base)
+    assert cur_ring is not None and cur_ring[0].cursor_shape == "ring"
+
+    cur_cross = parse_overlay_pref_command("make your cursor a crosshair", base)
+    assert cur_cross is not None and cur_cross[0].cursor_shape == "crosshair"
+
+    cur_big_dot = parse_overlay_pref_command("make your cursor bigger and change it to a dot", base)
+    assert cur_big_dot is not None and cur_big_dot[0].cursor_scale == 1.35 and cur_big_dot[0].cursor_shape == "dot"
 
 
 def test_unrelated_desktop_commands_do_not_trigger_overlay_prefs() -> None:
@@ -161,31 +194,41 @@ def test_overlay_canvas_and_hud_prefs_live_in_node() -> None:
       vm.runInContext(fs.readFileSync({json.dumps(str(ui))} + "/" + f, "utf8"), sandbox);
     }}
     const ov = sandbox.createOverlay(root, timers);
-    const base = {{ hud_anchor: "auto", hud_x: null, hud_y: null, hud_scale: 1.0, cursor_scale: 1.0, cursor_enabled: true, cursor_trail: true, show_action_labels: true, animation_speed: 1.0 }};
+    const base = {{ hud_anchor: "auto", hud_x: null, hud_y: null, hud_scale: 1.0, hud_form: "pill", cursor_scale: 1.0, cursor_shape: "arrow", cursor_enabled: true, cursor_trail: true, show_action_labels: true, animation_speed: 1.0 }};
     ov.dispatchEvent({{ type: "runtime_settings", overlay_prefs: base }});
-    ov.dispatchEvent({{ type: "runtime_settings", overlay_prefs: {{ ...base, cursor_scale: 1.7, show_action_labels: false, animation_speed: 1.3, hud_anchor: "custom", hud_x: 640, hud_y: 320 }} }});
+    ov.dispatchEvent({{ type: "runtime_settings", overlay_prefs: {{ ...base, cursor_scale: 1.7, cursor_shape: "dot", show_action_labels: false, animation_speed: 1.3, hud_anchor: "custom", hud_x: 640, hud_y: 320 }} }});
 
     const stage = mk("div"), calls = [];
     const hp = sandbox.createHudPrefs(stage, timers, async (cmd, args) => {{ calls.push([cmd, args]); return {{ dock: "top" }}; }});
     hp.apply(base);
-    hp.apply({{ ...base, hud_anchor: "custom", hud_x: 640, hud_y: 320, hud_scale: 1.25 }});
+    hp.apply({{ ...base, hud_anchor: "follow_cursor", hud_form: "dot", hud_scale: 1.25 }});
     const sz = hp.size(540, 300);
+    const dotSz = hp.size(36, 36);
+    const cursorLayer = root.children.find(c => c.className === "od-cursor-layer");
     console.log(JSON.stringify({{
       labels: root.dataset.labels,
       speed: root.style.props["--od-anim-speed"],
       activeOverlay: ov.getActiveCount(),
+      cursorShape: cursorLayer ? cursorLayer.dataset.shape : null,
       hudScale: stage.style.props["--hud-scale"],
+      hudForm: stage.dataset.form,
+      hudAnchor: stage.dataset.anchor,
       prefFlash: stage.dataset.prefFlash,
       calls,
       sz,
+      dotSz,
     }}));
     """
     out = json.loads(subprocess.check_output(["node", "-e", script], text=True))
     assert out["labels"] == "off"
     assert out["speed"] == "1.3"
     assert out["activeOverlay"] >= 1
+    assert out["cursorShape"] == "dot"
     assert out["hudScale"] == "1.25"
+    assert out["hudForm"] == "dot"
+    assert out["hudAnchor"] == "follow_cursor"
     assert out["prefFlash"] == "1"
-    assert out["calls"][-1] == ["set_hud_anchor", {"anchor": "custom", "x": 640, "y": 320}]
+    assert out["calls"][-1] == ["set_hud_anchor", {"anchor": "follow_cursor", "x": None, "y": None}]
     assert out["sz"] == {"width": 620, "height": 375}
+    assert out["dotSz"] == {"width": 45, "height": 45}
 

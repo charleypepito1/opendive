@@ -1,6 +1,6 @@
 // Native geometry is in logical pixels. CSS zoom keeps card layout and hit areas in sync.
 function createHudPrefs(stage, timers, invoke) {
-  let scale = 1, previous = null, position = null, flashTimer = null;
+  let scale = 1, form = "pill", anchorMode = "auto", previous = null, position = null, flashTimer = null;
   const scaled = (value, min, max) => Math.max(min, Math.min(max, Math.round(value * scale)));
 
   async function setAnchor(request) {
@@ -14,6 +14,12 @@ function createHudPrefs(stage, timers, invoke) {
   function apply(prefs) {
     if (!prefs) return;
     const { hud_anchor: anchor = "auto", hud_x: x = null, hud_y: y = null } = prefs;
+    anchorMode = anchor;
+    form = prefs.hud_form || "pill";
+    if (stage.dataset) {
+      stage.dataset.form = form;
+      stage.dataset.anchor = anchorMode;
+    }
     if (position?.anchor !== anchor || position.x !== x || position.y !== y) {
       void setAnchor({ anchor, x, y });
     }
@@ -29,8 +35,14 @@ function createHudPrefs(stage, timers, invoke) {
   }
 
   function size(width, height) {
-    return { width: scaled(width, 140, 620), height: scaled(height, 24, 420) };
+    return { width: scaled(width, 32, 620), height: scaled(height, 24, 440) };
   }
 
-  return { apply, size };
+  return {
+    apply,
+    size,
+    isDot: () => form === "dot",
+    isCompact: () => form === "compact",
+    isFollow: () => anchorMode === "follow_cursor",
+  };
 }

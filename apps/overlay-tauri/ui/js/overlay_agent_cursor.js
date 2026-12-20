@@ -18,12 +18,21 @@
     layer.className = "od-cursor-layer";
     tip.className = "od-agent-cursor";
     const glyph = element("svg", { viewBox: "-13 -13 36 38", "aria-hidden": "true" });
-    const cross = "M-6 0H6M0 -6V6";
+    const cross = "M-6 0H6M0 -6V6", aim = "M-10 0H-4M4 0H10M0 -10V-4M0 4V10";
     glyph.append(
       element("circle", { class: "od-halo-edge", r: 10 }),
       element("circle", { class: "od-halo", r: 10 }),
       element("path", { class: "od-pointer", d: "M0 0L18 11L10.5 12.5L6 20Z" }),
       element("path", { class: "od-pointer-inlay", d: "M4 5L12 10L8 10.8Z" }),
+      element("circle", { class: "od-shape-dot od-shape-dot-edge", r: 7 }),
+      element("circle", { class: "od-shape-dot od-shape-dot-body", r: 5.2 }),
+      element("circle", { class: "od-shape-dot od-shape-dot-core", r: 2.5 }),
+      element("circle", { class: "od-shape-ring od-halo-edge", r: 5.5 }),
+      element("circle", { class: "od-shape-ring od-halo", r: 5.5 }),
+      element("circle", { class: "od-shape-ring od-shape-dot-core", r: 2 }),
+      element("path", { class: "od-shape-cross od-casing", d: aim, "stroke-width": 3.5 }),
+      element("path", { class: "od-shape-cross od-ink", d: aim, "stroke-width": 1.5 }),
+      element("circle", { class: "od-shape-cross od-shape-dot-core", r: 2 }),
       element("path", { class: "od-still-cross od-casing", d: cross, "stroke-width": 4 }),
       element("path", { class: "od-still-cross od-ink", d: cross, "stroke-width": 2 }),
     );
@@ -204,6 +213,7 @@
         motion.duration *= speed / nextSpeed;
       }
       speed = nextSpeed;
+      if (layer.dataset) layer.dataset.shape = prefs.cursor_shape || "arrow";
       layer.style.setProperty?.("--od-cursor-scale", String(prefs.cursor_scale ?? 1));
       showTrail = prefs.cursor_trail !== false;
       if (!showTrail) {

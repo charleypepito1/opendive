@@ -78,7 +78,7 @@ from opendive_protocol.events import (
     WsEnvelope,
     WsEvent,
 )
-from opendive_protocol.overlay_prefs import HudAnchor, OverlayPrefs
+from opendive_protocol.overlay_prefs import CursorShape, HudAnchor, HudForm, OverlayPrefs
 from opendive_protocol.systemone import (
     ChoiceQuestion,
     ChoiceResult,
@@ -109,6 +109,7 @@ __all__ = [
     "ConfirmDecisionEvent",
     "ConfirmRequestEvent",
     "ContextProbe",
+    "CursorShape",
     "DaemonState",
     "ExecutionMethod",
     "ExecutionMode",
@@ -116,6 +117,7 @@ __all__ = [
     "HoldStateEvent",
     "HudAnchor",
     "HudFocusChangedEvent",
+    "HudForm",
     "KeyframeMemoryConfig",
     "MacroDecisionEvent",
     "MacroDefinition",

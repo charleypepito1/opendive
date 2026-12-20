@@ -281,6 +281,21 @@
   stroke-linejoin: round;
 }
 .od-agent-cursor .od-pointer-inlay { fill: #e0a33b; }
+.od-shape-dot, .od-shape-ring, .od-shape-cross { display: none; }
+.od-shape-dot-edge { fill: #0c0c0c; opacity: .92; }
+.od-shape-dot-body { fill: #0c0c0c; stroke: #e8e6e3; stroke-width: 1.5; }
+.od-shape-dot-core { fill: #e0a33b; }
+.od-cursor-layer[data-shape="dot"] .od-pointer,
+.od-cursor-layer[data-shape="dot"] .od-pointer-inlay,
+.od-cursor-layer[data-shape="ring"] .od-pointer,
+.od-cursor-layer[data-shape="ring"] .od-pointer-inlay,
+.od-cursor-layer[data-shape="crosshair"] .od-pointer,
+.od-cursor-layer[data-shape="crosshair"] .od-pointer-inlay,
+.od-cursor-layer[data-shape="crosshair"] .od-halo,
+.od-cursor-layer[data-shape="crosshair"] .od-halo-edge { display: none; }
+.od-cursor-layer[data-shape="dot"] .od-shape-dot,
+.od-cursor-layer[data-shape="ring"] .od-shape-ring,
+.od-cursor-layer[data-shape="crosshair"] .od-shape-cross { display: block; }
 .od-still-cross { display: none; }
 
 @media (prefers-reduced-motion: reduce) {

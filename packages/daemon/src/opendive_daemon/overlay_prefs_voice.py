@@ -13,7 +13,7 @@ from uuid import uuid4
 from opendive_daemon.dispatch_helpers import DispatchOutcome
 from opendive_protocol import events as ev
 from opendive_protocol.events import DaemonState, ExecutionTier
-from opendive_protocol.overlay_prefs import HudAnchor, OverlayPrefs
+from opendive_protocol.overlay_prefs import CursorShape, HudAnchor, HudForm, OverlayPrefs
 
 if TYPE_CHECKING:
     from opendive_daemon.headless import HeadlessDaemon
@@ -27,14 +27,16 @@ _TRAIL_NOUN_RE = re.compile(r"\b(?:trail|tail|comet|ribbon|tra[iî]n[eé]e)\b", 
 _LABEL_NOUN_RE = re.compile(r"\b(?:action\s+labels?|labels?|badges?|tags?|click\s+badges?|etiquettes?)\b", re.IGNORECASE)
 _ANIM_NOUN_RE = re.compile(r"\b(?:animations?|motion|overlay\s+animations?)\b", re.IGNORECASE)
 _HUD_NOUN_RE = re.compile(
-    r"\b(?:(?:your\s+)?(?:answers?|replies|responses?|hud|pill|bar|overlay|notifications?|cards?|popups?|r[eé]ponses?)|the\s+(?:hud|pill|overlay|answer\s+(?:box|card)))\b",
+    r"\b(?:(?:your\s+)?(?:answers?|replies|responses?|hud|pill|bar|overlay|notifications?|cards?|popups?|dot|r[eé]ponses?)|the\s+(?:hud|pill|overlay|dot|answer\s+(?:box|card)))\b",
     re.IGNORECASE,
 )
 _SELF_QUAL_RE = re.compile(r"\b(?:your|the\s+(?:agent|overlay|opendive)|opendive(?:'s)?|tes|ton)\b", re.IGNORECASE)
 _HERE_RE = re.compile(r"\b(?:right\s+here|here|where\s+my\s+(?:mouse|cursor|pointer)\s+is|by\s+my\s+mouse|ici|l[aà])\b", re.IGNORECASE)
+_FOLLOW_RE = re.compile(r"\b(?:follow(?:ing|s)?\s+(?:my\s+|the\s+)?(?:cursor|mouse|pointer)|suis\s+(?:ma\s+souris|mon\s+curseur))\b", re.IGNORECASE)
+_STOP_FOLLOW_RE = re.compile(r"\b(?:stop\s+following|unfollow|don'?t\s+follow|stay\s+still|ne\s+suis\s+plus)\b", re.IGNORECASE)
 _RESET_RE = re.compile(r"\b(?:reset|default|normal|original|r[eé]initialis\w*)\b", re.IGNORECASE)
 _BIGGER_RE = re.compile(r"\b(?:bigger|larger|increase|grow|huge|giant|scale\s+up|plus\s+grand\w*|agrandi\w*|gros\w*)\b", re.IGNORECASE)
-_SMALLER_RE = re.compile(r"\b(?:smaller|tinier|tiny|decrease|shrink|compact|scale\s+down|plus\s+petit\w*|r[eé]dui\w*)\b", re.IGNORECASE)
+_SMALLER_RE = re.compile(r"\b(?:smaller|tinier|tiny|decrease|shrink|scale\s+down|plus\s+petit\w*|r[eé]dui\w*)\b", re.IGNORECASE)
 _HIDE_RE = re.compile(r"\b(?:hide|disable|turn\s+off|remove|no\s+|without|cache\w*|d[eé]sactiv\w*|masqu\w*)\b", re.IGNORECASE)
 _SHOW_RE = re.compile(r"\b(?:show|enable|turn\s+on|bring\s+back|affiche\w*|activ\w*|montr\w*)\b", re.IGNORECASE)
 _MINIMAL_RE = re.compile(r"\b(?:minimal(?:\s+(?:mode|overlay|ui|hud))?|less\s+clutter|cleaner\s+overlay)\b", re.IGNORECASE)
@@ -42,7 +44,19 @@ _FASTER_RE = re.compile(r"\b(?:faster|quicker|speed\s+up|snappier|plus\s+rapide\
 _SLOWER_RE = re.compile(r"\b(?:slower|slow\s+down|calmer|gentler|plus\s+lent\w*)\b", re.IGNORECASE)
 _FACTOR_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*(?:x|times)\b|\b(double|half)\b", re.IGNORECASE)
 _MOVE_VERB_RE = re.compile(r"\b(?:put|move|place|dock|anchor|snap|pin|show|keep|mets|d[eé]place|placez)\b", re.IGNORECASE)
+_FORM_VERB_RE = re.compile(r"\b(?:turn\s+(?:it\s+|back\s+)?into|change\s+(?:it\s+|the\s+\w+\s+|your\s+\w+\s+)?(?:to|into)|switch\s+(?:back\s+)?to|make\s+(?:it|the\s+\w+|your\s+\w+)\s+(?:a|an)|be\s+a|use\s+(?:a|the)|mode|form|shape)\b", re.IGNORECASE)
 
+_HUD_FORM_PATTERNS: tuple[tuple[re.Pattern[str], HudForm, str], ...] = (
+    (re.compile(r"\b(?:dot|orb|point|circle)\b", re.I), "dot", "dot"),
+    (re.compile(r"\b(?:compact|slim|mini\s+bar)\b", re.I), "compact", "compact"),
+    (re.compile(r"\b(?:pill|bar|full\s+bar|standard)\b", re.I), "pill", "pill"),
+)
+_CURSOR_SHAPE_PATTERNS: tuple[tuple[re.Pattern[str], CursorShape, str], ...] = (
+    (re.compile(r"\b(?:dot|orb|circle|point)\b", re.I), "dot", "dot"),
+    (re.compile(r"\b(?:ring|halo)\b", re.I), "ring", "ring"),
+    (re.compile(r"\b(?:crosshair|reticle|cross)\b", re.I), "crosshair", "crosshair"),
+    (re.compile(r"\b(?:arrow|pointer\s+shape)\b", re.I), "arrow", "arrow"),
+)
 _ANCHOR_PATTERNS: tuple[tuple[re.Pattern[str], HudAnchor, str], ...] = (
     (re.compile(r"\b(?:top[- ]?left|upper[- ]?left|haut[- ]?gauche)\b", re.I), "top_left", "top left"),
     (re.compile(r"\b(?:top[- ]?right|upper[- ]?right|haut[- ]?droite)\b", re.I), "top_right", "top right"),
@@ -125,95 +139,145 @@ def parse_overlay_pref_command(
 ) -> tuple[OverlayPrefs, str] | None:
     """Parse natural EN/FR voice self-customization commands into an updated ``OverlayPrefs``."""
     raw = utterance.strip()
-    if not raw or len(raw) > 180:
+    if not raw or len(raw) > 200:
         return None
     cleaned = _POLITE_RE.sub("", raw).strip(" ?!.")
     lower = cleaned.lower()
 
-    has_cursor = bool(_CURSOR_NOUN_RE.search(lower))
+    has_follow = bool(_FOLLOW_RE.search(lower))
+    has_stop_follow = bool(_STOP_FOLLOW_RE.search(lower))
+    # Strip "follow my cursor" when checking if the user is targeting the agent cursor itself
+    lower_no_follow = _FOLLOW_RE.sub("", lower)
+    has_cursor = bool(_CURSOR_NOUN_RE.search(lower_no_follow))
     has_trail = bool(_TRAIL_NOUN_RE.search(lower))
     has_labels = bool(_LABEL_NOUN_RE.search(lower))
     has_anim = bool(_ANIM_NOUN_RE.search(lower))
     has_hud = bool(_HUD_NOUN_RE.search(lower))
     has_self = bool(_SELF_QUAL_RE.search(lower))
     has_minimal = bool(_MINIMAL_RE.search(lower))
+    has_form_verb = bool(_FORM_VERB_RE.search(lower))
+    has_form_mode = bool(re.search(r"\b(?:dot|pill|compact)\s+mode\b", lower))
 
-    if not (has_cursor or has_trail or has_labels or has_anim or has_hud or has_minimal):
+    if not (has_cursor or has_trail or has_labels or has_anim or has_hud or has_minimal or has_follow or has_stop_follow or has_form_mode):
         return None
 
     # Full reset for overlay/HUD/animations
     if _RESET_RE.search(lower) and not (has_cursor and not (has_hud or has_anim)) and (has_hud or has_anim or "layout" in lower or "position" in lower):
         if has_hud and ("position" in lower or "location" in lower or "anchor" in lower or "where" in lower):
-            nxt = current.model_copy(update={"hud_anchor": "auto", "hud_x": None, "hud_y": None})
-            return (nxt, "Reset HUD & answer position to default")
+            return (current.model_copy(update={"hud_anchor": "auto", "hud_x": None, "hud_y": None}), "Reset HUD & answer position to default")
         return (OverlayPrefs(), "Reset overlay & HUD preferences to defaults")
 
-    # Minimal mode shortcut
-    if has_minimal:
-        nxt = current.model_copy(update={"show_action_labels": False, "cursor_trail": False})
-        return (nxt, "Minimal overlay mode enabled (labels & trail hidden)")
+    updates: dict[str, Any] = {}
+    notes: list[str] = []
 
-    # Cursor trail toggle
+    if has_minimal:
+        updates.update({"show_action_labels": False, "cursor_trail": False})
+        notes.append("minimal overlay mode")
+
     if has_trail:
         if _HIDE_RE.search(lower):
-            return (current.model_copy(update={"cursor_trail": False}), "Cursor trail hidden")
-        if _SHOW_RE.search(lower):
-            return (current.model_copy(update={"cursor_trail": True}), "Cursor trail enabled")
+            updates["cursor_trail"] = False
+            notes.append("cursor trail hidden")
+        elif _SHOW_RE.search(lower):
+            updates["cursor_trail"] = True
+            notes.append("cursor trail enabled")
 
-    # Action labels / badges toggle
     if has_labels and (_HIDE_RE.search(lower) or _SHOW_RE.search(lower)):
         show = not bool(_HIDE_RE.search(lower))
-        return (current.model_copy(update={"show_action_labels": show}), "Action labels shown" if show else "Action labels hidden")
+        updates["show_action_labels"] = show
+        notes.append("action labels shown" if show else "action labels hidden")
 
-    # Cursor visibility & scale
-    if has_cursor and not has_hud:
+    # Cursor shape, visibility & scale (only when targeting the agent cursor, not "follow my cursor")
+    if has_cursor:
         if _RESET_RE.search(lower):
-            return (current.model_copy(update={"cursor_scale": 1.0, "cursor_enabled": True}), "Cursor size reset to 1.0x")
-        if _HIDE_RE.search(lower):
-            return (current.model_copy(update={"cursor_enabled": False}), "Overlay cursor hidden")
-        if _SHOW_RE.search(lower) and not (_BIGGER_RE.search(lower) or _SMALLER_RE.search(lower)):
-            return (current.model_copy(update={"cursor_enabled": True}), "Overlay cursor shown")
+            updates.update({"cursor_scale": 1.0, "cursor_shape": "arrow", "cursor_enabled": True})
+            notes.append("cursor reset to 1.0x arrow")
+        elif _HIDE_RE.search(lower) and not has_trail:
+            updates["cursor_enabled"] = False
+            notes.append("overlay cursor hidden")
+        elif _SHOW_RE.search(lower) and not (_BIGGER_RE.search(lower) or _SMALLER_RE.search(lower)) and not has_trail:
+            updates["cursor_enabled"] = True
+            notes.append("overlay cursor shown")
+        if has_form_verb:
+            for pat, shape, label in _CURSOR_SHAPE_PATTERNS:
+                if pat.search(lower_no_follow):
+                    updates.update({"cursor_shape": shape, "cursor_enabled": True})
+                    notes.append(f"cursor shape: {label}")
+                    break
         factor = _extract_factor(lower)
         if factor is not None:
             sc = _clamp(factor, 0.5, 2.5)
-            return (current.model_copy(update={"cursor_scale": sc, "cursor_enabled": True}), f"Cursor size set to {sc:.2g}x")
-        if _BIGGER_RE.search(lower):
+            updates.update({"cursor_scale": sc, "cursor_enabled": True})
+            notes.append(f"cursor size {sc:.2g}x")
+        elif _BIGGER_RE.search(lower):
             step = 0.6 if re.search(r"\b(?:huge|giant|way|much)\b", lower) else 0.35
             sc = _clamp(current.cursor_scale + step, 0.5, 2.5)
-            return (current.model_copy(update={"cursor_scale": sc, "cursor_enabled": True}), f"Cursor size set to {sc:.2g}x")
-        if _SMALLER_RE.search(lower):
+            updates.update({"cursor_scale": sc, "cursor_enabled": True})
+            notes.append(f"cursor size {sc:.2g}x")
+        elif _SMALLER_RE.search(lower):
             step = 0.35 if re.search(r"\b(?:tiny|way|much)\b", lower) else 0.25
             sc = _clamp(current.cursor_scale - step, 0.5, 2.5)
-            return (current.model_copy(update={"cursor_scale": sc, "cursor_enabled": True}), f"Cursor size set to {sc:.2g}x")
+            updates.update({"cursor_scale": sc, "cursor_enabled": True})
+            notes.append(f"cursor size {sc:.2g}x")
 
-    # Animation speed
     if has_anim:
         if _FASTER_RE.search(lower):
             sp = _clamp(current.animation_speed + 0.3, 0.5, 2.0)
-            return (current.model_copy(update={"animation_speed": sp}), f"Animation speed set to {sp:.2g}x")
-        if _SLOWER_RE.search(lower):
+            updates["animation_speed"] = sp
+            notes.append(f"animations {sp:.2g}x")
+        elif _SLOWER_RE.search(lower):
             sp = _clamp(current.animation_speed - 0.25, 0.5, 2.0)
-            return (current.model_copy(update={"animation_speed": sp}), f"Animation speed set to {sp:.2g}x")
+            updates["animation_speed"] = sp
+            notes.append(f"animations {sp:.2g}x")
 
-    # HUD / Answer placement ("put your answers here", "move HUD to top right")
-    if has_hud:
-        if _HERE_RE.search(lower) and (_MOVE_VERB_RE.search(lower) or has_self or "hud" in lower or "pill" in lower or "answer" in lower):
-            if pointer_xy is None:
-                return None
-            px, py = round(float(pointer_xy[0]), 1), round(float(pointer_xy[1]), 1)
-            nxt = current.model_copy(update={"hud_anchor": "custom", "hud_x": px, "hud_y": py})
-            return (nxt, f"Answers & HUD anchored here ({int(px)}, {int(py)})")
-        for pat, anchor, label in _ANCHOR_PATTERNS:
-            if pat.search(lower):
-                nxt = current.model_copy(update={"hud_anchor": anchor, "hud_x": None, "hud_y": None})
-                return (nxt, f"Answers & HUD moved to {label}")
-        if _BIGGER_RE.search(lower):
-            sc = _clamp(current.hud_scale + 0.12, 0.8, 1.45)
-            return (current.model_copy(update={"hud_scale": sc}), f"HUD & answer scale set to {int(sc * 100)}%")
-        if _SMALLER_RE.search(lower):
-            sc = _clamp(current.hud_scale - 0.12, 0.8, 1.45)
-            return (current.model_copy(update={"hud_scale": sc}), f"HUD & answer scale set to {int(sc * 100)}%")
-    return None
+    # Follow cursor mode ("follow my cursor" / "stop following my cursor")
+    if has_stop_follow:
+        updates.update({"hud_anchor": "auto", "hud_x": None, "hud_y": None})
+        notes.append("stopped following cursor")
+    elif has_follow:
+        updates.update({"hud_anchor": "follow_cursor", "hud_x": None, "hud_y": None})
+        notes.append("following cursor")
+
+    # HUD form ("turn into a dot", "switch back to pill", "compact bar")
+    if not has_cursor and (has_form_verb or re.search(r"\b(?:dot|pill|compact)\s+mode\b", lower)):
+        for pat, form, label in _HUD_FORM_PATTERNS:
+            if pat.search(lower_no_follow):
+                updates["hud_form"] = form
+                notes.append(f"HUD form: {label}")
+                break
+
+    # HUD placement & scale (skip size if cursor already claimed bigger/smaller)
+    if has_hud and not has_cursor:
+        if "hud_anchor" not in updates:
+            if _HERE_RE.search(lower) and (_MOVE_VERB_RE.search(lower) or has_self or "hud" in lower or "pill" in lower or "answer" in lower or "dot" in lower):
+                if pointer_xy is not None:
+                    px, py = round(float(pointer_xy[0]), 1), round(float(pointer_xy[1]), 1)
+                    updates.update({"hud_anchor": "custom", "hud_x": px, "hud_y": py})
+                    notes.append(f"HUD anchored here ({int(px)}, {int(py)})")
+            else:
+                for pat, anchor, label in _ANCHOR_PATTERNS:
+                    if pat.search(lower):
+                        updates.update({"hud_anchor": anchor, "hud_x": None, "hud_y": None})
+                        notes.append(f"HUD moved to {label}")
+                        break
+        factor = _extract_factor(lower)
+        if factor is not None:
+            sc = _clamp(factor, 0.65, 1.6)
+            updates["hud_scale"] = sc
+            notes.append(f"HUD scale {int(sc * 100)}%")
+        elif _BIGGER_RE.search(lower):
+            sc = _clamp(current.hud_scale + 0.15, 0.65, 1.6)
+            updates["hud_scale"] = sc
+            notes.append(f"HUD scale {int(sc * 100)}%")
+        elif _SMALLER_RE.search(lower):
+            sc = _clamp(current.hud_scale - 0.15, 0.65, 1.6)
+            updates["hud_scale"] = sc
+            notes.append(f"HUD scale {int(sc * 100)}%")
+
+    if not updates:
+        return None
+    summary = "; ".join(notes).capitalize()
+    return (current.model_copy(update=updates), summary)
 
 
 def _format_toml_value(val: Any) -> str:

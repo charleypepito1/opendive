@@ -151,8 +151,8 @@ function createHud(stage, client, timers = window) {
     const busy = state !== "IDLE" && !finished;
     const active = busy && !paused && !pending && !hasHold && !hasPlan && !hasSurface && !feedback && !answer;
     const listening = state === "ARMED" || state === "DICTATING";
-    const isIdle = !(busy || paused || pending != null || hasHold || hasPlan || hasSurface || command || answer || feedback || v34H > 0);
-    $("btn-command").hidden = !isMac || !isIdle;
+    const isIdle = !(busy || paused || pending != null || hasHold || hasPlan || hasSurface || command || answer || feedback || v34H > 0), keepIdleDot = Boolean(prefs?.isDot() || prefs?.isFollow());
+    $("btn-command").hidden = (!isMac && !keepIdleDot) || !isIdle;
     $("blindfold").hidden = !paused;
     $("confirm-card").hidden = !pending || hasHold || hasPlan;
     $("command-bar").hidden = !command || hasHold || hasPlan;
@@ -185,9 +185,9 @@ function createHud(stage, client, timers = window) {
     transcript.scrollLeft = partial && listening ? transcript.scrollWidth : 0;
     const hasSheet = Boolean(pending || answer || paused || hasHold || hasPlan || hasSurface || v34H > 0 || (feedback && feedbackError));
     const sheetHeight = hasSurface ? 360 : (hasPlan ? 350 : (hasHold ? 220 : (answer ? 320 : (feedback && feedbackError ? 132 : (pending || paused ? 300 : v34H)))));
-    const bar = active || command || feedback;
-    syncWindowSize(hasSheet ? 540 : bar ? 524 : 160, hasSheet ? sheetHeight : command ? 86 : bar ? 48 : 28);
-    if (!isMac) { const vis = !isIdle; if (vis !== lastHudVis) { lastHudVis = vis; if (!vis) callTauri("hide_hud_pill"); else if (!command) callTauri("show_hud_pill"); } }
+    const bar = active || command || feedback, idleDot = isIdle && Boolean(prefs?.isDot()), barW = prefs?.isCompact() ? 360 : 524;
+    syncWindowSize(hasSheet ? 540 : bar ? barW : (idleDot ? 36 : 160), hasSheet ? sheetHeight : command ? 86 : bar ? 48 : (idleDot ? 36 : 28));
+    if (!isMac) { const vis = !isIdle || keepIdleDot; if (vis !== lastHudVis) { lastHudVis = vis; if (!vis) callTauri("hide_hud_pill"); else if (!command) callTauri("show_hud_pill"); } }
     const needEsc = Boolean(answer || pending || hasPlan || hasSurface || command || v34H > 0 || state === "ARMED" || (state !== "IDLE" && !finished));
     if (needEsc !== lastEscHook) { lastEscHook = needEsc; callTauri("set_escape_dismiss", { active: needEsc }); }
   }

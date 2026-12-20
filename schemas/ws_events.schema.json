@@ -704,6 +704,17 @@
           "title": "Cursor Scale",
           "type": "number"
         },
+        "cursor_shape": {
+          "default": "arrow",
+          "enum": [
+            "arrow",
+            "dot",
+            "ring",
+            "crosshair"
+          ],
+          "title": "Cursor Shape",
+          "type": "string"
+        },
         "cursor_trail": {
           "default": true,
           "title": "Cursor Trail",
@@ -719,15 +730,26 @@
             "bottom_left",
             "bottom_center",
             "bottom_right",
-            "custom"
+            "custom",
+            "follow_cursor"
           ],
           "title": "Hud Anchor",
           "type": "string"
         },
+        "hud_form": {
+          "default": "pill",
+          "enum": [
+            "pill",
+            "dot",
+            "compact"
+          ],
+          "title": "Hud Form",
+          "type": "string"
+        },
         "hud_scale": {
           "default": 1.0,
-          "maximum": 1.45,
-          "minimum": 0.8,
+          "maximum": 1.6,
+          "minimum": 0.65,
           "title": "Hud Scale",
           "type": "number"
         },

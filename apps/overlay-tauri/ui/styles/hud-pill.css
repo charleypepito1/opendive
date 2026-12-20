@@ -71,6 +71,44 @@
 
 #btn-command:is(:hover, :focus) span { opacity: 1; transition-delay: 60ms; }
 
+/* Dot HUD form: minimal breathing Bone Plate orb when idle (ideal for follow-cursor mode). */
+.hud-stage[data-form="dot"] #btn-command {
+  width: 24px;
+  height: 24px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1.5px solid rgba(232, 230, 227, .42);
+  box-shadow: 0 2px 10px rgba(12, 12, 12, .56), 0 0 0 1px rgba(12, 12, 12, .9);
+}
+.hud-stage[data-form="dot"] #btn-command span { display: none; }
+.hud-stage[data-form="dot"] #btn-command::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--amber);
+  transform: translate(-50%, -50%);
+  animation: od-dot-breathe calc(2200ms / var(--od-anim-speed, 1)) ease-in-out infinite;
+}
+.hud-stage[data-form="dot"] #btn-command:is(:hover, :focus) {
+  width: 28px;
+  height: 28px;
+  border-color: var(--amber);
+  background: var(--bg);
+  box-shadow: 0 0 0 2px rgba(224, 163, 59, .26), 0 2px 12px rgba(12, 12, 12, .62);
+}
+@keyframes od-dot-breathe {
+  0%, 100% { opacity: .68; transform: translate(-50%, -50%) scale(.88); }
+  50% { opacity: 1; transform: translate(-50%, -50%) scale(1.12); }
+}
+
+.hud-stage[data-form="compact"] { width: min(380px, 100%); }
+.hud-stage[data-form="compact"] .hud-strip { height: 28px; padding: 0 16px; gap: 8px; }
+
 /* The host decides whether the idle button is available, independently of the dock. */
 .hud-stage[data-dock="bottom"] { inset: auto 0 0; }
 .hud-stage[data-dock="bottom"] #btn-command::before { inset: -6px 0 0; }

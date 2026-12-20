@@ -15,7 +15,10 @@ HudAnchor = Literal[
     "bottom_center",
     "bottom_right",
     "custom",
+    "follow_cursor",
 ]
+HudForm = Literal["pill", "dot", "compact"]
+CursorShape = Literal["arrow", "dot", "ring", "crosshair"]
 
 
 class OverlayPrefs(BaseModel):
@@ -26,12 +29,14 @@ class OverlayPrefs(BaseModel):
     hud_anchor: HudAnchor = "auto"
     hud_x: float | None = None
     hud_y: float | None = None
-    hud_scale: float = Field(default=1.0, ge=0.8, le=1.45)
+    hud_scale: float = Field(default=1.0, ge=0.65, le=1.6)
+    hud_form: HudForm = "pill"
     cursor_scale: float = Field(default=1.0, ge=0.5, le=2.5)
+    cursor_shape: CursorShape = "arrow"
     cursor_enabled: bool = True
     cursor_trail: bool = True
     show_action_labels: bool = True
     animation_speed: float = Field(default=1.0, ge=0.5, le=2.0)
 
 
-__all__ = ["HudAnchor", "OverlayPrefs"]
+__all__ = ["CursorShape", "HudAnchor", "HudForm", "OverlayPrefs"]

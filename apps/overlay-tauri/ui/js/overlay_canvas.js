@@ -363,10 +363,10 @@ function createOverlay(root, timers) {
     root.style?.setProperty?.("--od-anim-speed", String(prefs.animation_speed ?? 1));
     const changed = key => previous && previous[key] !== prefs[key];
     if (!blindfold && prefs.cursor_enabled !== false &&
-        (changed("cursor_scale") || changed("cursor_enabled") || changed("cursor_trail"))) {
+        (changed("cursor_scale") || changed("cursor_shape") || changed("cursor_enabled") || changed("cursor_trail"))) {
       cursor?.previewScale(prefs);
     } else cursor?.setPrefs(prefs);
-    if (!blindfold && (changed("hud_anchor") || changed("hud_x") || changed("hud_y"))) flashAnchor(prefs);
+    if (!blindfold && prefs.hud_anchor !== "follow_cursor" && (changed("hud_anchor") || changed("hud_x") || changed("hud_y"))) flashAnchor(prefs);
     void syncOverlayVisible();
   }
 
