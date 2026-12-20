@@ -210,3 +210,54 @@ def test_voice_ordinal_the_last_one_activates_teach_me_mode(tmp_path: Path) -> N
     assert daemon._pending_question is not None
     assert daemon._pending_question.mode == "teach"
     assert len(seen_goals) == 1
+
+
+def test_natural_change_hud_and_dont_like_style_toggle_immediately_even_after_ask_user(tmp_path: Path) -> None:
+    agent_calls: list[str] = []
+
+    class _AskAgentLoop:
+        visual_redactor_ready = False
+        learning_runtime: Any = None
+        keyframe_ring: Any = None
+        keyframe_watcher: Any = None
+        taught_memory: Any = None
+
+        async def run_task(self, utterance: str, _probe: ContextProbe, **_kw: Any) -> AgentRunResult:
+            agent_calls.append(utterance)
+            return AgentRunResult(status="ask_user", message="What should I change?", tier=ExecutionTier.TIER3A)
+
+    daemon = HeadlessDaemon(
+        OpenDiveConfig(),
+        agent_loop=_AskAgentLoop(),  # type: ignore[arg-type]
+        config_path=tmp_path / "config.toml",
+    )
+    # 1. Natural phrases toggle Orb <-> Precision Rail directly in Tier-0 without invoking Vision.
+    for phrase, expected_theme in (
+        ("can you change the HUD", "rail"),
+        ("can you change the HUD", "orb"),
+        ("I don't like your style", "rail"),
+        ("change the hood", "orb"),
+        ("switch style", "rail"),
+        ("I hate this HUD", "orb"),
+    ):
+        out = daemon.on_utterance(phrase, TriggerSource.VOICE)
+        assert out.status == "executed" and out.tier == ExecutionTier.TIER0.value, phrase
+        assert daemon.config.overlay.prefs.hud_theme == expected_theme, phrase
+    assert agent_calls == []
+
+    # 2. Even if Vision previously left an active ask_user PendingQuestion, style/HUD change still wins in Tier-0.
+    daemon.on_utterance("do something ambiguous on screen", TriggerSource.HOTKEY)
+    assert daemon._pending_question is not None and daemon._pending_question.mode == "clarify"
+    assert len(agent_calls) == 1
+
+    out_flip = daemon.on_utterance("I don't like your style", TriggerSource.VOICE)
+    assert out_flip.status == "executed" and out_flip.tier == ExecutionTier.TIER0.value
+    assert daemon.config.overlay.prefs.hud_theme == "rail"
+    assert daemon._pending_question is None
+    assert len(agent_calls) == 1
+
+    # 3. Negative guards: external style phrases and specific HUD edits do not accidentally flip theme.
+    base = OverlayPrefs(hud_theme="orb")
+    assert parse_overlay_pref_command("change the style of this heading", base) is None
+    dot_res = parse_overlay_pref_command("change the HUD to a dot", base)
+    assert dot_res is not None and dot_res[0].hud_form == "dot" and dot_res[0].hud_theme == "orb"

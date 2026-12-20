@@ -29,7 +29,15 @@ _ANIM_NOUN_RE = re.compile(r"\b(?:animations?|motion|overlay\s+animations?)\b", 
 _ACK_NOUN_RE = re.compile(r"\b(?:voice\s+acks?|voice\s+acknowledg\w*|spoken\s+acks?|voice\s+replies|voice\s+responses?|acknowledg\w*)\b", re.IGNORECASE)
 _THEME_RAIL_RE = re.compile(r"\b(?:precision\s+rail|minimal\s+rail|rail\s+(?:mode|theme|style|preset|hud)|clean\s+rail|minimal\s+theme|non[- ]?invasive\s+(?:mode|preset|theme|hud))\b", re.IGNORECASE)
 _THEME_ORB_RE = re.compile(r"\b(?:ambient\s+orb|companion\s+orb|star[- ]?orb|orb\s+(?:mode|theme|style|preset|hud)|companion\s+(?:mode|theme|preset))\b", re.IGNORECASE)
-_THEME_TOGGLE_RE = re.compile(r"\b(?:(?:switch|change|swap|flip)\s+(?:to\s+)?(?:the\s+)?other\s+(?:hud|theme|style|preset|bar)|other\s+(?:hud|theme|style)|toggle\s+(?:the\s+)?(?:hud\s+)?(?:theme|style))\b", re.IGNORECASE)
+_THEME_TOGGLE_RE = re.compile(
+    r"\b(?:(?:switch|change|swap|flip|toggle|try|show(?:\s+me)?|give\s+me|use)\s+(?:to\s+)?(?:the\s+|your\s+|my\s+|a\s+)?(?:(?:other|different|another|new)\s+)?(?:hud|h\.?\s*u\.?\s*d\.?|hood|theme|styles?|preset|look|appearance|ui|overlay|bar)|"
+    r"(?:other|different|another)\s+(?:hud|h\.?\s*u\.?\s*d\.?|hood|theme|style|preset)|"
+    r"(?:don'?t\s+like|dislike|hate|sick\s+of|tired\s+of)\s+(?:your|this|the)\s+(?:hud|h\.?\s*u\.?\s*d\.?|hood|theme|style|look|ui|overlay|design)|"
+    r"(?:your|this|the)\s+(?:hud|h\.?\s*u\.?\s*d\.?|theme|style|look)\s+(?:is\s+)?(?:ugly|bad|annoying|too\s+much|weird|awful|terrible)|"
+    r"switch\s+back\s+(?:to\s+(?:the\s+)?)?(?:other|previous|old)\s+(?:hud|theme|style)|change\s+(?:the\s+|your\s+)?hud\s+back)\b",
+    re.IGNORECASE,
+)
+_EXTERNAL_STYLE_RE = re.compile(r"\b(?:style|theme|look|bar|ui)\s+(?:of|for|in|on)\b", re.IGNORECASE)
 _HUD_NOUN_RE = re.compile(
     r"\b(?:(?:your\s+)?(?:answers?|replies|responses?|hud|pill|bar|overlay|notifications?|cards?|popups?|dot|r[eé]ponses?)|the\s+(?:hud|pill|overlay|dot|answer\s+(?:box|card)))\b",
     re.IGNORECASE,
@@ -174,7 +182,9 @@ def parse_overlay_pref_command(
     has_minimal = bool(_MINIMAL_RE.search(lower))
     has_form_verb = bool(_FORM_VERB_RE.search(lower))
     has_form_mode = bool(re.search(r"\b(?:dot|pill|compact)\s+mode\b", lower))
-    has_theme = bool(_THEME_RAIL_RE.search(lower) or _THEME_ORB_RE.search(lower) or _THEME_TOGGLE_RE.search(lower))
+    has_theme_explicit = bool(_THEME_RAIL_RE.search(lower) or _THEME_ORB_RE.search(lower))
+    has_theme_toggle = bool(_THEME_TOGGLE_RE.search(lower)) and not (bool(_EXTERNAL_STYLE_RE.search(lower)) and not has_self and "hud" not in lower)
+    has_theme = has_theme_explicit or has_theme_toggle
 
     if not (has_cursor or has_trail or has_labels or has_anim or has_ack or has_hud or has_minimal or has_follow or has_stop_follow or has_form_mode or has_theme):
         return None
@@ -282,20 +292,16 @@ def parse_overlay_pref_command(
         updates.update({"hud_anchor": "follow_cursor", "hud_x": None, "hud_y": None})
         notes.append("following cursor")
 
-    # HUD visual theme ("switch to precision rail" / "switch to ambient orb" / "switch to the other HUD")
+    # HUD visual theme (explicit preset wins immediately; generic "change the HUD" / "don't like your style" toggles below if no specific size/form/position edit was requested)
     if _THEME_RAIL_RE.search(lower):
         updates["hud_theme"] = "rail"
-        notes.append("HUD theme: Precision Rail")
+        notes.append("Switched to Precision Rail")
     elif _THEME_ORB_RE.search(lower):
         updates["hud_theme"] = "orb"
-        notes.append("HUD theme: Ambient Companion Orb")
-    elif _THEME_TOGGLE_RE.search(lower):
-        next_theme = "rail" if current.hud_theme == "orb" else "orb"
-        updates["hud_theme"] = next_theme
-        notes.append("HUD theme: Precision Rail" if next_theme == "rail" else "HUD theme: Ambient Companion Orb")
+        notes.append("Switched to Ambient Companion Orb")
 
     # HUD form ("turn into a dot", "switch back to pill", "compact bar")
-    if not has_cursor and not has_theme and (has_form_verb or re.search(r"\b(?:dot|pill|compact)\s+mode\b", lower)):
+    if not has_cursor and not has_theme_explicit and (has_form_verb or re.search(r"\b(?:dot|pill|compact)\s+mode\b", lower)):
         for pat, form, label in _HUD_FORM_PATTERNS:
             if pat.search(lower_no_follow):
                 updates["hud_form"] = form
@@ -330,9 +336,15 @@ def parse_overlay_pref_command(
             updates["hud_scale"] = sc
             notes.append(f"HUD scale {round(sc * 100)}%")
 
+    if not updates and has_theme_toggle:
+        next_theme = "rail" if current.hud_theme == "orb" else "orb"
+        updates["hud_theme"] = next_theme
+        label = "Precision Rail" if next_theme == "rail" else "Ambient Companion Orb"
+        notes.append(f"Switched to {label} (say 'change the HUD' to flip back)")
     if not updates:
         return None
-    summary = "; ".join(notes).capitalize()
+    raw_summary = "; ".join(notes)
+    summary = raw_summary[0].upper() + raw_summary[1:] if raw_summary else ""
     return (current.model_copy(update=updates), summary)
 
 
@@ -341,8 +353,7 @@ def _format_toml_value(val: Any) -> str:
         return "true" if val else "false"
     if isinstance(val, (int, float)):
         return f"{val:.2f}" if isinstance(val, float) else str(val)
-    escaped = str(val).replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
+    return f'"{str(val).replace(chr(92), chr(92) * 2).replace(chr(34), chr(92) + chr(34))}"'
 
 
 def persist_overlay_prefs(prefs: OverlayPrefs, config_path: Path | None) -> bool:
@@ -352,28 +363,19 @@ def persist_overlay_prefs(prefs: OverlayPrefs, config_path: Path | None) -> bool
     try:
         config_path.parent.mkdir(parents=True, exist_ok=True)
         existing = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-        lines = existing.splitlines()
-        out: list[str] = []
-        skip = False
-        for line in lines:
+        out, skip = [], False
+        for line in existing.splitlines():
             stripped = line.strip()
             if stripped.startswith("[") and stripped.endswith("]"):
-                if stripped == "[overlay.prefs]":
-                    skip = True
+                skip = stripped == "[overlay.prefs]"
+                if skip:
                     continue
-                skip = False
             if not skip:
                 out.append(line)
         while out and not out[-1].strip():
             out.pop()
-        data = prefs.model_dump()
-        block = ["[overlay.prefs]"]
-        for key, val in data.items():
-            if val is None:
-                continue
-            block.append(f"{key} = {_format_toml_value(val)}")
-        new_text = ("\n".join(out) + "\n\n" if out else "") + "\n".join(block) + "\n"
-        config_path.write_text(new_text, encoding="utf-8")
+        block = ["[overlay.prefs]", *(f"{k} = {_format_toml_value(v)}" for k, v in prefs.model_dump().items() if v is not None)]
+        config_path.write_text(("\n".join(out) + "\n\n" if out else "") + "\n".join(block) + "\n", encoding="utf-8")
         return True
     except Exception:
         return False
@@ -401,6 +403,7 @@ def try_dispatch_overlay_pref(
     if parsed is None:
         return None
     new_prefs, summary = parsed
+    daemon._pending_question = None
     new_overlay = daemon.config.overlay.model_copy(update={"prefs": new_prefs})
     daemon.config = daemon.config.model_copy(update={"overlay": new_overlay})
     if daemon.agent_loop is not None:

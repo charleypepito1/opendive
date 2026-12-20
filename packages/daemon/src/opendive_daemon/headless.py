@@ -408,6 +408,9 @@ class HeadlessDaemon:
             self._emit(self.fsm.steer_mid_task("spoken_steer"))
 
         probe = self._build_probe(cleaned, effective_source)
+        t_route = time.perf_counter()
+        if not skip_fastpath and getattr(self._pending_question, "mode", None) != "teach" and (pref_out := _opv.try_dispatch_overlay_pref(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
+            return pref_out
         if (pq := self._pending_question) is not None:
             self._pending_question = None
             if (time.monotonic() - pq.asked_at) <= 90.0:
@@ -423,8 +426,6 @@ class HeadlessDaemon:
         out: DispatchOutcome
         if not skip_fastpath and (why_out := _hd.dispatch_whyline_query(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
             out = why_out
-        elif not skip_fastpath and (pref_out := _opv.try_dispatch_overlay_pref(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
-            out = pref_out
         elif not skip_fastpath and (ui_out := _st.try_dispatch_self_ui_or_teach(self, cleaned, probe, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
             out = ui_out
         elif not skip_fastpath and (plan := _fg.filter_fastpath_for_probe(self.action_memory.match_followup(cleaned, trigger_source=effective_source) or _rtr.match_fastpath(cleaned, macros=self.macros, apps=self.apps, trigger_source=effective_source, min_score=float(self.config.router.tier0_rapidfuzz_min)), probe, cleaned)) is not None:
