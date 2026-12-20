@@ -43,9 +43,7 @@ from opendive_router import safety_gate as _sg
 
 GBUFFER_STALE_S = 1.5
 _DIRECT_CLICK_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click"})
-_TERMINAL_UIA_DENIAL_CODES: frozenset[str] = frozenset(
-    {"blindfold_blocked", "no_permission", "element_disabled", "uia_timeout", "perm_denied"}
-)
+_TERMINAL_UIA_DENIAL_CODES: frozenset[str] = frozenset({"blindfold_blocked", "no_permission", "element_disabled", "uia_timeout", "perm_denied"})
 _BLOCKED_UIA_CODES: frozenset[str] = frozenset({"blindfold_blocked", "no_permission", "perm_denied"})
 
 
@@ -252,6 +250,8 @@ async def try_direct_hit_stage(
         gbuffer.purge_blindfold()
         return (AgentRunResult(status="blocked", message=decision.reason, tier=ExecutionTier.TIER1_5), None)
 
+    if decision.requires_app_focus and (bf_tgt := _v38.check_live_blindfold_and_purge(ContextProbe(utterance="", active_app=decision.requires_app_focus, active_window_title=decision.requires_app_focus), config=config, desktop_gbuffer=gbuffer)[0]) is not None:
+        return (AgentRunResult(status="blocked", message=bf_tgt, tier=ExecutionTier.TIER1_5), None)
     if decision.requires_app_focus and adapter is not None and mode != ExecutionMode.DRY_RUN:
         target_app = decision.requires_app_focus
         if not (await asyncio.to_thread(adapter.focus_app, target_app)).ok:
@@ -328,6 +328,8 @@ async def try_system1_grounded_stage(
         return (None, None)
     if (bf_msg := _v38.check_live_blindfold_and_purge(probe, config=config, adapter=adapter, desktop_gbuffer=gbuffer)[0]) is not None:
         return (AgentRunResult(status="blocked", message=bf_msg, tier=ExecutionTier.TIER1_5), None)
+    if dec.decision in {"focus_app", "open_app"} and dec.action_arg and (bf_tgt := _v38.check_live_blindfold_and_purge(ContextProbe(utterance="", active_app=dec.action_arg, active_window_title=dec.action_arg), config=config, desktop_gbuffer=gbuffer)[0]) is not None:
+        return (AgentRunResult(status="blocked", message=bf_tgt, tier=ExecutionTier.TIER1_5), None)
     tb = ScreenRect(x=dec.bounds[0], y=dec.bounds[1], width=max(1.0, dec.bounds[2]), height=max(1.0, dec.bounds[3])) if dec.bounds else None
     if dec.is_destructive_ui and not human_approved:
         pa = _rb.make_system1_pending_action(dec, snap, target_bounds=tb)

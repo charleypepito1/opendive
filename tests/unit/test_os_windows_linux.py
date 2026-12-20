@@ -64,7 +64,8 @@ class _FakeWin32:
         self._maybe_raise("get_window_process_name")
         return self.windows.get(hwnd, ("", ""))[0]
 
-    def find_window(self, query: str) -> int | None:
+    def find_window(self, query: str, *, min_rank: int = 1) -> int | None:
+        _ = min_rank
         self._maybe_raise("find_window")
         needle = query.lower()
         return next((h for h, (p, t) in self.windows.items() if needle in p.lower() or needle in t.lower()), None)

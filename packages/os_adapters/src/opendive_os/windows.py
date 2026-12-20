@@ -60,7 +60,7 @@ class Win32Backend(Protocol):
     def get_foreground_window(self) -> int: ...
     def get_window_text(self, hwnd: int) -> str: ...
     def get_window_process_name(self, hwnd: int) -> str: ...
-    def find_window(self, query: str) -> int | None: ...
+    def find_window(self, query: str, *, min_rank: int = 1) -> int | None: ...
     def set_foreground_window(self, hwnd: int) -> bool: ...
     def show_window(self, hwnd: int, cmd_show: int) -> bool: ...
     def close_window(self, hwnd: int) -> bool: ...
@@ -154,10 +154,10 @@ class _LazyWin32Backend:
         except Exception:
             return ""
 
-    def find_window(self, query: str) -> int | None:
+    def find_window(self, query: str, *, min_rank: int = 1) -> int | None:
         if getattr(ctypes, "WINFUNCTYPE", None) is None:
             return None
-        return windows_apps.find_matching_window(self._user32(), query, self.get_window_text, self.get_window_process_name)
+        return windows_apps.find_matching_window(self._user32(), query, self.get_window_text, self.get_window_process_name, min_rank=min_rank)
 
     def list_open_windows(self) -> list[str]:
         if getattr(ctypes, "WINFUNCTYPE", None) is None:
@@ -314,8 +314,9 @@ class WindowsAdapter:
             if match is not None:
                 target, matched_name = match.path, match.name
         try:
-            for win_q in windows_apps.normalize_app_window_queries(query, matched_name):
-                if (existing_hwnd := self._win32.find_window(win_q)) is not None:
+            target_exe = target if target.lower().endswith(".exe") else ""
+            for win_q in windows_apps.normalize_app_window_queries(query, matched_name, target_exe):
+                if (existing_hwnd := windows_apps.call_find_window(self._win32, win_q, min_rank=4)) is not None:
                     focused = self._win32.set_foreground_window(existing_hwnd)
                     label = matched_name or win_q
                     msg = f"Focused {label}" if focused else f"{label} is already running"

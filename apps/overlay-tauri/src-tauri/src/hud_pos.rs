@@ -137,7 +137,7 @@ fn get_os_cursor_macos_logical() -> Option<(f64, f64)> {
 }
 
 #[cfg(target_os = "windows")]
-fn get_os_cursor_physical_for(_monitors: &[PhysicalMonitor]) -> Option<(f64, f64)> {
+fn get_os_cursor_desktop() -> Option<(f64, f64)> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
     unsafe {
@@ -147,14 +147,15 @@ fn get_os_cursor_physical_for(_monitors: &[PhysicalMonitor]) -> Option<(f64, f64
 }
 
 #[cfg(target_os = "macos")]
-fn get_os_cursor_physical_for(monitors: &[PhysicalMonitor]) -> Option<(f64, f64)> {
-    let (lx, ly) = get_os_cursor_macos_logical()?;
-    let scale = select_monitor_logical(monitors, Some((lx, ly))).map(|m| m.scale.max(1.0)).unwrap_or(1.0);
-    Some((lx * scale, ly * scale))
-}
+fn get_os_cursor_desktop() -> Option<(f64, f64)> { get_os_cursor_macos_logical() }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn get_os_cursor_physical_for(_monitors: &[PhysicalMonitor]) -> Option<(f64, f64)> { None }
+fn get_os_cursor_desktop() -> Option<(f64, f64)> { None }
+
+/// Hit-test a desktop point using logical coords on macOS and physical virtual-desktop coords on Windows.
+pub fn select_monitor_for_platform(monitors: &[PhysicalMonitor], pt: Option<(f64, f64)>, is_macos: bool) -> Option<PhysicalMonitor> {
+    if is_macos { select_monitor_logical(monitors, pt) } else { select_monitor_physical(monitors, pt) }
+}
 
 /// Hit-test a physical cursor point against monitors in physical pixel coordinates.
 pub fn select_monitor_physical(monitors: &[PhysicalMonitor], pt: Option<(f64, f64)>) -> Option<PhysicalMonitor> {
@@ -238,18 +239,21 @@ pub fn compute_hud_origin(
     }
 }
 
-/// Compute physical HUD origin `(phys_x, phys_y, logical_x, logical_y, dock)` on `mon`
-/// using monitor-local logical coordinates scaled by `mon.scale`.
+/// Compute physical HUD origin `(phys_x, phys_y, out_x, out_y, dock)` on `mon`
+/// using logical desktop coords on macOS and physical virtual-desktop coords on Windows.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_hud_physical_origin(
     mon: PhysicalMonitor, w_log: f64, h_log: f64, anchor: &str,
-    cursor_phys: Option<(f64, f64)>, custom_log: Option<(f64, f64)>, is_macos: bool,
+    cursor_pt: Option<(f64, f64)>, custom_pt: Option<(f64, f64)>, is_macos: bool,
 ) -> (i32, i32, f64, f64, &'static str) {
     let scale = mon.scale.max(1.0);
     let (mon_w_log, mon_h_log) = (mon.width / scale, mon.height / scale);
+    let to_local = |(x, y): (f64, f64)| {
+        if is_macos { (x - mon.x / scale, y - mon.y / scale) } else { ((x - mon.x) / scale, (y - mon.y) / scale) }
+    };
     let local_pt = match anchor {
-        "follow_cursor" => cursor_phys.map(|(px, py)| ((px - mon.x) / scale, (py - mon.y) / scale)),
-        "custom" => custom_log.map(|(lx, ly)| (lx - mon.x / scale, ly - mon.y / scale)),
+        "follow_cursor" => cursor_pt.map(to_local),
+        "custom" => custom_pt.map(to_local),
         _ => None,
     };
     let (local_lx, local_ly, dock) = compute_hud_origin(
@@ -258,7 +262,8 @@ pub fn compute_hud_physical_origin(
     );
     let phys_x = (mon.x + local_lx * scale).round() as i32;
     let phys_y = (mon.y + local_ly * scale).round() as i32;
-    (phys_x, phys_y, mon.x / scale + local_lx, mon.y / scale + local_ly, dock)
+    let (out_x, out_y) = if is_macos { (mon.x / scale + local_lx, mon.y / scale + local_ly) } else { (mon.x + local_lx * scale, mon.y + local_ly * scale) };
+    (phys_x, phys_y, out_x, out_y, dock)
 }
 
 fn collect_physical_monitors(app: &AppHandle) -> Vec<PhysicalMonitor> {
@@ -288,8 +293,8 @@ fn ensure_follow_cursor_loop(app: &AppHandle) {
             // Hold expanded cards steady so users can click Dismiss/Approve/type without chasing them.
             if h <= 90.0 {
                 let monitors = collect_physical_monitors(&handle);
-                if let Some((cx, cy)) = get_os_cursor_physical_for(&monitors) {
-                    if let Some(mon) = select_monitor_physical(&monitors, Some((cx, cy))) {
+                if let Some((cx, cy)) = get_os_cursor_desktop() {
+                    if let Some(mon) = select_monitor_for_platform(&monitors, Some((cx, cy)), cfg!(target_os = "macos")) {
                         let (tx_i, ty_i, _, _, _) = compute_hud_physical_origin(
                             mon, w, h, "follow_cursor", Some((cx, cy)), None, cfg!(target_os = "macos"),
                         );
@@ -326,20 +331,20 @@ pub fn position_hud_pill(app: &AppHandle, width: f64, height: f64) -> Result<ser
         .and_then(|st| st.pref.lock().ok().map(|mut g| { g.last_w = clamped_w; g.last_h = clamped_h; (g.anchor.clone(), g.custom_x, g.custom_y) }))
         .unwrap_or_else(|| ("auto".to_string(), None, None));
     let monitors = collect_physical_monitors(app);
-    let cursor_phys = if anchor == "follow_cursor" {
+    let cursor_pt = if anchor == "follow_cursor" {
         ensure_follow_cursor_loop(app);
-        get_os_cursor_physical_for(&monitors)
+        get_os_cursor_desktop()
     } else { None };
-    let custom_log = cx.zip(cy);
+    let custom_pt = cx.zip(cy);
     let _ = hud.set_size(LogicalSize::new(clamped_w, clamped_h));
     let chosen = match anchor.as_str() {
-        "follow_cursor" => select_monitor_physical(&monitors, cursor_phys),
-        "custom" => select_monitor_logical(&monitors, custom_log),
+        "follow_cursor" => select_monitor_for_platform(&monitors, cursor_pt, cfg!(target_os = "macos")),
+        "custom" => select_monitor_for_platform(&monitors, custom_pt, cfg!(target_os = "macos")),
         _ => monitors.first().copied(),
     };
     if let Some(mon) = chosen {
         let (phys_x, phys_y, lx, ly, dock) = compute_hud_physical_origin(
-            mon, clamped_w, clamped_h, &anchor, cursor_phys, custom_log, cfg!(target_os = "macos"),
+            mon, clamped_w, clamped_h, &anchor, cursor_pt, custom_pt, cfg!(target_os = "macos"),
         );
         let _ = hud.set_position(PhysicalPosition::new(phys_x, phys_y));
         return Ok(serde_json::json!({ "x": lx, "y": ly, "dock": dock, "anchor": anchor }));
@@ -385,11 +390,26 @@ mod tests {
     fn mixed_dpi_dual_monitor_selects_monitor_2_in_physical_pixels() {
         let mon1 = PhysicalMonitor { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0, scale: 1.0 };
         let mon2 = PhysicalMonitor { x: 1920.0, y: 0.0, width: 2560.0, height: 1440.0, scale: 1.5 };
-        let picked = select_monitor_physical(&[mon1, mon2], Some((2200.0, 300.0))).expect("monitor 2");
+        let picked = select_monitor_for_platform(&[mon1, mon2], Some((2200.0, 300.0)), false).expect("monitor 2");
         assert_eq!(picked, mon2);
         let (phys_x, phys_y, _, _, dock) = compute_hud_physical_origin(picked, 160.0, 28.0, "follow_cursor", Some((2200.0, 300.0)), None, false);
         assert_eq!(dock, "top");
         assert!((1920..4480).contains(&phys_x) && (0..1440).contains(&phys_y));
+        // Windows custom anchor uses physical virtual-desktop coords without dividing mon2.x by mon2.scale.
+        assert_eq!(select_monitor_for_platform(&[mon1, mon2], Some((1500.0, 300.0)), false), Some(mon1));
+        let (cx_p, cy_p, _, _, _) = compute_hud_physical_origin(mon2, 160.0, 28.0, "custom", None, Some((2200.0, 300.0)), false);
+        assert_eq!(cx_p, 2080);
+        assert!((0..1440).contains(&cy_p));
+    }
+
+    #[test]
+    fn macos_retina_plus_1x_external_selects_monitor_2_in_logical_coords() {
+        let retina = PhysicalMonitor { x: 0.0, y: 0.0, width: 2880.0, height: 1800.0, scale: 2.0 };
+        let ext_1x = PhysicalMonitor { x: 1440.0, y: 0.0, width: 1920.0, height: 1080.0, scale: 1.0 };
+        let picked = select_monitor_for_platform(&[retina, ext_1x], Some((1500.0, 300.0)), true).expect("external monitor");
+        assert_eq!(picked, ext_1x);
+        let (phys_x, phys_y, lx, ly, dock) = compute_hud_physical_origin(picked, 160.0, 28.0, "follow_cursor", Some((1500.0, 300.0)), None, true);
+        assert_eq!((phys_x, phys_y, lx, ly, dock), (1522, 320, 1522.0, 320.0, "top"));
     }
 
     #[test]

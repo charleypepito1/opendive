@@ -139,8 +139,8 @@ class VisualActionExecutor:
         self.whyline_log.record(task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", outcome=_ver.OutcomeCode.TARGET_STALE, reason_code=_ver.WhylineReasonCode.OUT_OF_CONTENT_BOUNDS, evidence_fields={"norm_x": round(exc.norm_x, 2), "norm_y": round(exc.norm_y, 2), "recrop_attempt": attempt})
 
     def _check_safety(self, step: VisualPlanStep, *, probe: ContextProbe, step_idx: int, mode: ExecutionMode, human_approved: bool, history: list[str], target_bounds: ScreenRect | None, logical_xy: tuple[float, float] | None = None, end_xy: tuple[float, float] | None = None) -> AgentRunResult | None:
-        if (bf_target := _v38.check_step_target_blindfold(step, probe, self.config, self.visual_redactor, keyframe_ring=self.keyframe_ring, desktop_gbuffer=self.desktop_gbuffer)) is not None:
-            return AgentRunResult(status="blocked", message=bf_target, tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
+        if (bf_msg := _v38.check_live_blindfold_and_purge(probe, config=self.config, adapter=self.adapter, keyframe_ring=self.keyframe_ring, desktop_gbuffer=self.desktop_gbuffer, visual_redactor=self.visual_redactor)[0] or _v38.check_step_target_blindfold(step, probe, self.config, self.visual_redactor, keyframe_ring=self.keyframe_ring, desktop_gbuffer=self.desktop_gbuffer)) is not None:
+            return AgentRunResult(status="blocked", message=bf_msg, tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
         if step.text and _sg.is_denied_shell_text(step.text):
             return AgentRunResult(status="blocked", message=f"Blocked by DENY_TEXT safety rule: {step.text[:60]}", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
         needs_red = step.is_destructive_ui or _sg.is_destructive_target(step.label, step.target_ref, action=step.action, submit=step.submit) or (self.config.safety.confirm_clipboard_paste and _sg.is_clipboard_paste_action(step.action, step.text))
@@ -325,7 +325,7 @@ class VisualActionExecutor:
                         return veto
                     if (term := self._terminal_step_result(step, step_idx, history)) is not None:
                         return term
-                    if b_idx > 0 and step_may_shift and (bf_batch := _v38.check_live_blindfold_and_purge(probe, config=self.config, adapter=self.adapter, keyframe_ring=self.keyframe_ring, desktop_gbuffer=self.desktop_gbuffer, visual_redactor=self.visual_redactor)[0]) is not None:
+                    if (bf_batch := _v38.check_live_blindfold_and_purge(probe, config=self.config, adapter=self.adapter, keyframe_ring=self.keyframe_ring, desktop_gbuffer=self.desktop_gbuffer, visual_redactor=self.visual_redactor)[0]) is not None:
                         return AgentRunResult(status="blocked", message=bf_batch, tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                     if step.action == "wait":
                         prev_step_was_major_click = False

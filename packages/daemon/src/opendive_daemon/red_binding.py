@@ -294,7 +294,7 @@ def execute_pending_direct_action(
                     from opendive_daemon import visual_executor as _ve
 
                     vstep = VisualPlanStep.model_validate(action.visual_step)
-                    return await asyncio.to_thread(
+                    ok_v, msg_v = await asyncio.to_thread(
                         _ve._execute_visual_action,
                         vstep,
                         logical_xy=action.logical_xy,
@@ -302,6 +302,9 @@ def execute_pending_direct_action(
                         adapter=daemon.adapter,
                         abort_check=abort_fn,
                     )
+                    if ok_v and gbuffer is not None:
+                        gbuffer.invalidate()
+                    return (ok_v, msg_v)
 
                 if action.kind == "direct_click":
                     rpc = getattr(loop, "win_native_rpc", None) if loop is not None else None
@@ -347,7 +350,10 @@ def execute_pending_direct_action(
                         dry_run=False,
                         emit=daemon._emit,
                     )
-                    return res if res is not None else (False, f"Approved CommandForm '{form.action.value}' failed")
+                    ok_f, msg_f = res if res is not None else (False, f"Approved CommandForm '{form.action.value}' failed")
+                    if ok_f and gbuffer is not None:
+                        gbuffer.invalidate()
+                    return (ok_f, msg_f)
 
                 return (False, f"Unsupported approved action kind: {action.kind}")
 

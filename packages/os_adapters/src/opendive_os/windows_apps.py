@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import inspect
 import re
 import sys
 import threading
@@ -188,7 +189,7 @@ def _strip_app_qualifiers(text: str) -> str:
     return cleaned or stem
 
 
-def normalize_app_window_queries(query: str, matched_name: str = "") -> list[str]:
+def normalize_app_window_queries(query: str, matched_name: str = "", *extra: str) -> list[str]:
     """Return ordered, deduplicated window-match queries stripped of path, extensions, and ``(64bit)`` tags."""
     candidates: list[str] = []
     seen: set[str] = set()
@@ -200,7 +201,7 @@ def normalize_app_window_queries(query: str, matched_name: str = "") -> list[str
             seen.add(key)
             candidates.append(item)
 
-    for raw in (query, matched_name):
+    for raw in (query, matched_name, *extra):
         text = (raw or "").strip()
         if not text:
             continue
@@ -214,15 +215,30 @@ def normalize_app_window_queries(query: str, matched_name: str = "") -> list[str
     return candidates
 
 
+_FG_SIGNATURES: tuple[tuple[str, list[Any], Any], ...] = (
+    ("GetForegroundWindow", [], ctypes.c_void_p),
+    ("IsIconic", [ctypes.c_void_p], ctypes.c_int),
+    ("ShowWindow", [ctypes.c_void_p, ctypes.c_int], ctypes.c_int),
+    ("SetForegroundWindow", [ctypes.c_void_p], ctypes.c_int),
+    ("BringWindowToTop", [ctypes.c_void_p], ctypes.c_int),
+    ("GetWindowThreadProcessId", [ctypes.c_void_p, ctypes.c_void_p], ctypes.c_uint32),
+    ("AttachThreadInput", [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int], ctypes.c_int),
+)
+
+
 def force_foreground_window(user32: Any, hwnd: int, *, kernel32: Any | None = None) -> bool:
     """Bring ``hwnd`` to the foreground using ``ShowWindow(SW_RESTORE)`` and ``AttachThreadInput`` fallback."""
+    for name, argtypes, restype in _FG_SIGNATURES:
+        fn = getattr(user32, name, None)
+        if fn is not None and hasattr(fn, "restype"):
+            fn.argtypes, fn.restype = argtypes, restype
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, _SW_RESTORE)
     if user32.SetForegroundWindow(hwnd):
         return True
     fg_hwnd = 0
     with contextlib.suppress(AttributeError, OSError):
-        fg_hwnd = int(user32.GetForegroundWindow())
+        fg_hwnd = int(user32.GetForegroundWindow() or 0)
     k32 = kernel32 if kernel32 is not None else getattr(getattr(ctypes, "windll", None), "kernel32", None)
     if k32 is not None and hasattr(k32, "GetCurrentThreadId"):
         cur_tid = int(k32.GetCurrentThreadId())
@@ -270,8 +286,10 @@ def _window_matches_query(needle: str, title: str, proc: str) -> bool:
     return _window_match_rank(needle.lower(), title.lower(), proc.lower()) > 0
 
 
-def find_matching_window(user32: Any, query: str, get_text: Callable[[int], str], get_proc: Callable[[int], str]) -> int | None:
-    """Keep the frontmost window at the best rank, stopping only on an identity match."""
+def find_matching_window(
+    user32: Any, query: str, get_text: Callable[[int], str], get_proc: Callable[[int], str], *, min_rank: int = 1
+) -> int | None:
+    """Keep the frontmost window at the best rank >= ``min_rank``, stopping only on an identity match."""
     needle = query.strip().lower()
     winfunctype = getattr(ctypes, "WINFUNCTYPE", None)
     if not needle or winfunctype is None:
@@ -285,12 +303,23 @@ def find_matching_window(user32: Any, query: str, get_text: Callable[[int], str]
         if not user32.IsWindowVisible(hwnd):
             return True
         rank = _window_match_rank(needle, get_text(hwnd).lower(), get_proc(hwnd).lower())
-        if rank > best_rank:
+        if rank >= min_rank and rank > best_rank:
             best_rank, best_hwnd = rank, int(hwnd)
         return rank < 4
 
     user32.EnumWindows(_enum_cb, 0)
     return best_hwnd
+
+
+def call_find_window(win32: Any, query: str, *, min_rank: int = 1) -> int | None:
+    """Invoke ``win32.find_window`` passing ``min_rank`` when supported by the backend."""
+    fn = win32.find_window
+    try:
+        params = inspect.signature(fn).parameters
+        accepts = "min_rank" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        accepts = False
+    return fn(query, min_rank=min_rank) if accepts else fn(query)
 
 
 class _Point(ctypes.Structure):
@@ -412,7 +441,7 @@ def list_visible_windows(user32: Any, get_text: Callable[[int], str], get_proc: 
 
 
 __all__ = [
-    "discover_windows_apps", "ensure_windows_dpi_aware", "find_matching_window",
+    "call_find_window", "discover_windows_apps", "ensure_windows_dpi_aware", "find_matching_window",
     "force_foreground_window", "list_visible_windows", "monitor_rect_for_point",
     "normalize_app_window_queries", "window_in_work_area", "window_work_area",
 ]

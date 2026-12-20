@@ -60,6 +60,10 @@ def _virtual_desktop_rect(u32: Any) -> tuple[int, int, int, int]:
 def _send_atomic_mouse_move(
     u32: Any, wx: int, wy: int, tag: int, vrect: tuple[int, int, int, int]
 ) -> None:
+    send_input = u32.SendInput
+    if hasattr(send_input, "restype"):
+        send_input.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int]
+        send_input.restype = ctypes.c_uint32
     nx, ny = normalize_virtual_desktop_coords(wx, wy, *vrect)
     inp = _INPUT()
     inp.type = INPUT_MOUSE
@@ -69,7 +73,7 @@ def _send_atomic_mouse_move(
     inp.mi.dwFlags = MOUSEEVENTF_ABS_VIRTUAL_MOVE
     inp.mi.time = 0
     inp.mi.dwExtraInfo = tag
-    if int(u32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))) != 1:
+    if int(send_input(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))) != 1:
         raise OSError(f"SendInput move ({wx}, {wy}) failed")
 
 
@@ -166,8 +170,15 @@ def glide_cursor_windows(
                 u32.mouse_event(MOUSEEVENTF_MOVE, 0, 0, 0, tag)
 
     pt = _WinPoint()
-    if not u32.GetCursorPos(ctypes.byref(pt)):
-        raise OSError(f"GetCursorPos failed after move to ({ix}, {iy})")
+    sleep_poll = use_send_input and not _pointer_glides_disabled()
+    max_polls = (15 if sleep_poll else 2) if use_send_input else 1
+    for attempt in range(max_polls):
+        if not u32.GetCursorPos(ctypes.byref(pt)):
+            raise OSError(f"GetCursorPos failed after move to ({ix}, {iy})")
+        if abs(pt.x - ix) <= 4 and abs(pt.y - iy) <= 4:
+            break
+        if attempt + 1 < max_polls and sleep_poll:
+            time.sleep(0.002)
     if abs(pt.x - ix) > 4 or abs(pt.y - iy) > 4:
         raise OSError(f"Cursor clipped to ({pt.x}, {pt.y}) instead of ({ix}, {iy})")
     if not use_send_input:

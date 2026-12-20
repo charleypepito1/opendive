@@ -316,6 +316,8 @@ class HeadlessDaemon:
         self, task_id: str, epoch: int, slot: RevisionSlot, value: str, *, now_ms: int | None = None
     ) -> PlanRevisionResult:
         """Edit one slot of a pending approval in-place, bumping epoch and emitting updated ``PlanCardEvent``."""
+        if slot == "target" and self._pending_direct_action is not None:
+            raise ValueError("Cannot revise target on a coordinate-bound direct action; cancel and re-issue instead")
         rev = self.control_plane.revise_plan(task_id, epoch, slot, value, now_ms=now_ms)
         if self._pending_gated_step is not None and slot == "target" and hasattr(self._pending_gated_step, "target_ref"):
             self._pending_gated_step.target_ref = value
