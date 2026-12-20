@@ -14,12 +14,8 @@ from itertools import pairwise
 from typing import Any
 
 from opendive_os import macos_input as _mi
+from opendive_os import smooth_pointer as _sp
 from opendive_os.base import AdapterResult
-from opendive_os.smooth_pointer import (
-    glide_cursor_macos,
-    glide_cursor_windows,
-    resolve_scroll_target_point,
-)
 from opendive_os.tab_switcher import scroll_viewport
 from opendive_os.windows_apps import ensure_windows_dpi_aware
 
@@ -107,12 +103,7 @@ def _get_main_screen_size() -> tuple[float, float] | None:
 def _resolve_safe_scroll_point(x: float | None, y: float | None, *, region: str | None = None, cursor_pos_fn: Callable[[], tuple[float, float] | None] | None = None, screen_size_fn: Callable[[], tuple[float, float] | None] | None = None, last_agent_click: tuple[float, float] | object | None = _UNSET) -> tuple[float, float] | None:
     """Return safe scroll coords, honoring explicit region and escaping chrome/flyout popups."""
     lac: tuple[float, float] | None = _LAST_AGENT_CLICK_XY if last_agent_click is _UNSET else last_agent_click  # type: ignore[assignment]
-    return resolve_scroll_target_point(
-        x, y, region=region,
-        cursor_pos_fn=cursor_pos_fn or _get_cursor_pos,
-        screen_size_fn=screen_size_fn or _get_main_screen_size,
-        last_agent_click=lac,
-    )
+    return _sp.resolve_scroll_target_point(x, y, region=region, cursor_pos_fn=cursor_pos_fn or _get_cursor_pos, screen_size_fn=screen_size_fn or _get_main_screen_size, last_agent_click=lac)
 
 def parse_hotkey_combo(combo: str) -> list[str]:
     """Parse a hotkey string into ordered key tokens, preserving literal ``+`` and ``-`` keys."""
@@ -215,10 +206,7 @@ def _move_pointer_macos(ix: int, iy: int, *, cg: Any | None = None, cf: Any | No
         return AdapterResult(ok=False, code="move_error", message="Failed to allocate macOS CGEventSource")
     create = _mi.bind_c_func(lib_cg, "CGEventCreateMouseEvent", [ctypes.c_void_p, ctypes.c_uint32, _CGPoint, ctypes.c_uint32], ctypes.c_void_p)
     try:
-        moved = glide_cursor_macos(
-            src=src, create_mouse=create, post_tagged=lambda ev: _post_tagged(ev, lib_cg, post, release),
-            cg_point_cls=_CGPoint, x=float(ix), y=float(iy), start_pos=_get_cursor_pos(),
-        )
+        moved = _sp.glide_cursor_macos(src=src, create_mouse=create, post_tagged=lambda ev: _post_tagged(ev, lib_cg, post, release), cg_point_cls=_CGPoint, x=float(ix), y=float(iy), start_pos=_get_cursor_pos())
         if not moved:
             return AdapterResult(ok=False, code="move_error", message="CGEventCreateMouseEvent returned NULL")
         return AdapterResult(ok=True, code="ok", message=f"Moved pointer to ({ix}, {iy})")
@@ -233,10 +221,7 @@ def _click_point_macos(ix: int, iy: int, *, btn: str, count: int, cg: Any | None
     set_field = _mi.bind_c_func(lib_cg, "CGEventSetIntegerValueField", [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64])
     pt, (down_ev_t, up_ev_t, mb) = _CGPoint(float(ix), float(iy)), (3, 4, 1) if btn == "right" else (1, 2, 0)
     try:
-        if glide_cursor_macos(
-            src=src, create_mouse=create, post_tagged=lambda ev: _post_tagged(ev, lib_cg, post, release),
-            cg_point_cls=_CGPoint, x=float(ix), y=float(iy), start_pos=_get_cursor_pos(),
-        ):
+        if _sp.glide_cursor_macos(src=src, create_mouse=create, post_tagged=lambda ev: _post_tagged(ev, lib_cg, post, release), cg_point_cls=_CGPoint, x=float(ix), y=float(iy), start_pos=_get_cursor_pos()):
             time.sleep(0.02)
         for idx in range(count):
             prep = (lambda ev, n=idx + 1: set_field(ev, _CG_MOUSE_EVENT_CLICK_STATE_FIELD, n)) if count > 1 else None
@@ -287,10 +272,7 @@ def _scroll_macos_tagged(direction: str = "down", amount: int = 360, *, x: float
     try:
         if x is not None and y is not None:
             create_mouse = _mi.bind_c_func(lib_cg, "CGEventCreateMouseEvent", [ctypes.c_void_p, ctypes.c_uint32, _CGPoint, ctypes.c_uint32], ctypes.c_void_p)
-            if glide_cursor_macos(
-                src=src, create_mouse=create_mouse, post_tagged=lambda ev: _post_tagged(ev, lib_cg, post, release),
-                cg_point_cls=_CGPoint, x=float(round(x)), y=float(round(y)), start_pos=_get_cursor_pos(),
-            ):
+            if _sp.glide_cursor_macos(src=src, create_mouse=create_mouse, post_tagged=lambda ev: _post_tagged(ev, lib_cg, post, release), cg_point_cls=_CGPoint, x=float(round(x)), y=float(round(y)), start_pos=_get_cursor_pos()):
                 time.sleep(0.01)
         pixels = hasattr(lib_cg, "CGEventCreateScrollWheelEvent2")
         name = "CGEventCreateScrollWheelEvent2" if pixels else "CGEventCreateScrollWheelEvent"
@@ -310,9 +292,8 @@ def _scroll_macos_tagged(direction: str = "down", amount: int = 360, *, x: float
         release(src)
 
 def _win_set_cursor_tagged(x: float | None, y: float | None, *, settle_s: float = 0.0) -> None:
-    if sys.platform != "win32" or x is None or y is None:
-        return
-    glide_cursor_windows(x, y, settle_s=settle_s, dpi_fn=ensure_windows_dpi_aware, user32=ctypes.windll.user32)  # type: ignore[attr-defined]
+    if sys.platform == "win32" and x is not None and y is not None:
+        _sp.glide_cursor_windows(x, y, settle_s=settle_s, dpi_fn=ensure_windows_dpi_aware, user32=ctypes.windll.user32)  # type: ignore[attr-defined]
 
 def move_pointer(x: float, y: float) -> AdapterResult:
     """Move the native mouse cursor to logical screen coordinates (x, y) without clicking."""
@@ -353,6 +334,26 @@ def click_point(x: float, y: float, *, button: str = "left", clicks: int = 1) ->
             _LAST_AGENT_CLICK_XY = (float(ix), float(iy))
         return res
     return AdapterResult(ok=False, code="click_unavailable", message=f"Unsupported platform: {sys.platform}")
+
+def drag_points(x1: float, y1: float, x2: float, y2: float, *, button: str = "left", abort_check: Callable[[], bool] | None = None) -> AdapterResult:
+    """Click and smoothly drag from logical screen coordinates ``(x1, y1)`` to ``(x2, y2)``."""
+    global _LAST_AGENT_CLICK_XY
+    btn = button.strip().lower()
+    if sys.platform == "win32":
+        try:
+            ok, msg = _sp.drag_between_windows(x1, y1, x2, y2, button=btn, abort_check=abort_check, dpi_fn=ensure_windows_dpi_aware, user32=ctypes.windll.user32)  # type: ignore[attr-defined]
+        except Exception as exc:
+            return AdapterResult(ok=False, code="drag_error", message=f"Drag failed: {exc}")
+    elif sys.platform == "darwin":
+        res = _run_macos_action("drag_error", "Drag", lambda: AdapterResult(ok=(r := _sp.run_macos_drag_action(x1, y1, x2, y2, btn=btn, event_ctx_fn=_macos_event_ctx, post_tagged_fn=_post_tagged, cg_point_cls=_CGPoint, cursor_pos_fn=_get_cursor_pos, abort_check=abort_check))[0], code="ok" if r[0] else "aborted", message=r[1]))
+        ok, msg = res.ok, res.message
+        if not res.ok and res.code != "aborted":
+            return res
+    else:
+        return AdapterResult(ok=False, code="drag_unavailable", message=f"Unsupported platform: {sys.platform}")
+    if ok:
+        _LAST_AGENT_CLICK_XY = (float(round(x2)), float(round(y2)))
+    return AdapterResult(ok=ok, code="ok" if ok else "aborted", message=msg)
 
 def _resolve_win_vk(token: str) -> int | None:
     t = token.strip().lower()
@@ -436,4 +437,4 @@ def slow_scroll(direction: str = "down", *, steps: int = 12, step_amount: int = 
             time.sleep(min(remaining, 0.03))
     return AdapterResult(ok=True, code="ok", message=f"Slow-scrolled {direction} ({n_steps} steps)")
 
-__all__ = ["click_point", "last_remembered_window_title", "move_pointer", "parse_hotkey_combo", "press_hotkey", "remember_foreground_window", "resolve_macos_hotkey", "restore_non_hud_focus", "scroll_with_focus_restore", "slow_scroll"]
+__all__ = ["click_point", "drag_points", "last_remembered_window_title", "move_pointer", "parse_hotkey_combo", "press_hotkey", "remember_foreground_window", "resolve_macos_hotkey", "restore_non_hud_focus", "scroll_with_focus_restore", "slow_scroll"]

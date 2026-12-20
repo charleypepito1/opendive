@@ -333,6 +333,9 @@ def coerce_som_visual_step(
         out.setdefault("action", "click")
         out["x"], out["y"] = float(xy[0]), float(xy[1])
         out.setdefault("label", str(out.pop("l", None) or "target"))
+    if "end_xy" in out and isinstance(out["end_xy"], (list, tuple)) and len(out["end_xy"]) >= 2:
+        exy = out.pop("end_xy")
+        out["end_x"], out["end_y"] = float(exy[0]), float(exy[1])
     return out
 
 

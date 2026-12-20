@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
-import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -29,6 +28,7 @@ from opendive_mcp.visual_planner import VisualPlannerClient, VisualPlanStep
 from opendive_os.base import OSAdapter
 from opendive_os.native_actions import (
     click_point,
+    drag_points,
     move_pointer,
     press_hotkey,
     restore_non_hud_focus,
@@ -44,29 +44,19 @@ from opendive_protocol.events import ExecutionMode, ExecutionTier, ScreenRect
 from opendive_router import safety_gate as _sg
 from opendive_router.structured_router import scrub_secrets
 
-_POINTER_VERIFY_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "type"})
+_POINTER_VERIFY_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "drag", "type"})
 _RECROP_CLICK_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click"})
 _NAV_ACTIONS: frozenset[str] = frozenset({"open_url", "focus_tab", "open_app", "focus_app", "window_manage"})
-_FOCUS_SHIFT_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "press", "type", "open_url", "focus_tab", "open_app", "focus_app", "window_manage"})
+_FOCUS_SHIFT_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "drag", "press", "type", "open_url", "focus_tab", "open_app", "focus_app", "window_manage"})
+_extract_question_options = _v38.extract_question_options
 
 
-def _extract_question_options(step: VisualPlanStep) -> tuple[str, ...]:
-    raw = [o.strip() for o in step.options if o and o.strip()]
-    if not raw and step.text and ":" in step.text:
-        tail = step.text.rsplit(":", 1)[1].strip().rstrip("?.!")
-        parts = re.split(r"\s*,\s*(?:or\s+)?|\s+or\s+", tail, flags=re.IGNORECASE)
-        parsed = [p.strip(" \"'?.!") for p in parts if p.strip(" \"'?.!")]
-        raw = [f"{p[0].upper()}{p[1:]}" for p in parsed if len(p) <= 48] if len(parsed) >= 2 else []
-    return tuple(raw[:4])
-
-
-def _execute_visual_action(step: VisualPlanStep, *, logical_xy: tuple[float, float] | None, adapter: OSAdapter | None, abort_check: Callable[[], bool] | None) -> tuple[bool, str]:
+def _execute_visual_action(step: VisualPlanStep, *, logical_xy: tuple[float, float] | None, end_xy: tuple[float, float] | None = None, adapter: OSAdapter | None, abort_check: Callable[[], bool] | None) -> tuple[bool, str]:
     act = step.action
     if act in _RECROP_CLICK_ACTIONS:
-        if logical_xy is None:
-            return (False, f"Vision planner omitted (x, y) for {act}")
-        res = click_point(logical_xy[0], logical_xy[1], button="right" if act == "right_click" else "left", clicks=2 if act == "double_click" else 1)
-        return (res.ok, f"{act} {step.label or res.message}".strip())
+        return (False, f"Vision planner omitted (x, y) for {act}") if logical_xy is None else ((r := click_point(logical_xy[0], logical_xy[1], button="right" if act == "right_click" else "left", clicks=2 if act == "double_click" else 1)).ok, f"{act} {step.label or r.message}".strip())
+    if act == "drag":
+        return (False, "Vision planner omitted start (x, y) or destination (end_x, end_y) for drag") if (logical_xy is None or end_xy is None) else ((r := drag_points(logical_xy[0], logical_xy[1], end_xy[0], end_xy[1], abort_check=abort_check)).ok, f"drag {step.label or r.message}".strip() if r.ok else r.message)
     if act == "move":
         return (False, "Vision planner omitted (x, y) for move") if logical_xy is None else ((r := move_pointer(logical_xy[0], logical_xy[1])).ok, f"move {step.label or r.message}".strip() if r.ok else r.message)
     if act == "type":
@@ -119,8 +109,7 @@ class VisualActionExecutor:
         self.outcome_ledger, self.whyline_log = outcome_ledger if outcome_ledger is not None else _ver.OutcomeLedger(), whyline_log if whyline_log is not None else _ver.WhylineLog()
         self.epoch_guard, self.gate_check, self.win_native_rpc, self.speculative_capture, self.visual_redactor = epoch_guard, gate_check, win_native_rpc, speculative_capture, visual_redactor
         self.keyframe_ring, self.mog_grounder, self.desktop_gbuffer, self.escalation, self._stencil_capture_fn = keyframe_ring, mog_grounder, desktop_gbuffer, escalation, stencil_capture_fn
-        self.last_mog_marks: tuple[Any, ...] = ()
-        self.last_temporal_frames: list[Any] = []
+        self.last_mog_marks, self.last_temporal_frames = (), []
         self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _execute_visual_action
         self.max_recrop_retries, self.roi_size, self.batch_delay_s, self.step_delay_s = max(0, int(max_recrop_retries)), max(16, int(roi_size)), max(0.0, float(batch_delay_s)), max(0.0, float(step_delay_s))
         self._supports_content_bounds = self._supports_temporal_frames = self._supports_media_resolution = False
@@ -227,7 +216,7 @@ class VisualActionExecutor:
         if step.action == "done":
             return AgentRunResult(status="ok", message=step.text or step.reasoning or "Done", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
         if step.action == "ask_user":
-            return AgentRunResult(status="ask_user", message=step.text or step.reasoning or "Needs user input", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history, question_options=_extract_question_options(step))
+            return AgentRunResult(status="ask_user", message=step.text or step.reasoning or "Needs user input", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history, question_options=_v38.extract_question_options(step))
         return None
 
     async def _try_recrop_after_miss(
@@ -369,8 +358,10 @@ class VisualActionExecutor:
                                     history.append(f"Rejected recropped out-of-content point ({exc2.norm_x:.1f}, {exc2.norm_y:.1f})")
                                     break
 
-                    target_bounds = ScreenRect(x=logical_xy[0] - 18.0, y=logical_xy[1] - 18.0, width=36.0, height=36.0) if logical_xy is not None else None
-                    _v38.emit_action_animation(self._emit, step.action, bounds=target_bounds, logical_xy=logical_xy, window_bounds=cur_bounds, label=(step.text or step.label or step.action) if step.action == "window_manage" else (step.label or step.text or step.action), direction=step.direction, target_id=f"vis-{step_idx}-{b_idx}", step_index=step_idx, total_steps=max_steps, dry_run=(mode == ExecutionMode.DRY_RUN))
+                    end_xy = _v38.unmap_drag_end(step, active_transform)
+                    focus_xy = end_xy if (step.action == "drag" and end_xy is not None) else logical_xy
+                    target_bounds = ScreenRect(x=focus_xy[0] - 18.0, y=focus_xy[1] - 18.0, width=36.0, height=36.0) if focus_xy is not None else None
+                    _v38.emit_action_animation(self._emit, step.action, bounds=target_bounds, logical_xy=focus_xy, arrow_from=logical_xy if step.action == "drag" else None, window_bounds=cur_bounds, label=(step.text or step.label or step.action) if step.action == "window_manage" else (step.label or step.text or step.action), direction=step.direction, target_id=f"vis-{step_idx}-{b_idx}", step_index=step_idx, total_steps=max_steps, dry_run=(mode == ExecutionMode.DRY_RUN))
                     for early in (self._check_safety(step, step_idx=step_idx, mode=mode, human_approved=human_approved, history=history, target_bounds=target_bounds), self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)):
                         if early is not None:
                             return early
@@ -382,7 +373,8 @@ class VisualActionExecutor:
                     if step.action in _FOCUS_SHIFT_ACTIONS and not step_may_shift:
                         step_pre_app, step_may_shift = self._active_app_name(), True
                     t_disp0 = time.perf_counter()
-                    ok, desc = await asyncio.to_thread(self._action_runner, step, logical_xy=logical_xy, adapter=self.adapter, abort_check=abort_check)
+                    run_kw: dict[str, Any] = {"logical_xy": logical_xy, "adapter": self.adapter, "abort_check": abort_check, **({"end_xy": end_xy} if step.action == "drag" else {})}
+                    ok, desc = await asyncio.to_thread(self._action_runner, step, **run_kw)
                     disp_ms = (time.perf_counter() - t_disp0) * 1000.0
                     self.telemetry.log(stage="visual_step", utterance=goal, tier=ExecutionTier.TIER3A.value, total_ms=(time.perf_counter() - t_step) * 1000.0, observation_ms=obs_ms if b_idx == 0 else 0.0, inference_ms=inf_ms if b_idx == 0 else 0.0, dispatch_ms=disp_ms, exec_ms=disp_ms)
                     history.append(desc)

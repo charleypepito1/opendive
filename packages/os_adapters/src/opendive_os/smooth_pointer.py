@@ -119,6 +119,126 @@ def glide_cursor_windows(
         time.sleep(settle_s)
 
 
+def drag_between_windows(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    *,
+    button: str = "left",
+    abort_check: Callable[[], bool] | None = None,
+    dpi_fn: Callable[[], Any] | None = None,
+    user32: Any | None = None,
+    instant: bool = False,
+) -> tuple[bool, str]:
+    """Smoothly press, drag along a human-like arc, and ALWAYS release the mouse button on Windows."""
+    ix1, iy1, ix2, iy2 = round(float(x1)), round(float(y1)), round(float(x2)), round(float(y2))
+    u32 = user32 if user32 is not None else ctypes.windll.user32  # type: ignore[attr-defined]
+    tag = ctypes.c_size_t(_mi.OPENDIVE_EVENT_TAG)
+    down_flag, up_flag = (0x0008, 0x0010) if button.strip().lower() == "right" else (0x0002, 0x0004)
+    glide_cursor_windows(ix1, iy1, settle_s=0.0 if _pointer_glides_disabled() else 0.02, dpi_fn=dpi_fn, user32=u32, instant=instant)
+    u32.mouse_event(down_flag, 0, 0, 0, tag)
+    aborted = False
+    try:
+        if not (instant or _pointer_glides_disabled()):
+            time.sleep(0.04)
+        waypoints = compute_glide_waypoints(float(ix1), float(iy1), float(ix2), float(iy2), instant=instant)
+        for idx, (wx, wy, delay_s) in enumerate(waypoints):
+            if abort_check is not None and abort_check():
+                aborted = True
+                break
+            if idx > 0 and delay_s > 0.0:
+                time.sleep(delay_s)
+            if not u32.SetCursorPos(wx, wy):
+                raise OSError(f"SetCursorPos({wx}, {wy}) failed during drag")
+            u32.mouse_event(0x0001, 0, 0, 0, tag)
+        if not aborted and not (instant or _pointer_glides_disabled()):
+            time.sleep(0.04)
+    finally:
+        u32.mouse_event(up_flag, 0, 0, 0, tag)
+    if aborted:
+        return (False, "Drag aborted")
+    return (True, f"Dragged ({ix1}, {iy1}) to ({ix2}, {iy2})")
+
+
+def drag_between_macos(
+    *,
+    src: Any,
+    create_mouse: Callable[..., Any],
+    post_tagged: Callable[[Any], None],
+    cg_point_cls: Any,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    btn: str = "left",
+    start_pos: tuple[float, float] | None = None,
+    abort_check: Callable[[], bool] | None = None,
+    instant: bool = False,
+) -> tuple[bool, str]:
+    """Smoothly press, drag (kCGEventLeft/RightMouseDragged), and ALWAYS release on macOS."""
+    ix1, iy1, ix2, iy2 = round(float(x1)), round(float(y1)), round(float(x2)), round(float(y2))
+    down_t, drag_t, up_t, mb = (3, 7, 4, 1) if btn.strip().lower() == "right" else (1, 6, 2, 0)
+    glide_cursor_macos(
+        src=src, create_mouse=create_mouse, post_tagged=post_tagged, cg_point_cls=cg_point_cls,
+        x=float(ix1), y=float(iy1), start_pos=start_pos, instant=instant,
+    )
+    if ev_down := create_mouse(src, down_t, cg_point_cls(float(ix1), float(iy1)), mb):
+        post_tagged(ev_down)
+    last_x, last_y, aborted = ix1, iy1, False
+    try:
+        if not (instant or _pointer_glides_disabled()):
+            time.sleep(0.04)
+        waypoints = compute_glide_waypoints(float(ix1), float(iy1), float(ix2), float(iy2), instant=instant)
+        for idx, (wx, wy, delay_s) in enumerate(waypoints):
+            if abort_check is not None and abort_check():
+                aborted = True
+                break
+            if idx > 0 and delay_s > 0.0:
+                time.sleep(delay_s)
+            if ev_drag := create_mouse(src, drag_t, cg_point_cls(float(wx), float(wy)), mb):
+                post_tagged(ev_drag)
+            last_x, last_y = wx, wy
+        if not aborted and not (instant or _pointer_glides_disabled()):
+            time.sleep(0.04)
+    finally:
+        if ev_up := create_mouse(src, up_t, cg_point_cls(float(last_x), float(last_y)), mb):
+            post_tagged(ev_up)
+    if aborted:
+        return (False, "Drag aborted")
+    return (True, f"Dragged ({ix1}, {iy1}) to ({ix2}, {iy2})")
+
+
+def run_macos_drag_action(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    *,
+    btn: str,
+    event_ctx_fn: Callable[[], tuple[Any, Any, Any, Any]],
+    post_tagged_fn: Callable[[Any, Any, Any, Any], None],
+    cg_point_cls: Any,
+    cursor_pos_fn: Callable[[], tuple[float, float] | None],
+    abort_check: Callable[[], bool] | None = None,
+) -> tuple[bool, str]:
+    """Allocate a tagged CGEventSource, execute a smooth macOS drag, and release the source."""
+    lib_cg, post, release, src = event_ctx_fn()
+    if not src:
+        return (False, "Failed to allocate macOS CGEventSource")
+    create = _mi.bind_c_func(
+        lib_cg, "CGEventCreateMouseEvent", [ctypes.c_void_p, ctypes.c_uint32, cg_point_cls, ctypes.c_uint32], ctypes.c_void_p
+    )
+    try:
+        return drag_between_macos(
+            src=src, create_mouse=create, post_tagged=lambda ev: post_tagged_fn(ev, lib_cg, post, release),
+            cg_point_cls=cg_point_cls, x1=x1, y1=y1, x2=x2, y2=y2, btn=btn, start_pos=cursor_pos_fn(),
+            abort_check=abort_check,
+        )
+    finally:
+        release(src)
+
+
 def glide_cursor_macos(
     *,
     src: Any,
@@ -202,7 +322,10 @@ def safe_dismiss_popup_if_escaped(escaped_flyout: bool) -> None:
 
 __all__ = [
     "compute_glide_waypoints",
+    "drag_between_macos",
+    "drag_between_windows",
     "glide_cursor_macos",
     "glide_cursor_windows",
     "resolve_scroll_target_point",
+    "run_macos_drag_action",
 ]

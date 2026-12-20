@@ -15,7 +15,7 @@ from opendive_os.base import OSAdapter
 from opendive_os.win_native_rpc import WinNativeRpcClient
 from opendive_protocol.actions import ContextProbe
 from opendive_protocol.config import OpenDiveConfig
-from opendive_protocol.events import OverlayHighlightEvent, ScreenRect
+from opendive_protocol.events import OverlayHighlightEvent, ScreenPoint, ScreenRect
 from opendive_router import safety_gate as _sg
 
 HighlightStyle = Literal[
@@ -29,7 +29,7 @@ _FULLFRAME_STYLES: frozenset[str] = frozenset(
     {"scroll_down", "scroll_up", "slow_scroll", "focus", "window_manage", "seeing"}
 )
 _DIRECT_STYLE_MAP: dict[str, HighlightStyle] = {
-    "click": "click", "double_click": "double_click", "right_click": "right_click",
+    "click": "click", "double_click": "double_click", "right_click": "right_click", "drag": "click",
     "direct_hit": "direct_hit", "slow_scroll": "slow_scroll", "type": "type",
     "focus": "focus", "focus_app": "focus", "open_app": "focus", "focus_tab": "focus",
     "window_manage": "window_manage", "seeing": "seeing", "move": "ring",
@@ -52,7 +52,8 @@ def resolve_action_animation_style(
 
 def emit_action_animation(
     emit: Callable[[Any], None] | None, action: str, *, bounds: ScreenRect | None = None,
-    logical_xy: tuple[float, float] | None = None, window_bounds: ScreenRect | None = None,
+    logical_xy: tuple[float, float] | None = None, arrow_from: tuple[float, float] | None = None,
+    window_bounds: ScreenRect | None = None,
     label: str = "", direction: str | None = None, target_id: str = "v38-action",
     step_index: int = 1, total_steps: int = 1, dry_run: bool = False,
     direct_hit: bool = False, ttl_ms: int | None = None,
@@ -82,6 +83,8 @@ def emit_action_animation(
         "target_id": target_id, "bounds": eff_bounds, "label": eff_label,
         "step_index": max(1, int(step_index)), "total_steps": max(1, int(total_steps)), "style": style,
     }
+    if arrow_from is not None:
+        kw["arrow_from"] = ScreenPoint(x=float(arrow_from[0]), y=float(arrow_from[1]))
     if dry_run:
         kw["ttl_ms"] = 0
     elif ttl_ms is not None:
@@ -191,7 +194,31 @@ def check_live_blindfold_and_purge(
     return (f"sensitive_app_blindfold: {bf.reason}", live)
 
 
+def extract_question_options(step: Any) -> tuple[str, ...]:
+    """Extract 2-4 concise speakable options from a Vision ``ask_user`` step."""
+    import re as _re
+
+    raw = [o.strip() for o in (getattr(step, "options", None) or ()) if o and o.strip()]
+    text = getattr(step, "text", None) or ""
+    if not raw and text and ":" in text:
+        tail = text.rsplit(":", 1)[1].strip().rstrip("?.!")
+        parts = _re.split(r"\s*,\s*(?:or\s+)?|\s+or\s+", tail, flags=_re.IGNORECASE)
+        parsed = [p.strip(" \"'?.!") for p in parts if p.strip(" \"'?.!")]
+        raw = [f"{p[0].upper()}{p[1:]}" for p in parsed if len(p) <= 48] if len(parsed) >= 2 else []
+    return tuple(raw[:4])
+
+
+def unmap_drag_end(step: Any, transform: _vt.LetterboxTransform) -> tuple[float, float] | None:
+    """Unmap normalized ``(end_x, end_y)`` drag destination into logical screen coordinates."""
+    if getattr(step, "action", "") == "drag" and step.end_x is not None and step.end_y is not None:
+        with contextlib.suppress(_vt.OutOfContentBoundsError):
+            ept = _vt.unmap_normalized_point(step.end_x, step.end_y, transform, strict_content_bounds=True)
+            return (ept.x, ept.y)
+    return None
+
+
 __all__ = [
     "HighlightStyle", "check_live_blindfold_and_purge", "emit_action_animation",
-    "realign_recrop_transform", "resolve_action_animation_style", "start_speculative_gbuffer_refresh",
+    "extract_question_options", "realign_recrop_transform", "resolve_action_animation_style",
+    "start_speculative_gbuffer_refresh", "unmap_drag_end",
 ]

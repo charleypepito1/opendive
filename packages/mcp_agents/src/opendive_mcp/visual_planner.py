@@ -45,7 +45,7 @@ DEFAULT_OPENROUTER_VISION_MODEL = "openai/gpt-6.1-terra"
 TOP_VISION_CHOICES: tuple[str, ...] = ("gemini:gemini-helium", "codex:gpt-6.3-astra", "codex:gpt-6.1-terra")
 
 VisualActionKind = Literal[
-    "click", "double_click", "right_click", "move", "type", "press", "scroll", "slow_scroll",
+    "click", "double_click", "right_click", "drag", "move", "type", "press", "scroll", "slow_scroll",
     "open_url", "focus_tab", "open_app", "focus_app", "window_manage", "read_clipboard", "wait", "ask_user", "done",
 ]
 
@@ -61,8 +61,8 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "Choose the best next action (or a short JSON array of up to 4 predictable compound actions, "
     "such as click search box -> type query -> press enter) to accomplish the user's goal. "
     "Respond ONLY with a JSON object or JSON array of objects:\n"
-    '{"action": "click|double_click|right_click|move|type|press|scroll|slow_scroll|open_url|focus_tab|open_app|focus_app|window_manage|read_clipboard|wait|ask_user|done", '
-    '"x": number|null, "y": number|null, "target_ref": string|null, '
+    '{"action": "click|double_click|right_click|drag|move|type|press|scroll|slow_scroll|open_url|focus_tab|open_app|focus_app|window_manage|read_clipboard|wait|ask_user|done", '
+    '"x": number|null, "y": number|null, "end_x": number|null, "end_y": number|null, "target_ref": string|null, '
     '"text": string|null, "direction": "down"|"up"|null, "amount": integer|null, '
     '"submit": boolean, "label": string, "reasoning": string, "is_destructive_ui": boolean, "options": string[]}.\n'
     "Guidelines:\n"
@@ -78,6 +78,7 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "- To search the web or open a site in a new tab, emit a 2-step batch [open_url_step, {\"action\": \"done\", \"text\": \"Opened ...\"}] with a full https:// URL.\n"
     "- FAST SINGLE-CLICK COMPLETION: For single-click navigation/open goals (open History, Watch Later, Home, a tab, a video, or a visible timestamp), emit a 2-step JSON array [click_step, {\"action\": \"done\", \"text\": \"Opened ...\"}] so OpenDive finishes immediately once the click visually changes the screen (OpenDive automatically drops done and retries if the click misses). For closing a window or multi-step goals, emit one step and verify on the next screenshot.\n"
     "- For 'move the pointer/cursor to ...' without clicking, use action='move' with (x, y) and emit a 2-step batch [{\"action\": \"move\", \"x\": ..., \"y\": ..., \"label\": \"...\"}, {\"action\": \"done\", \"text\": \"Moved pointer ...\"}] so it finishes immediately.\n"
+    "- For clicking and dragging (selecting text, dragging sliders/scrubbers, moving files/cards, resizing), use action='drag' with start (x, y) and destination (end_x, end_y) in [0, 1000].\n"
     "- When asking a clarifying question (action='ask_user'), keep text crisp and short (1 sentence) and populate \"options\": [\"Option 1\", \"Option 2\", ...] with 2-4 short clickable/speakable choices.\n"
     "- Set is_destructive_ui=true for send, delete, purchase, pay, submit, publish, or security actions.\n"
     "- DESKTOP APP & WINDOW CONTROL: Check the active app and any listed open desktop windows BEFORE clicking. If the user names another app/window (e.g. 'click Play on GeForce NOW', 'open GeForce NOW') and it is NOT active, emit action='focus_app' or 'open_app' with text='<App Name>' first - never click in the wrong app. To minimize/maximize/close/tile a window (active or named, e.g. 'minimize PowerShell'), emit a 2-step batch [{\"action\": \"window_manage\", \"text\": \"minimize|maximize|close|tile_left|tile_right\", \"label\": \"<Window Name or empty>\"}, {\"action\": \"done\", \"text\": \"...\"}].\n"
@@ -91,6 +92,8 @@ class VisualPlanStep(StrictProtocolModel):
     action: VisualActionKind
     x: float | None = Field(default=None, ge=0.0, le=1000.0)
     y: float | None = Field(default=None, ge=0.0, le=1000.0)
+    end_x: float | None = Field(default=None, ge=0.0, le=1000.0)
+    end_y: float | None = Field(default=None, ge=0.0, le=1000.0)
     target_ref: str | None = None
     text: str | None = None
     direction: Literal["down", "up"] | None = None
@@ -241,9 +244,7 @@ def _parse_visual_steps_json(
         raise ValueError("Invalid vision planner response. Expected one to four valid actions.") from None
 
 
-def _parse_visual_step_json(
-    raw: str, *, som_markers: Mapping[int, SomMarker] | None = None,
-) -> VisualPlanStep:
+def _parse_visual_step_json(raw: str, *, som_markers: Mapping[int, SomMarker] | None = None) -> VisualPlanStep:
     return _parse_visual_steps_json(raw, som_markers=som_markers)[0]
 
 
