@@ -194,7 +194,9 @@ class LiveAgentLoop:
         return _v36.handle_override_v36(self.learning_runtime, reason, chord, turn, self._emit, blindfold_active=blindfold_active)
 
     async def warm_start_vision(self) -> bool:
-        """Pre-warm persistent ``codex app-server`` or HTTP/2 vision pool while user speaks."""
+        """Pre-warm persistent vision pool and Windows DXGI/UIA/OCR G-Buffer in background."""
+        if self.win_native_rpc is not None:
+            _v38.start_speculative_gbuffer_refresh(self.desktop_gbuffer, None, config=self.config, adapter=self._adapter, win_native_rpc=self.win_native_rpc, visual_redactor_ready=self.visual_redactor_ready)
         ok, warmed = await _v37.warm_start_vision_client(self.config, self._visual_planner)
         if warmed is not None and self._visual_planner is None and not self._planner_explicit:
             self._visual_planner = warmed

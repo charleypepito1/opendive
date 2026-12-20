@@ -368,6 +368,10 @@ fn init_daemon_sidecar(app: &AppHandle) {
 /// Build and run the two-window Tauri v2 application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let Some(_instance_guard) = tray::acquire_single_instance() else {
+        eprintln!("[opendive-overlay] another OpenDive instance is already running; exiting.");
+        return;
+    };
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut builder = tauri::Builder::default()
         .manage(SidecarState::default())
@@ -416,6 +420,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            tray::teardown_tray(app_handle);
             if let Some(rpc) = app_handle.try_state::<NativeRpcState>() { rpc.shutdown(); }
             if let Some(sidecar) = app_handle.try_state::<SidecarState>() { sidecar.shutdown(); }
         }
