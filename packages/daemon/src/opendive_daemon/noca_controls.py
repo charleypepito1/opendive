@@ -1,0 +1,343 @@
+"""NOCA-inspired deterministic computer-use harness controls (clean-room Apache-2.0).
+
+Implements four external runtime controls adapted from NVIDIA/NOCA for OpenDive's
+sub-second RAM-only Vision loop:
+1. Local zero-mutation ``zoom`` crop on retained RAM screenshots with exact coordinate mapping.
+2. Compact step ledger keeping multi-step planner prompts bounded across steps 4..N.
+3. Versioned ``state_id`` observation binding rejecting stale actions if focus shifts mid-inference.
+4. Lightweight evidence-gated completion vetoing premature ``done`` after zero-change actions.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from PIL import Image
+
+from opendive_mcp import vision_helpers as _vh
+from opendive_mcp import vision_tier3 as _vt
+from opendive_protocol.events import ScreenRect
+
+MAX_LEDGER_RECENT = 3
+MAX_LEDGER_ENTRY_CHARS = 220
+DEFAULT_ZOOM_SPAN_PX = 320
+MIN_ZOOM_SPAN_PX = 140
+MAX_ZOOM_SPAN_PX = 960
+
+_STATE_BOUND_ACTIONS: frozenset[str] = frozenset(
+    {"click", "double_click", "right_click", "drag", "type", "press"}
+)
+SELF_EVIDENT_ACTIONS: frozenset[str] = frozenset(
+    {"move", "open_url", "open_app", "focus_app", "focus_tab", "window_manage", "read_clipboard", "scroll", "slow_scroll"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ObservationStateToken:
+    """Versioned observation snapshot identity bound to every planned UI action."""
+
+    state_id: str
+    step_index: int
+    active_app: str
+    window_title: str
+    gbuffer_purge_gen: int
+    bounds: ScreenRect
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerEntry:
+    """Compact structured record of one executed step and its observed evidence."""
+
+    step_index: int
+    obs_id: str
+    action: str
+    label: str
+    outcome: str
+    changed: bool
+    major_jump: bool
+
+
+class CompactStepLedger:
+    """Bounded step ledger preventing prompt bloat on multi-step visual runs."""
+
+    def __init__(self) -> None:
+        self._entries: list[LedgerEntry] = []
+        self._evidence_vetoes: int = 0
+        self._has_verified_effect: bool = False
+        self._has_unverified_mutating_step: bool = False
+
+    @property
+    def entries(self) -> tuple[LedgerEntry, ...]:
+        return tuple(self._entries)
+
+    @property
+    def has_verified_effect(self) -> bool:
+        return self._has_verified_effect
+
+    def record(
+        self,
+        *,
+        step_index: int,
+        obs_id: str,
+        action: str,
+        label: str,
+        outcome: str,
+        changed: bool,
+        major_jump: bool = False,
+    ) -> LedgerEntry:
+        clean_outcome = " ".join((outcome or "").split())[:MAX_LEDGER_ENTRY_CHARS]
+        entry = LedgerEntry(
+            step_index=step_index,
+            obs_id=obs_id,
+            action=action,
+            label=(label or "")[:80],
+            outcome=clean_outcome,
+            changed=bool(changed),
+            major_jump=bool(major_jump),
+        )
+        self._entries.append(entry)
+        if changed or major_jump or action in SELF_EVIDENT_ACTIONS:
+            self._has_verified_effect = True
+            self._has_unverified_mutating_step = False
+        elif action in _STATE_BOUND_ACTIONS:
+            self._has_unverified_mutating_step = True
+        return entry
+
+    def render_history(self, fallback_history: list[str]) -> list[str]:
+        """Render a compact planner history: summary of older steps + last 3 full entries."""
+        if len(self._entries) <= MAX_LEDGER_RECENT:
+            return list(fallback_history)
+        older = self._entries[:-MAX_LEDGER_RECENT]
+        recent = self._entries[-MAX_LEDGER_RECENT:]
+        older_tags = [
+            f"s{e.step_index}:{e.action}({e.label or 'ok'}{'!' if e.major_jump else '+' if e.changed else '~'})"
+            for e in older
+        ]
+        summary = f"[Ledger steps 1..{older[-1].step_index}]: " + "; ".join(older_tags)
+        lines = [summary[:MAX_LEDGER_ENTRY_CHARS]]
+        for e in recent:
+            tag = "VERIFIED" if (e.changed or e.major_jump) else "NO_CHANGE"
+            lines.append(f"[{e.obs_id} {tag}] {e.outcome}"[:MAX_LEDGER_ENTRY_CHARS])
+        return lines
+
+    def check_done_evidence(self, *, step_index: int, max_steps: int) -> str | None:
+        """Veto premature ``done`` once if the last mutating action had zero verified visual change."""
+        if (
+            self._has_unverified_mutating_step
+            and not self._has_verified_effect
+            and self._evidence_vetoes < 1
+            and step_index < max_steps
+        ):
+            self._evidence_vetoes += 1
+            return (
+                "[EVIDENCE GATE: previous action produced no verified visual change; "
+                "inspect the live screen, zoom or retry before declaring done]"
+            )
+        return None
+
+
+def capture_state_token(
+    *,
+    step_index: int,
+    adapter: Any | None,
+    fallback_app: str,
+    desktop_gbuffer: Any | None,
+    bounds: ScreenRect,
+) -> ObservationStateToken:
+    """Create a versioned ``state_id`` capturing current foreground window and G-Buffer generation."""
+    app_name = (fallback_app or "").strip()
+    win_title = ""
+    if adapter is not None:
+        try:
+            win = adapter.get_active_window()
+            live_app = str(getattr(win, "app_name", "") or "").strip()
+            if live_app and "opendive" not in live_app.lower():
+                app_name = live_app
+                win_title = str(getattr(win, "window_title", "") or "").strip()
+        except Exception:
+            pass
+    purge_gen = int(getattr(desktop_gbuffer, "purge_generation", 0) or 0) if desktop_gbuffer is not None else 0
+    return ObservationStateToken(
+        state_id=f"obs-{step_index}-g{purge_gen}",
+        step_index=step_index,
+        active_app=app_name,
+        window_title=win_title,
+        gbuffer_purge_gen=purge_gen,
+        bounds=bounds,
+    )
+
+
+def verify_state_token_fresh(
+    token: ObservationStateToken,
+    *,
+    action: str,
+    adapter: Any | None,
+    desktop_gbuffer: Any | None,
+    prior_batch_shifted_focus: bool = False,
+) -> str | None:
+    """Reject stale mutating actions if foreground app changed or Blindfold purged mid-inference."""
+    if action not in _STATE_BOUND_ACTIONS or prior_batch_shifted_focus:
+        return None
+    if desktop_gbuffer is not None:
+        live_gen = int(getattr(desktop_gbuffer, "purge_generation", 0) or 0)
+        if live_gen != token.gbuffer_purge_gen:
+            return f"[STALE STATE {token.state_id}: privacy/buffer generation changed - re-observing]"
+    if adapter is not None and token.active_app:
+        try:
+            win = adapter.get_active_window()
+            live_app = str(getattr(win, "app_name", "") or "").strip()
+        except Exception:
+            live_app = ""
+        if (
+            live_app
+            and "opendive" not in live_app.lower()
+            and live_app.lower() != token.active_app.lower()
+        ):
+            return f"[STALE STATE {token.state_id}: foreground shifted from {token.active_app} to {live_app} - re-observing]"
+    return None
+
+
+def build_local_zoom_frame(
+    base_img: Image.Image,
+    *,
+    norm_x: float,
+    norm_y: float,
+    end_x: float | None,
+    end_y: float | None,
+    active_transform: _vt.LetterboxTransform,
+    window_bounds: ScreenRect,
+    canvas_size: int,
+    encode_fn: Callable[[Image.Image], tuple[bytes, str]],
+) -> tuple[bytes, str, _vt.LetterboxTransform, str]:
+    """Crop and upscale a region of the retained RAM screenshot without touching the OS."""
+    img_w, img_h = max(1, base_img.width), max(1, base_img.height)
+    scale_x = img_w / max(1.0, float(window_bounds.width))
+    scale_y = img_h / max(1.0, float(window_bounds.height))
+
+    pt1 = _vt.unmap_normalized_point(norm_x, norm_y, active_transform, strict_content_bounds=False)
+    px1 = (pt1.x - float(window_bounds.x)) * scale_x
+    py1 = (pt1.y - float(window_bounds.y)) * scale_y
+
+    if end_x is not None and end_y is not None:
+        pt2 = _vt.unmap_normalized_point(end_x, end_y, active_transform, strict_content_bounds=False)
+        px2 = (pt2.x - float(window_bounds.x)) * scale_x
+        py2 = (pt2.y - float(window_bounds.y)) * scale_y
+        left_f, right_f = min(px1, px2), max(px1, px2)
+        top_f, bottom_f = min(py1, py2), max(py1, py2)
+        pad_x = max(40.0, (right_f - left_f) * 0.25)
+        pad_y = max(40.0, (bottom_f - top_f) * 0.25)
+        span_w = max(MIN_ZOOM_SPAN_PX, min(MAX_ZOOM_SPAN_PX, round((right_f - left_f) + 2.0 * pad_x)))
+        span_h = max(MIN_ZOOM_SPAN_PX, min(MAX_ZOOM_SPAN_PX, round((bottom_f - top_f) + 2.0 * pad_y)))
+        cx, cy = (left_f + right_f) * 0.5, (top_f + bottom_f) * 0.5
+    else:
+        span_w = min(img_w, DEFAULT_ZOOM_SPAN_PX)
+        span_h = min(img_h, DEFAULT_ZOOM_SPAN_PX)
+        cx, cy = px1, py1
+
+    left = max(0, min(img_w - span_w, round(cx - span_w * 0.5)))
+    top = max(0, min(img_h - span_h, round(cy - span_h * 0.5)))
+    right = min(img_w, left + span_w)
+    bottom = min(img_h, top + span_h)
+
+    crop = base_img.crop((left, top, right, bottom))
+    crop_bounds = ScreenRect(
+        x=float(window_bounds.x) + left / scale_x,
+        y=float(window_bounds.y) + top / scale_y,
+        width=max(1.0, (right - left) / scale_x),
+        height=max(1.0, (bottom - top) / scale_y),
+        display_scale=window_bounds.display_scale,
+    )
+    padded, zoom_transform = _vt.letterbox_pad_image(crop, canvas_size=canvas_size, window_bounds=crop_bounds)
+    frame_bytes, mime = encode_fn(_vh.annotate_letterbox_for_vlm(padded, zoom_transform))
+    note = (
+        f"[LOCAL ZOOM crop ({left},{top})-({right},{bottom}) of {img_w}x{img_h}: "
+        "click exact target center on this enlarged crop; do NOT emit zoom again]"
+    )
+    return (frame_bytes, mime, zoom_transform, note)
+
+
+async def resolve_local_zoom_step(
+    *,
+    goal: str,
+    step: Any,
+    base_img: Image.Image,
+    active_transform: _vt.LetterboxTransform,
+    window_bounds: ScreenRect,
+    canvas_size: int,
+    encode_fn: Callable[[Image.Image], tuple[bytes, str]],
+    plan_fn: Callable[..., Awaitable[Any]],
+    history: list[str],
+    active_app: str | None,
+) -> tuple[Any, _vt.LetterboxTransform]:
+    """Execute one local zero-mutation ``zoom`` crop and re-plan directly on the enlarged crop."""
+    nx = 500.0 if step.x is None else float(step.x)
+    ny = 500.0 if step.y is None else float(step.y)
+    z_bytes, z_mime, z_transform, z_note = build_local_zoom_frame(
+        base_img,
+        norm_x=nx,
+        norm_y=ny,
+        end_x=step.end_x,
+        end_y=step.end_y,
+        active_transform=active_transform,
+        window_bounds=window_bounds,
+        canvas_size=canvas_size,
+        encode_fn=encode_fn,
+    )
+    outcome = await plan_fn(
+        goal,
+        frame_bytes=z_bytes,
+        history=[*history, z_note],
+        active_app=active_app,
+        image_mime=z_mime,
+        transform=z_transform,
+        media_resolution="high",
+    )
+    return (outcome.step, z_transform)
+
+
+async def handle_zoom_action(
+    *,
+    goal: str,
+    step: Any,
+    zoom_used: int,
+    base_img: Image.Image,
+    active_transform: _vt.LetterboxTransform,
+    window_bounds: ScreenRect,
+    canvas_size: int,
+    encode_fn: Callable[[Image.Image], tuple[bytes, str]],
+    plan_fn: Callable[..., Awaitable[Any]],
+    history: list[str],
+    rendered_history: list[str],
+    active_app: str | None,
+) -> tuple[Any | None, _vt.LetterboxTransform, int, str | None]:
+    """Run one bounded local zoom crop; return ``(next_step, transform, zoom_used, error_msg)``."""
+    if zoom_used >= 1:
+        history.append("[LOCAL ZOOM rejected: already zoomed this step]")
+        return (None, active_transform, zoom_used, None)
+    try:
+        next_step, next_tx = await resolve_local_zoom_step(
+            goal=goal, step=step, base_img=base_img, active_transform=active_transform,
+            window_bounds=window_bounds, canvas_size=canvas_size, encode_fn=encode_fn,
+            plan_fn=plan_fn, history=rendered_history, active_app=active_app,
+        )
+    except Exception as exc:
+        return (None, active_transform, zoom_used + 1, f"Visual planner failed during zoom: {exc}")
+    if getattr(next_step, "action", None) == "zoom":
+        history.append("[LOCAL ZOOM rejected: nested zoom]")
+        return (None, next_tx, zoom_used + 1, None)
+    return (next_step, next_tx, zoom_used + 1, None)
+
+
+__all__ = [
+    "SELF_EVIDENT_ACTIONS",
+    "CompactStepLedger",
+    "LedgerEntry",
+    "ObservationStateToken",
+    "build_local_zoom_frame",
+    "capture_state_token",
+    "handle_zoom_action",
+    "resolve_local_zoom_step",
+    "verify_state_token_fresh",
+]

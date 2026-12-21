@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from PIL import Image
 
+from opendive_daemon import noca_controls as _nc
 from opendive_daemon import red_binding as _rb
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v37_runtime_wiring as _v37
@@ -22,6 +23,7 @@ from opendive_daemon.diag_log import log_diag
 from opendive_daemon.human_tone import format_friendly_error, format_seeing_status
 from opendive_daemon.speculative_capture import SpeculativeCaptureBuffer, capture_via_win_rpc
 from opendive_daemon.telemetry import LatencyLogger
+from opendive_daemon.visual_actions import execute_visual_action as _execute_visual_action
 from opendive_mcp import vision_helpers as _vh
 from opendive_mcp import vision_tier3 as _vt
 from opendive_mcp.vision_tier3 import capture_active_window_ram
@@ -50,46 +52,6 @@ _RECROP_CLICK_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "rig
 _NAV_ACTIONS: frozenset[str] = frozenset({"open_url", "focus_tab", "open_app", "focus_app", "window_manage"})
 _FOCUS_SHIFT_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "drag", "press", "type", "open_url", "focus_tab", "open_app", "focus_app", "window_manage"})
 _extract_question_options = _v38.extract_question_options
-
-
-def _execute_visual_action(step: VisualPlanStep, *, logical_xy: tuple[float, float] | None, end_xy: tuple[float, float] | None = None, adapter: OSAdapter | None, abort_check: Callable[[], bool] | None) -> tuple[bool, str]:
-    act = step.action
-    if act in _RECROP_CLICK_ACTIONS:
-        return (False, f"Vision planner omitted (x, y) for {act}") if logical_xy is None else ((r := click_point(logical_xy[0], logical_xy[1], button="right" if act == "right_click" else "left", clicks=2 if act == "double_click" else 1)).ok, f"{act} {step.label or r.message}".strip())
-    if act == "drag":
-        return (False, "Vision planner omitted start (x, y) or destination (end_x, end_y) for drag") if (logical_xy is None or end_xy is None) else ((r := drag_points(logical_xy[0], logical_xy[1], end_xy[0], end_xy[1], abort_check=abort_check)).ok, f"drag {step.label or r.message}".strip() if r.ok else r.message)
-    if act == "move":
-        return (False, "Vision planner omitted (x, y) for move") if logical_xy is None else ((r := move_pointer(logical_xy[0], logical_xy[1])).ok, f"move {step.label or r.message}".strip() if r.ok else r.message)
-    if act == "type":
-        if logical_xy is not None and not (click_res := click_point(logical_xy[0], logical_xy[1])).ok:
-            return (False, click_res.message)
-        if adapter is None:
-            return (False, "No OSAdapter available to type text")
-        text, res = step.text or "", adapter.inject_text(step.text or "")
-        if res.ok and step.submit:
-            press_hotkey("enter")
-        return (res.ok, f"Typed '{text[:40]}'" if res.ok else res.message)
-    if act == "press":
-        return ((r := press_hotkey(step.text or "")).ok, r.message)
-    if act == "scroll":
-        return ((r := scroll_with_focus_restore(step.direction or "down", int(step.amount or 360), x=logical_xy[0] if logical_xy else None, y=logical_xy[1] if logical_xy else None)).ok, r.message)
-    if act == "slow_scroll":
-        return ((r := slow_scroll(step.direction or "down", steps=int(step.amount or 12), abort_check=abort_check)).ok, r.message)
-    if act == "open_url":
-        if adapter is None or not step.text:
-            return (False, "Missing URL or OSAdapter")
-        raw_url = step.text.strip()
-        target_url = raw_url if raw_url.lower().startswith(("http://", "https://")) else f"https://{raw_url}"
-        r = adapter.open_url(target_url)
-        log_diag(f"visual_open_url: ok={r.ok}")
-        return (r.ok, f"Opened {target_url}" if r.ok else r.message)
-    if act == "focus_tab":
-        return ((r := focus_browser_tab(step.text or step.label)).ok, r.message)
-    if act in {"open_app", "focus_app", "window_manage"}:
-        return _v36.execute_window_manage_action(step.text or "minimize", step.label or "", adapter) if act == "window_manage" else _v36.execute_app_switch_action(act, step.text or step.label or "", adapter)
-    if act == "read_clipboard":
-        return (False, "No OSAdapter available to read clipboard") if adapter is None else ((r := adapter.clipboard_read()).ok, f"Clipboard content: {(r.message or '').strip()[:800]}" if r.ok else r.message)
-    return (True, step.reasoning or act)
 
 
 class VisualActionExecutor:
@@ -259,7 +221,7 @@ class VisualActionExecutor:
         r_changed, r_major, r_note = self._verify_and_record(before_img=cur_img, after_cap=retry_cap, after_img=retry_img, logical_xy=r_xy, task_id=task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_attempt)
         history[-1] = f"{history[-1]} {r_note}"
         rec_hit, rec_lbl = self._record_major_click(retry_step, step.label, r_major, verified_major_clicks, history)
-        return (None, retry_img, retry_cap.window_bounds, r_changed, rec_hit, rec_lbl)
+        return (None, retry_img, retry_cap.window_bounds, r_changed or (retry_step.action in _nc.SELF_EVIDENT_ACTIONS), rec_hit, rec_lbl)
 
     async def run(
         self, goal: str, probe: ContextProbe, *, mode: ExecutionMode = ExecutionMode.BACKGROUND, max_steps: int = 8,
@@ -268,7 +230,7 @@ class VisualActionExecutor:
     ) -> AgentRunResult:
         """Run a verified screenshot+Native-OS multi-step loop across any desktop or browser app."""
         _ = observe_fn
-        resolved_task_id, history = task_id or f"vis-{uuid4().hex[:10]}", []
+        resolved_task_id, history, step_ledger = task_id or f"vis-{uuid4().hex[:10]}", [], _nc.CompactStepLedger()
         self.last_mog_marks, self.last_temporal_frames = (), []
         verified_major_clicks: dict[str, int] = {}
         last_verified_label, prev_step_was_major_click, prev_nav_action = "", False, False
@@ -294,6 +256,7 @@ class VisualActionExecutor:
                 else:
                     captured, base_img = self._capture_screen()
                 self.change_gate.check(base_img, window_bounds=captured.window_bounds)
+                state_token = _nc.capture_state_token(step_index=step_idx, adapter=self.adapter, fallback_app=probe.active_app or "", desktop_gbuffer=self.desktop_gbuffer, bounds=captured.window_bounds)
                 _v38.emit_action_animation(self._emit, "seeing", window_bounds=captured.window_bounds, label=probe.active_app or "screen", target_id=f"vis-see-{step_idx}", step_index=step_idx, total_steps=max_steps)
                 fov = _v37.prepare_foveated_step_frame(base_img, captured, self.config, escalation=self.escalation, encode_fn=self._encode_frame) if step_idx == 1 else None
                 media_res: str | None = "low" if fov is not None else None
@@ -311,18 +274,28 @@ class VisualActionExecutor:
                 obs_ms, t_inf0 = (time.perf_counter() - t_step) * 1000.0, time.perf_counter()
                 try:
                     live_app = self._active_app_name() or probe.active_app
-                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=history, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res)
+                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=step_ledger.render_history(history), active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res)
                 except Exception as exc:
                     return AgentRunResult(status="error", message=format_friendly_error(scrub_secrets(f"Visual planner failed: {exc}")), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 inf_ms = (time.perf_counter() - t_inf0) * 1000.0
                 batch = outcome.steps if outcome.steps else (outcome.step,)
                 log_diag(f"visual_step: step={step_idx} obs_ms={obs_ms:.0f} inf_ms={inf_ms:.0f} kb={len(frame_bytes)//1024} provider={outcome.provider} act={batch[0].action}")
-                recrop_used, cur_img, cur_bounds, post_click_settle = 0, base_img, captured.window_bounds, False
+                recrop_used, zoom_used, cur_img, cur_bounds, post_click_settle = 0, 0, base_img, captured.window_bounds, False
 
                 for b_idx, raw_step in enumerate(batch):
                     step, active_transform = raw_step, transform
                     if (veto := self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
                         return veto
+                    if step.action == "zoom":
+                        z_step, active_transform, zoom_used, z_err = await _nc.handle_zoom_action(goal=goal, step=step, zoom_used=zoom_used, base_img=cur_img, active_transform=active_transform, window_bounds=cur_bounds, canvas_size=self.config.vision.letterbox_size, encode_fn=self._encode_frame, plan_fn=self._plan_step, history=history, rendered_history=step_ledger.render_history(history), active_app=self._active_app_name() or probe.active_app)
+                        if z_err is not None:
+                            return AgentRunResult(status="error", message=scrub_secrets(z_err), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
+                        if z_step is None:
+                            break
+                        step = z_step
+                    if step.action == "done" and (ev_veto := step_ledger.check_done_evidence(step_index=step_idx, max_steps=max_steps)) is not None:
+                        history.append(ev_veto)
+                        break
                     if (term := self._terminal_step_result(step, step_idx, history)) is not None:
                         return term
                     if (bf_batch := _v38.check_live_blindfold_and_purge(probe, config=self.config, adapter=self.adapter, keyframe_ring=self.keyframe_ring, desktop_gbuffer=self.desktop_gbuffer, visual_redactor=self.visual_redactor)[0]) is not None:
@@ -374,6 +347,9 @@ class VisualActionExecutor:
                         if early is not None:
                             return early
 
+                    if (stale_msg := _nc.verify_state_token_fresh(state_token, action=step.action, adapter=self.adapter, desktop_gbuffer=self.desktop_gbuffer, prior_batch_shifted_focus=step_may_shift)) is not None:
+                        history.append(stale_msg)
+                        break
                     if logical_xy is not None and (sv := _v37.verify_visual_click_stencil(cur_img, logical_xy, action=step.action, window_bounds=cur_bounds, config=self.config, win_native_rpc=self.win_native_rpc, capture_fn=self._stencil_capture_fn)) is not None and not sv.passed:
                         history.append(f"[STENCIL DRIFT (l1={sv.l1_drift:.2f}): target shifted before click - re-planning]")
                         break
@@ -392,6 +368,7 @@ class VisualActionExecutor:
                         self.whyline_log.record(task_id=resolved_task_id, epoch=epoch, step_index=step_idx, component="visual_executor", outcome=_ver.OutcomeCode.TOOL_ERROR, reason_code=_ver.WhylineReasonCode.UNKNOWN, evidence_fields={"action": step.action})
                         return AgentRunResult(status="error", message=desc, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
 
+                    step_changed, step_major = False, False
                     if step.action in _POINTER_VERIFY_ACTIONS or (step.action == "press" and (("[RETRY:" in goal) or (b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"))):
                         has_trailing_done = b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"
                         if self.batch_delay_s > 0:
@@ -411,12 +388,16 @@ class VisualActionExecutor:
                             changed = changed or rec_changed
                             if rec_hit:
                                 prev_step_was_major_click, last_verified_label = True, rec_lbl
+                        step_changed, step_major = changed, major_jump
                         if step.action in _RECROP_CLICK_ACTIONS:
                             post_click_settle = True
                         if not changed and has_trailing_done:
+                            step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=history[-1], changed=step_changed, major_jump=step_major)
                             break
                     elif b_idx + 1 < len(batch) and self.batch_delay_s > 0:
                         await asyncio.sleep(self.batch_delay_s)
+                    app_shifted = bool(step_may_shift and step_pre_app and (now_app := self._active_app_name()) and now_app.lower() != step_pre_app.lower())
+                    step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=history[-1], changed=step_changed or app_shifted, major_jump=step_major)
                     prev_nav_action = prev_nav_action or (step.action in _NAV_ACTIONS)
                 if self.step_delay_s > 0 and step_idx < max_steps:
                     await asyncio.sleep(max(self.step_delay_s, 0.42) if post_click_settle else self.step_delay_s)
@@ -447,4 +428,14 @@ async def run_visual_task(
     ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch)
 
 
-__all__ = ["VisualActionExecutor", "run_visual_task"]
+__all__ = [
+    "VisualActionExecutor",
+    "click_point",
+    "drag_points",
+    "focus_browser_tab",
+    "move_pointer",
+    "press_hotkey",
+    "run_visual_task",
+    "scroll_with_focus_restore",
+    "slow_scroll",
+]
