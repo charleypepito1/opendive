@@ -34,13 +34,9 @@ from opendive_audio.moonshine_stt import (
 MIN_WHISPER_MODEL_BYTES: int = 5 * 1024 * 1024
 
 PREFERRED_WHISPER_MODELS: tuple[str, ...] = (
-    "ggml-large-v3-turbo-q5_0.bin",
-    "ggml-large-v3-turbo-q8_0.bin",
-    "ggml-large-v3-turbo.bin",
-    "ggml-small.en.bin",
-    "ggml-small.bin",
-    "ggml-base.en.bin",
-    "ggml-base.bin",
+    "ggml-large-v3-turbo-q5_0.bin", "ggml-large-v3-turbo-q8_0.bin", "ggml-large-v3-turbo.bin",
+    "ggml-small-q5_1.bin", "ggml-small.en.bin", "ggml-small.bin",
+    "ggml-base-q5_1.bin", "ggml-base.en.bin", "ggml-base.bin",
 )
 
 NOISE_ONLY_RE = re.compile(

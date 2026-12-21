@@ -36,7 +36,7 @@ _VALID_GPU_BACKENDS: frozenset[str] = frozenset({"auto", "cuda", "vulkan", "cpu"
 _CREATE_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 BILINGUAL_WHISPER_MODELS: tuple[str, ...] = (
     "ggml-large-v3-turbo-q5_0.bin", "ggml-large-v3-turbo-q8_0.bin", "ggml-large-v3-turbo.bin",
-    "ggml-medium.bin", "ggml-small.bin", "ggml-base.bin",
+    "ggml-medium.bin", "ggml-small-q5_1.bin", "ggml-small.bin", "ggml-base-q5_1.bin", "ggml-base.bin",
 )
 ALLOWLISTED_STT_LICENSES: frozenset[str] = frozenset({"Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause"})
 _DISALLOWED_MODEL_TOKENS: tuple[str, ...] = (

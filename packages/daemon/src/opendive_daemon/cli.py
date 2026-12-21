@@ -60,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     doc_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
     doc_p.add_argument("--ping", action="store_true", help="Probe local Ollama/LM Studio and 1x1 PNG vision support.")
-    doc_p.add_argument("--fix", action="store_true", help="Auto-install missing Switchboard-grade whisper.cpp (large-v3-turbo) and report remaining setup steps.")
+    doc_p.add_argument("--fix", action="store_true", help="Auto-install hardware-matched local whisper.cpp STT model and report remaining setup steps.")
     doc_p.add_argument("--config", type=Path, default=None, help="Path to config.toml.")
 
     mcp_p = subparsers.add_parser(

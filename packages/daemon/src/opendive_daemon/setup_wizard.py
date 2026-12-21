@@ -33,6 +33,7 @@ from opendive_daemon.model_catalog import (
     resolve_cache_dir,
     select_artifacts,
 )
+from opendive_daemon.stt_hardware import recommend_whisper_model
 from opendive_daemon.user_config import (
     ALLOWED_SECRET_KEYS,
     build_live_systemone_client,
@@ -45,7 +46,6 @@ from opendive_daemon.user_config import (
     write_user_config,
 )
 from opendive_daemon.whisper_installer import (
-    DEFAULT_WHISPER_MODEL,
     install_whisper_cpp,
     probe_whisper_installation,
 )
@@ -155,11 +155,14 @@ def _build_best_for_pc(
     if core_audio_ready:
         already_ready.append("Clap, VAD & voice reply models")
 
+    stt_label = str(voice.get("engine_label") or "Whisper")
+    stt_model = str(voice.get("recommended_model_name") or "ggml-base-q5_1.bin")
+    stt_mb = int(voice.get("download_mb") or voice.get("recommended_model_mb") or 60)
     needs_action: list[str] = []
     if not voice.get("binary_found"):
-        needs_action.append("1-click install whisper-server + Whisper large-v3-turbo (~610 MB)")
-    elif not voice.get("model_found"):
-        needs_action.append("1-click download Whisper large-v3-turbo model (574 MB)")
+        needs_action.append(f"1-click install whisper-server + {stt_label} (~{stt_mb} MB)")
+    elif not voice.get("model_found") or voice.get("needs_model_optimize"):
+        needs_action.append(f"1-click download {stt_model} ({stt_mb} MB)")
     if not core_audio_ready:
         needs_action.append(f"1-click download mic/clap/turn models ({core_missing_human})")
     if not brain_ready:
@@ -176,8 +179,8 @@ def _build_best_for_pc(
         else "Use Local AI (Ollama / llama-server - 100% Free, Zero Quota) first, and add an optional cloud fallback (Gemini, Claude, OpenRouter, or paid ChatGPT Codex) only for hard multi-step visual screen tasks."
     )
     return {
-        "headline": f"{prefix}: Local First - Whisper large-v3-turbo + {brain_label}",
-        "rationale": f"Local-first setup for your {round(ram_total_gb)} GB PC: Whisper large-v3-turbo and everyday commands (open apps, scroll, tabs, volume) run 100% locally for free with zero quota. {fallback_note}",
+        "headline": f"{prefix}: Local First - {stt_label} + {brain_label}",
+        "rationale": f"Local-first setup for your {round(ram_total_gb)} GB PC: {stt_label} and everyday commands (open apps, scroll, tabs, volume) run 100% locally for free with zero quota. {fallback_note}",
         "already_ready": already_ready, "needs_action": needs_action,
     }
 
@@ -243,7 +246,7 @@ def scan_pc(
     if "voice" in ov and isinstance(ov["voice"], Mapping):
         voice = dict(ov["voice"])
     else:
-        probe_kw: dict[str, Any] = {"cache_dir": models_dir, "check_system": bool(ov.get("check_system_whisper", True))}
+        probe_kw: dict[str, Any] = {"cache_dir": models_dir, "check_system": bool(ov.get("check_system_whisper", True)), "recommended_model": recommend_whisper_model(total_ram_gb=ram_total_gb)}
         for src_k, dst_k in (("whisper_binary", "binary_override"), ("whisper_model", "model_override")):
             if src_k in ov:
                 probe_kw[dst_k] = ov[src_k]
@@ -393,20 +396,19 @@ def run_setup_install(
             completed_before += artifact.size_bytes
 
         if wants_whisper:
-            emit({"type": "stage", "stage": "whisper", "message": "Setting up Whisper large-v3-turbo (reusing existing binary if found)…"})
+            rec_stt = recommend_whisper_model()
+            emit({"type": "stage", "stage": "whisper", "message": f"Setting up {rec_stt.short_label} ({rec_stt.expected_ms_label}, reusing existing binary if found)…"})
 
             def _on_whisper_progress(done: int, total: int, status: str) -> None:
                 emit({
-                    "type": "progress", "artifact_id": "whisper_large_v3_turbo", "relpath": f"whisper/{DEFAULT_WHISPER_MODEL}",
+                    "type": "progress", "artifact_id": "whisper_stt", "relpath": f"whisper/{rec_stt.filename}",
                     "index": 1, "total": 1, "bytes_done": done, "bytes_total": total,
                     "overall_done": done, "overall_total": total, "status": status,
                 })
 
             whisper_res = install_whisper_cpp(
-                cache_dir=models_dir,
-                log=lambda msg: emit({"type": "stage", "stage": "whisper", "message": msg}),
-                client=active_client,
-                on_progress=_on_whisper_progress,
+                cache_dir=models_dir, log=lambda msg: emit({"type": "stage", "stage": "whisper", "message": msg}),
+                client=active_client, on_progress=_on_whisper_progress, recommended_model=rec_stt,
             )
     finally:
         if owns_client:
