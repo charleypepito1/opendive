@@ -166,6 +166,10 @@ class HeadlessDaemon:
         if macros is not None:
             self.macros = macros
         terms: list[str] = []
+        if self.adapter is not None and callable(list_wins := getattr(self.adapter, "list_open_windows", None)):
+            with contextlib.suppress(Exception):
+                if isinstance((wins := list_wins()), list):
+                    terms.extend(str(w) for w in wins[:20])
         for app in self.apps:
             terms.extend((app.name, *app.aliases))
         for macro in self.macros.macros:

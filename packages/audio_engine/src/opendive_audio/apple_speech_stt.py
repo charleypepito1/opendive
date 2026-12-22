@@ -225,7 +225,7 @@ class AppleSpeechTranscriber:
         return (box[0][0], box[0][1], True)
 
     def set_keyterms(self, terms: Sequence[str]) -> None:
-        self._keyterms = sanitize_keyterms(terms)[:APPLE_CONTEXTUAL_STRINGS_MAX]
+        self._keyterms = sanitize_keyterms([*terms, *DEFAULT_CONTEXTUAL_PHRASES])[:APPLE_CONTEXTUAL_STRINGS_MAX]
         if callable(fn := getattr(self.fallback, "set_keyterms", None)):
             fn(self._keyterms)
 

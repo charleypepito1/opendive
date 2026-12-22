@@ -50,6 +50,34 @@ func decodePcm16Buffer(base64Pcm16: String, sampleRate: Double) -> AVAudioPCMBuf
     return buf
 }
 
+func decodeNativeInt16Buffer(base64Pcm16: String, sampleRate: Double) -> AVAudioPCMBuffer? {
+    guard let raw = Data(base64Encoded: base64Pcm16), raw.count >= 2 else { return nil }
+    let count = raw.count / 2
+    guard let fmt = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: false),
+          let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(count)),
+          let dst = buf.int16ChannelData?[0] else { return nil }
+    buf.frameLength = AVAudioFrameCount(count)
+    raw.withUnsafeBytes { ptr in
+        let b = ptr.bindMemory(to: UInt8.self)
+        for i in 0..<count {
+            dst[i] = Int16(bitPattern: UInt16(b[i * 2]) | (UInt16(b[i * 2 + 1]) << 8))
+        }
+    }
+    return buf
+}
+
+func joinTranscriptPiece(_ base: String, _ piece: String) -> String {
+    if base.isEmpty { return piece }
+    if piece.isEmpty { return base }
+    let baseEndsSpace = base.last?.isWhitespace ?? false
+    let pieceStartsSpace = piece.first?.isWhitespace ?? false
+    let pieceStartsPunct = piece.first.map { ".,!?;:'\"".contains($0) } ?? false
+    if baseEndsSpace || pieceStartsSpace || pieceStartsPunct {
+        return base + piece
+    }
+    return base + " " + piece
+}
+
 protocol SpeechWorkerProtocol: AnyObject {
     func handleLine(_ line: String)
     func shutdownAndExit() -> Never
@@ -129,7 +157,7 @@ final class SpeechAnalyzerWorker: SpeechWorkerProtocol, @unchecked Sendable {
     }
 
     private func currentCombinedText() -> String {
-        (finalizedText + volatileText).trimmingCharacters(in: .whitespacesAndNewlines)
+        joinTranscriptPiece(finalizedText, volatileText).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func cancelSession() {
@@ -148,10 +176,11 @@ final class SpeechAnalyzerWorker: SpeechWorkerProtocol, @unchecked Sendable {
     private func startSession(localeId: String, contextualStrings: [String]) {
         cancelSession()
         let locale = resolveLocale(localeId)
+        // Full accuracy neural decoder (omit .fastResults draft mode which degrades accented speech).
         let transcriber = SpeechTranscriber(
             locale: locale,
             transcriptionOptions: [],
-            reportingOptions: [.volatileResults, .fastResults],
+            reportingOptions: [.volatileResults],
             attributeOptions: []
         )
         let newAnalyzer = SpeechAnalyzer(modules: [transcriber])
@@ -175,7 +204,7 @@ final class SpeechAnalyzerWorker: SpeechWorkerProtocol, @unchecked Sendable {
                         self?.queue.async {
                             guard let self, self.sessionGen == gen else { return }
                             if isFinal {
-                                self.finalizedText += piece
+                                self.finalizedText = joinTranscriptPiece(self.finalizedText, piece)
                                 self.volatileText = ""
                             } else {
                                 self.volatileText = piece
@@ -202,8 +231,14 @@ final class SpeechAnalyzerWorker: SpeechWorkerProtocol, @unchecked Sendable {
     }
 
     private func appendAudio(base64Pcm16: String, sampleRate: Double) {
-        guard let builder = inputBuilder,
-              let srcBuf = decodePcm16Buffer(base64Pcm16: base64Pcm16, sampleRate: sampleRate) else { return }
+        guard let builder = inputBuilder else { return }
+        if targetFormat.commonFormat == .pcmFormatInt16 && targetFormat.channelCount == 1 && abs(targetFormat.sampleRate - sampleRate) < 1.0 {
+            if let nativeBuf = decodeNativeInt16Buffer(base64Pcm16: base64Pcm16, sampleRate: sampleRate) {
+                builder.yield(AnalyzerInput(buffer: nativeBuf))
+            }
+            return
+        }
+        guard let srcBuf = decodePcm16Buffer(base64Pcm16: base64Pcm16, sampleRate: sampleRate) else { return }
         if srcBuf.format == targetFormat {
             builder.yield(AnalyzerInput(buffer: srcBuf))
             return
@@ -398,7 +433,7 @@ func bootstrapWorker() -> SpeechWorkerProtocol {
                     let probe = SpeechTranscriber(
                         locale: preferred,
                         transcriptionOptions: [],
-                        reportingOptions: [.volatileResults, .fastResults],
+                        reportingOptions: [.volatileResults],
                         attributeOptions: []
                     )
                     if let bestFmt = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probe]) {
