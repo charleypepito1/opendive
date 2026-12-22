@@ -71,6 +71,7 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "- If you already clicked a site's Home logo/link and the current screen shows that site's home feed - OR the user switched to a different app window mid-task - emit action='done' instead of clicking again.\n"
     "- Strict visual truth for action='done': for closing a window, opening a dialog, or switching views, ONLY emit action='done' when the current screenshot clearly shows the window is GONE / target is open. A '[LOCAL UI CHANGE]' note alone can mean a misclick only focused the window - if the window is still open, retry (or press cmd+w on macOS / ctrl+w on Windows/Linux) instead of falsely claiming done.\n"
     "- Only retry a click if history says '[NO visual change]' or '[LOCAL UI CHANGE]' without satisfying the goal, OR you clearly see on screen that the wrong item/timestamp opened.\n"
+    "- STRATEGY PIVOT: If history contains '[STRATEGY PIVOT: ...]', NEVER repeat the blocked action - immediately switch to a different approach (e.g. focus_app + cmd+l/ctrl+l to type URL, zoom, keyboard shortcut, scroll, or ask_user).\n"
     "- Use OS-native shortcuts matching OS: on macOS use cmd+w (close focused window), cmd+t (new tab), cmd+c (copy); on Windows/Linux use ctrl+w, ctrl+t, ctrl+c.\n"
     "- Aim carefully at the exact vertical center of small buttons, red close dots, and description links - NEVER below them, and stay clear of the bottom Dock/Taskbar unless asked to open a Dock/Taskbar app.\n"
     "- For 'scroll slowly' / reading comments, use action='slow_scroll', direction='down', amount=12.\n"

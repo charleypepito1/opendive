@@ -23,6 +23,7 @@ from opendive_protocol.events import ScreenRect
 
 MAX_LEDGER_RECENT = 3
 MAX_LEDGER_ENTRY_CHARS = 220
+MAX_IDENTICAL_REPEATS = 2
 DEFAULT_ZOOM_SPAN_PX = 320
 MIN_ZOOM_SPAN_PX = 140
 MAX_ZOOM_SPAN_PX = 960
@@ -34,8 +35,30 @@ _NAV_DEFER_DONE_ACTIONS: frozenset[str] = frozenset(
     {"open_url", "open_app", "focus_app", "focus_tab"}
 )
 SELF_EVIDENT_ACTIONS: frozenset[str] = frozenset(
-    {"move", "open_url", "open_app", "focus_app", "focus_tab", "window_manage", "read_clipboard", "scroll", "slow_scroll"}
+    {"move", "open_app", "focus_app", "focus_tab", "window_manage", "read_clipboard", "scroll", "slow_scroll"}
 )
+
+
+def action_signature(step: Any, logical_xy: tuple[float, float] | None = None) -> str:
+    """Build a canonical signature for stuck-loop detection (buckets nearby clicks by 40 px)."""
+    act = str(getattr(step, "action", "") or "").strip().lower()
+    if act in {"click", "double_click", "right_click"} and logical_xy is not None:
+        return f"{act}@{round(logical_xy[0] / 40.0)}:{round(logical_xy[1] / 40.0)}"
+    if act in {"scroll", "slow_scroll"}:
+        return f"{act}:{str(getattr(step, 'direction', '') or 'down').strip().lower()}"
+    target = " ".join(str(getattr(step, "text", None) or getattr(step, "label", None) or "").strip().lower().split())
+    return f"{act}:{target[:120]}"
+
+
+def _pivot_guidance(action: str, label: str) -> str:
+    act, desc = action.strip().lower(), (f"{action.strip().lower()} '{label}'" if label else action.strip().lower())
+    if act == "open_url":
+        return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without bringing the page to screen. Do NOT emit open_url again! Switch strategy now: focus_app('Brave Browser'/'Chrome'/'Safari'), press cmd+l (or ctrl+l on Windows) and type the URL with submit=true, focus_tab, or ask_user.]"
+    if act in {"click", "double_click", "right_click"}:
+        return f"[STRATEGY PIVOT: {desc} at the same spot already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT click the same spot again! Try zoom to inspect exact pixels, a keyboard shortcut, scroll, focus_app, or a different element.]"
+    if act in {"open_app", "focus_app", "focus_tab"}:
+        return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT repeat it! Try Spotlight (cmd+space on macOS), clicking its Dock/Taskbar icon, or ask_user.]"
+    return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT repeat the same action! Try a completely different approach or emit ask_user.]"
 
 
 class MultiStepPlanTracker:
@@ -114,6 +137,7 @@ class LedgerEntry:
     outcome: str
     changed: bool
     major_jump: bool
+    sig: str = ""
 
 
 class CompactStepLedger:
@@ -124,6 +148,7 @@ class CompactStepLedger:
         self._evidence_vetoes: int = 0
         self._has_verified_effect: bool = False
         self._has_unverified_mutating_step: bool = False
+        self._sig_counts: dict[str, int] = {}
 
     @property
     def entries(self) -> tuple[LedgerEntry, ...]:
@@ -133,37 +158,38 @@ class CompactStepLedger:
     def has_verified_effect(self) -> bool:
         return self._has_verified_effect
 
+    def check_repeated_action_pivot(
+        self, step: Any, logical_xy: tuple[float, float] | None = None
+    ) -> str | None:
+        """Allow up to 2 attempts of the same action; block the 3rd and force a strategy pivot."""
+        sig = action_signature(step, logical_xy)
+        if not sig or self._sig_counts.get(sig, 0) < MAX_IDENTICAL_REPEATS:
+            return None
+        act = str(getattr(step, "action", "") or "")
+        lbl = str(getattr(step, "text", None) or getattr(step, "label", None) or "")[:80]
+        return _pivot_guidance(act, lbl)
+
     def record(
-        self,
-        *,
-        step_index: int,
-        obs_id: str,
-        action: str,
-        label: str,
-        outcome: str,
-        changed: bool,
-        major_jump: bool = False,
+        self, *, step_index: int, obs_id: str, action: str, label: str, outcome: str,
+        changed: bool, major_jump: bool = False, sig: str = "",
     ) -> LedgerEntry:
         clean_outcome = " ".join((outcome or "").split())[:MAX_LEDGER_ENTRY_CHARS]
-        entry = LedgerEntry(
-            step_index=step_index,
-            obs_id=obs_id,
-            action=action,
-            label=(label or "")[:80],
-            outcome=clean_outcome,
-            changed=bool(changed),
-            major_jump=bool(major_jump),
-        )
+        entry = LedgerEntry(step_index, obs_id, action, (label or "")[:80], clean_outcome, bool(changed), bool(major_jump), sig)
         self._entries.append(entry)
+        if sig:
+            if (not changed and not major_jump) or action == "open_url":
+                self._sig_counts[sig] = self._sig_counts.get(sig, 0) + 1
+            else:
+                self._sig_counts.pop(sig, None)
         if changed or major_jump or action in SELF_EVIDENT_ACTIONS:
             self._has_verified_effect = True
             self._has_unverified_mutating_step = False
-        elif action in _STATE_BOUND_ACTIONS:
+        elif action in _STATE_BOUND_ACTIONS or action == "open_url":
             self._has_unverified_mutating_step = True
         return entry
 
     def render_history(self, fallback_history: list[str]) -> list[str]:
-        """Render a compact planner history: summary of older steps + last 3 full entries."""
+        """Render a compact planner history: summary of older steps + last 3 full entries + active pivots."""
         if len(self._entries) <= MAX_LEDGER_RECENT:
             return list(fallback_history)
         older = self._entries[:-MAX_LEDGER_RECENT]
@@ -177,6 +203,9 @@ class CompactStepLedger:
         for e in recent:
             tag = "VERIFIED" if (e.changed or e.major_jump) else "NO_CHANGE"
             lines.append(f"[{e.obs_id} {tag}] {e.outcome}"[:MAX_LEDGER_ENTRY_CHARS])
+        for note in fallback_history[-2:]:
+            if note.startswith("[STRATEGY PIVOT:") and note not in lines:
+                lines.append(note)
         return lines
 
     def check_done_evidence(self, *, step_index: int, max_steps: int) -> str | None:
@@ -388,11 +417,13 @@ async def handle_zoom_action(
 
 
 __all__ = [
+    "MAX_IDENTICAL_REPEATS",
     "SELF_EVIDENT_ACTIONS",
     "CompactStepLedger",
     "LedgerEntry",
     "MultiStepPlanTracker",
     "ObservationStateToken",
+    "action_signature",
     "build_local_zoom_frame",
     "capture_state_token",
     "handle_zoom_action",

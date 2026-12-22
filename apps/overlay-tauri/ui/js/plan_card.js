@@ -22,10 +22,14 @@ const PLAN_AND_HOLD_HTML = `
   <section id="plan-card" class="hud-sheet" role="dialog" tabindex="-1" aria-labelledby="plan-risk plan-title" hidden>
     <header class="hud-row plan-head">
       <strong id="plan-risk"></strong>
-      <h2 id="plan-title">Edit Plan</h2>
+      <h2 id="plan-title">Do you want to do this?</h2>
       <time id="plan-expiry"></time>
     </header>
-    <div class="plan-rows" tabindex="0">
+    <div class="plan-compact">
+      <p id="plan-summary"></p>
+      <span id="plan-scope-chip"></span>
+    </div>
+    <div id="plan-details" class="plan-rows" tabindex="0" hidden>
       <div class="plan-row" data-slot="scope">
         <span class="plan-label">Scope</span>
         <div class="plan-val">
@@ -62,8 +66,9 @@ const PLAN_AND_HOLD_HTML = `
       </div>
     </div>
     <div class="hud-row plan-actions">
+      <button type="button" id="btn-plan-details" class="plan-details-btn">Edit</button>
       <button type="button" id="btn-plan-cancel">Cancel</button>
-      <button type="button" id="btn-plan-approve">Approve</button>
+      <button type="button" id="btn-plan-approve">Yes, do it</button>
     </div>
   </section>`;
 
@@ -75,6 +80,7 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
   let hold = null;
   let plan = null;
   let expiryTimer = null;
+  let detailsOpen = false;
   const dirtySlots = new Set();
 
   function clearExpiryTimer() {
@@ -130,9 +136,20 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
     setHidden("hold-next-step", !hold.next_step);
   }
 
+  function syncPlanSummary() {
+    if (!plan) return;
+    const rawChange = String(plan.pending_change || plan.target || "").replace(/^Confirm irreversible action:\s*/i, "").trim();
+    const summary = rawChange || "Proceed with this action?";
+    setText("plan-summary", summary);
+    const scope = String(plan.scope || "").trim();
+    const showScope = Boolean(scope && scope.toLowerCase() !== "desktop" && !summary.toLowerCase().includes(scope.toLowerCase()));
+    setText("plan-scope-chip", showScope ? `in ${scope}` : "");
+    setHidden("plan-scope-chip", !showScope);
+  }
+
   function onPlanCard(event) {
     const sameRevision = Boolean(plan && plan.task_id === event.task_id && plan.epoch === event.epoch);
-    if (!sameRevision) dirtySlots.clear();
+    if (!sameRevision) { dirtySlots.clear(); detailsOpen = false; }
     const editable = Array.isArray(event.editable_slots) ? event.editable_slots : ["target", "pending_change"];
     const risk = String(event.risk || "red").toLowerCase();
     plan = {
@@ -150,10 +167,12 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
     const card = $("plan-card");
     if (card) card.dataset.risk = risk;
     setText("plan-risk", risk.toUpperCase());
+    setText("plan-title", risk === "red" ? "Do you actually want to do this?" : "Confirm this step?");
     setText("plan-scope", plan.scope);
     setText("plan-target", plan.target);
     setText("plan-pending-change", plan.pending_change);
     setText("plan-verified-evidence", plan.verified_evidence || "None recorded");
+    syncPlanSummary();
 
     for (const slot of PLAN_SLOTS) {
       const canEdit = editable.includes(slot);
@@ -176,6 +195,7 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
       plan[slot] = val;
       dirtySlots.delete(slot);
       setText(slot === "pending_change" ? "plan-pending-change" : `plan-${slot}`, val);
+      syncPlanSummary();
       onChange();
       return true;
     }
@@ -216,12 +236,15 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
   }
 
   function clearHold() { hold = null; }
-  function clearPlan() { clearExpiryTimer(); plan = null; dirtySlots.clear(); }
+  function clearPlan() { clearExpiryTimer(); plan = null; detailsOpen = false; dirtySlots.clear(); }
   function reset() { clearHold(); clearPlan(); }
 
   function render(paused) {
     setHidden("hold-card", !hold || paused);
     setHidden("plan-card", !plan || paused || Boolean(hold));
+    setHidden("plan-details", !detailsOpen);
+    const btnDetails = $("btn-plan-details");
+    if (btnDetails) btnDetails.textContent = detailsOpen ? "Less" : "Edit";
   }
 
   function bindEvents() {
@@ -229,10 +252,12 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
     const btnHoldCancel = $("btn-hold-cancel");
     const btnApprove = $("btn-plan-approve");
     const btnPlanCancel = $("btn-plan-cancel");
+    const btnDetails = $("btn-plan-details");
     if (btnResume) btnResume.onclick = () => decideHold("resume");
     if (btnHoldCancel) btnHoldCancel.onclick = () => decideHold("cancel");
     if (btnApprove) btnApprove.onclick = () => approvePlan();
     if (btnPlanCancel) btnPlanCancel.onclick = () => cancelPlan();
+    if (btnDetails) btnDetails.onclick = () => { detailsOpen = !detailsOpen; onChange(); };
 
     for (const slot of PLAN_SLOTS) {
       const inp = $(`plan-input-${slot}`);
@@ -261,6 +286,7 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
     clearHold, clearPlan, reset, render,
     isHeld: () => Boolean(hold),
     hasPlan: () => Boolean(plan),
+    isPlanExpanded: () => detailsOpen,
     getHold: () => hold,
     getPlan: () => plan,
   };

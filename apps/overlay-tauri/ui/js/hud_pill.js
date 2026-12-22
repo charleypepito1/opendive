@@ -145,13 +145,15 @@ function createHud(stage, client, timers = window) {
     const streaming = partial && listening;
     transcript.scrollLeft = streaming ? transcript.scrollWidth : 0;
     transcript.classList.toggle("scrolled", streaming && transcript.scrollLeft > 0);
-    const sheetHeight = paused || pending ? 300 : hasHold ? 220 : hasPlan ? 350 : hasSurface ? 360 : answer ? 320 : 0;
+    const planExpanded = Boolean(planCtrl?.isPlanExpanded?.());
+    const sheetHeight = paused || pending ? 240 : hasHold ? 220 : hasPlan ? (planExpanded ? 316 : 152) : hasSurface ? 360 : answer ? 320 : 0;
+    const sheetWidth = hasPlan && !planExpanded ? 420 : hasPlan ? 480 : 540;
     const idleDot = theme === "orb" && (prefs?.isDot() || prefs?.isFollow());
     const barW = prefs?.isCompact() ? 360 : listening ? 510 : theme === "orb" ? 384 : 430;
     const barH = theme === "orb" ? (listening ? 126 : 90) : (listening ? 60 : 56);
     if (isIdle) syncWindowSize(idleDot ? 36 : 160, idleDot ? 36 : 32);
     else if (command) syncWindowSize(524, 90);
-    else if (sheetHeight) syncWindowSize(540, sheetHeight);
+    else if (sheetHeight) syncWindowSize(sheetWidth, sheetHeight);
     else if (active) syncWindowSize(barW, barH);
     else if (v34H || feedbackError) syncWindowSize(540, v34H + (feedback ? feedbackError ? 132 : 52 : 0));
     else syncWindowSize(prefs?.isCompact() ? 360 : 524, 52);

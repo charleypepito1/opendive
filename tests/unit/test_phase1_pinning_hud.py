@@ -323,6 +323,7 @@ def test_hud_latched_hold_and_edit_the_plan_card_in_node() -> None:
       ["hold-card","section"],["hold-badge","strong"],["hold-steps","code"],["hold-epoch","code"],
       ["hold-reason","p"],["hold-next-step","p"],["btn-hold-cancel","button"],["btn-hold-resume","button"],
       ["plan-card","section"],["plan-risk","strong"],["plan-title","h2"],["plan-expiry","time"],
+      ["plan-summary","p"],["plan-scope-chip","span"],["plan-details","div"],["btn-plan-details","button"],
       ["plan-scope","span"],["plan-target","span"],["plan-pending-change","span"],["plan-verified-evidence","span"],
       ["plan-edit-scope","div"],["plan-input-scope","input"],["plan-save-scope","button"],
       ["plan-edit-target","div"],["plan-input-target","input"],["plan-save-target","button"],
@@ -384,6 +385,9 @@ def test_hud_latched_hold_and_edit_the_plan_card_in_node() -> None:
       hud.focus();
       hud.dispatchEvent({{ type: "plan_card", task_id: "task-9", epoch: 4, approval_id: "appr-42", scope: "Chrome - Gmail", target: "alice@example.com", pending_change: "Send quarterly report", verified_evidence: "domRevision=3, attachment=report.pdf", risk: "red", expires_at_ms: Date.now() + 60000, editable_slots: ["target", "pending_change"] }});
       const planVisible = !els["plan-card"].hidden;
+      const planDetailsCollapsedByDefault = els["plan-details"].hidden;
+      els["btn-plan-details"].onclick();
+      const planDetailsExpanded = !els["plan-details"].hidden;
       const planRows = [els["plan-scope"].textContent, els["plan-target"].textContent, els["plan-pending-change"].textContent, els["plan-verified-evidence"].textContent];
       const scopeEditHidden = els["plan-edit-scope"].hidden, targetEditVisible = !els["plan-edit-target"].hidden;
       els["plan-input-target"].onfocus();
@@ -403,7 +407,7 @@ def test_hud_latched_hold_and_edit_the_plan_card_in_node() -> None:
 
       console.log(JSON.stringify({{
         holdVisible, holdStateName, timersAddedByHold, holdReason, holdSteps, holdNext, holdHiddenAfterResume,
-        planVisible, planRows, scopeEditHidden, targetEditVisible, draftAfterBlur,
+        planVisible, planDetailsCollapsedByDefault, planDetailsExpanded, planRows, scopeEditHidden, targetEditVisible, draftAfterBlur,
         sentBeforeGlobalEnter, sentAfterGlobalEnter, sentBeforeExpiredApprove, sentAfterExpiredApprove, expiredDisabled,
         voiceTriggers, focusEvents, resizeCalls, sent,
       }}));
@@ -416,6 +420,7 @@ def test_hud_latched_hold_and_edit_the_plan_card_in_node() -> None:
     assert data["holdHiddenAfterResume"] is True
 
     assert data["planVisible"] is True
+    assert data["planDetailsCollapsedByDefault"] is True and data["planDetailsExpanded"] is True
     assert data["planRows"] == ["Chrome - Gmail", "alice@example.com", "Send quarterly report", "domRevision=3, attachment=report.pdf"]
     assert data["scopeEditHidden"] is True and data["targetEditVisible"] is True
     assert data["draftAfterBlur"] == "bob@example.com"
@@ -423,7 +428,8 @@ def test_hud_latched_hold_and_edit_the_plan_card_in_node() -> None:
     assert data["sentBeforeGlobalEnter"] == data["sentAfterGlobalEnter"]
     assert data["sentBeforeExpiredApprove"] == data["sentAfterExpiredApprove"] and data["expiredDisabled"] is True
     assert any(r["height"] == 220 for r in data["resizeCalls"])
-    assert any(r["height"] == 350 for r in data["resizeCalls"])
+    assert any(r["height"] == 152 and r["width"] == 420 for r in data["resizeCalls"])
+    assert any(r["height"] == 316 and r["width"] == 480 for r in data["resizeCalls"])
 
     # Validate every emitted WsEnvelope against frozen Pydantic schema!
     envelopes = [WsEnvelope.model_validate(frame) for frame in data["sent"]]

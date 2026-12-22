@@ -283,7 +283,7 @@ async def test_multi_step_plan_tracker_defers_premature_done_after_open_url() ->
     f_start = Image.new("RGB", (1000, 600), (20, 20, 25))
     f_history = Image.new("RGB", (1000, 600), (60, 60, 80))
     f_video = Image.new("RGB", (1000, 600), (220, 180, 90))
-    frames = [f_start, f_history, f_video]
+    frames = [f_start, f_history, f_history, f_video]
     executed: list[str] = []
     hud_statuses: list[str] = []
 
@@ -379,3 +379,49 @@ async def test_live_agent_loop_bypasses_single_step_direct_hit_for_multi_step_go
 
     assert called_goals == [goal]
     assert res.status == "ok" and res.message == "Full multi-step visual plan ran"
+
+
+@pytest.mark.asyncio
+async def test_stuck_detector_blocks_third_identical_open_url_and_forces_strategy_pivot() -> None:
+    """Allow 2 attempts of the same action; block the 3rd repeat and inject a concrete STRATEGY PIVOT."""
+    bounds = ScreenRect(x=0.0, y=0.0, width=1000.0, height=600.0)
+    unchanged = Image.new("RGB", (1000, 600), (25, 25, 30))
+    executed: list[str] = []
+    hud_statuses: list[str] = []
+
+    planner = _BatchScriptedPlanner(
+        [
+            (VisualPlanStep(action="open_url", text="https://www.youtube.com/feed/history"),),
+            (VisualPlanStep(action="open_url", text="https://www.youtube.com/feed/history"),),
+            # 3rd identical open_url must be blocked without executing and force a pivot!
+            (VisualPlanStep(action="open_url", text="https://www.youtube.com/feed/history"),),
+            # Step 4 receives [STRATEGY PIVOT: ...] and switches to focus_app + done.
+            (
+                VisualPlanStep(action="focus_app", text="Brave Browser", label="Brave Browser"),
+                VisualPlanStep(action="done", text="Switched strategy and opened YouTube"),
+            ),
+        ]
+    )
+
+    def _run_action(step: VisualPlanStep, **_: Any) -> tuple[bool, str]:
+        executed.append(f"{step.action}:{step.text or step.label}")
+        return (True, f"{step.action} {step.text or step.label}")
+
+    res = await VisualActionExecutor(
+        visual_planner=planner,  # type: ignore[arg-type]
+        config=OpenDiveConfig(),
+        emit=lambda evt: hud_statuses.append(str(getattr(evt, "detail", ""))) if getattr(evt, "type", None) == "status_update" else None,
+        capture_fn=lambda _: _vt.CapturedWindow(image=unchanged, window_bounds=bounds, backend="test"),
+        action_runner=_run_action,
+        max_recrop_retries=0,
+        batch_delay_s=0.0,
+        step_delay_s=0.0,
+    ).run("open youtube", ContextProbe(utterance="open youtube", active_app="Finder"), max_steps=6)
+
+    assert res.status == "ok" and res.message == "Switched strategy and opened YouTube"
+    assert executed.count("open_url:https://www.youtube.com/feed/history") == 2, (
+        f"Expected exactly 2 open_url attempts before pivot, got {executed}"
+    )
+    assert "focus_app:Brave Browser" in executed
+    assert any("STRATEGY PIVOT" in line for line in planner.histories[3])
+    assert any("different approach" in s.lower() for s in hud_statuses)

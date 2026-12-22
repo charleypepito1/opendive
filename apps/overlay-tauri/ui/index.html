@@ -27,8 +27,12 @@
     #plan-risk { font-family: var(--mono); font-size: 11px; letter-spacing: .06em; color: var(--tx); }
     #plan-card[data-risk="red"] #plan-risk { color: var(--coral); }
     #plan-card[data-risk="yellow"] #plan-risk { color: var(--amber); }
-    #plan-title { font: inherit; font-weight: 510; }
-    .plan-rows { display: flex; flex-direction: column; overflow-y: auto; user-select: text; }
+    #plan-title { font: inherit; font-weight: 540; font-size: 13px; }
+    .plan-compact { padding: 10px 16px; display: flex; flex-direction: column; gap: 4px; }
+    #plan-summary { color: var(--tx); font-size: 13.5px; line-height: 1.35; margin: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    #plan-scope-chip { color: var(--tx-3); font: 11px var(--mono); }
+    .plan-details-btn { margin-right: auto; border-color: var(--line-2) !important; color: var(--tx-2) !important; }
+    .plan-rows { display: flex; flex-direction: column; overflow-y: auto; user-select: text; border-top: 1px solid var(--line); }
     .plan-row { display: grid; grid-template-columns: 116px 1fr; gap: 10px; padding: 7px 16px; border-bottom: 1px solid var(--line); align-items: start; }
     .plan-row:last-child { border-bottom: 0; }
     .plan-label { font-family: var(--mono); font-size: 11px; color: var(--tx-3); text-transform: uppercase; letter-spacing: .04em; padding-top: 2px; }

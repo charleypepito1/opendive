@@ -125,10 +125,7 @@ class VisualActionExecutor:
             return AgentRunResult(status="aborted", message="Aborted by user", tier=ExecutionTier.TIER3A, steps_taken=max(0, step_idx - 1), history=history)
         if self.epoch_guard is not None and not self.epoch_guard():
             return self._record_gate_veto(status="aborted", message="Aborted: execution epoch became stale", outcome=_ver.OutcomeCode.TARGET_STALE, reason=_ver.WhylineReasonCode.EPOCH_STALE, detail="epoch_stale", evidence={"action": step.action if step is not None else "pre_step"}, task_id=task_id, epoch=epoch, step_idx=step_idx, history=history)
-        if self.gate_check is None:
-            return None
-        verdict = self.gate_check(step, step_idx)
-        if verdict is None or verdict is True or (isinstance(verdict, str) and verdict.lower() in {"allow", "ok", ""}):
+        if self.gate_check is None or (verdict := self.gate_check(step, step_idx)) is None or verdict is True or (isinstance(verdict, str) and verdict.lower() in {"allow", "ok", ""}):
             return None
         if hasattr(verdict, "allowed"):
             if getattr(verdict, "allowed", False):
@@ -354,6 +351,10 @@ class VisualActionExecutor:
                     if (stale_msg := _nc.verify_state_token_fresh(state_token, action=step.action, adapter=self.adapter, desktop_gbuffer=self.desktop_gbuffer, prior_batch_shifted_focus=step_may_shift)) is not None:
                         history.append(stale_msg)
                         break
+                    if (pivot_msg := step_ledger.check_repeated_action_pivot(step, logical_xy)) is not None:
+                        self._emit(_ev.StatusUpdateEvent(phase="thinking", detail="Trying a different approach…", step_index=step_idx, total_steps=max_steps))
+                        history.append(pivot_msg)
+                        break
                     if logical_xy is not None and (sv := _v37.verify_visual_click_stencil(cur_img, logical_xy, action=step.action, window_bounds=cur_bounds, config=self.config, win_native_rpc=self.win_native_rpc, capture_fn=self._stencil_capture_fn)) is not None and not sv.passed:
                         history.append(f"[STENCIL DRIFT (l1={sv.l1_drift:.2f}): target shifted before click - re-planning]")
                         break
@@ -373,10 +374,11 @@ class VisualActionExecutor:
                         return AgentRunResult(status="error", message=desc, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history)
 
                     step_changed, step_major = False, False
-                    if step.action in _POINTER_VERIFY_ACTIONS or (step.action == "press" and (("[RETRY:" in goal) or (b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"))):
+                    step_sig = _nc.action_signature(step, logical_xy)
+                    if step.action in _POINTER_VERIFY_ACTIONS or step.action == "open_url" or (step.action == "press" and (("[RETRY:" in goal) or (b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"))):
                         has_trailing_done = b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"
                         if self.batch_delay_s > 0:
-                            await asyncio.sleep(max(self.batch_delay_s, 0.25) if has_trailing_done else self.batch_delay_s)
+                            await asyncio.sleep(max(self.batch_delay_s, 0.9) if step.action == "open_url" else (max(self.batch_delay_s, 0.25) if has_trailing_done else self.batch_delay_s))
                         after_cap, after_img = self._capture_screen()
                         changed, major_jump, note = self._verify_and_record(before_img=cur_img, after_cap=after_cap, after_img=after_img, logical_xy=logical_xy, task_id=resolved_task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_used)
                         history[-1] = f"{history[-1]} {note}"
@@ -396,12 +398,12 @@ class VisualActionExecutor:
                         if step.action in _RECROP_CLICK_ACTIONS:
                             post_click_settle = True
                         if not changed and has_trailing_done:
-                            step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=history[-1], changed=step_changed, major_jump=step_major)
+                            step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=history[-1], changed=step_changed, major_jump=step_major, sig=step_sig)
                             break
                     elif b_idx + 1 < len(batch) and self.batch_delay_s > 0:
                         await asyncio.sleep(self.batch_delay_s)
                     app_shifted = bool(step_may_shift and step_pre_app and (now_app := self._active_app_name()) and now_app.lower() != step_pre_app.lower())
-                    step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=history[-1], changed=step_changed or app_shifted, major_jump=step_major)
+                    step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=history[-1], changed=step_changed or app_shifted, major_jump=step_major, sig=step_sig)
                     batch_prior_actions.append(step.action)
                     post_url_settle = post_url_settle or (step.action == "open_url")
                     prev_nav_action = prev_nav_action or (step.action in _NAV_ACTIONS)
