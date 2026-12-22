@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from opendive_daemon import agent_stage_helpers as _ash
+from opendive_daemon import fastpath_guards as _fg
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v37_runtime_wiring as _v37
 from opendive_daemon import v38_overlay_feedback as _v38
@@ -326,9 +327,10 @@ class LiveAgentLoop:
             notes.extend(tm.find_relevant(utterance, app_id=probe.active_app or ""))
         goal = utterance if not notes else f"{utterance}\nApp notes: {'; '.join(notes)}"
         is_vision_retry = utterance.lstrip().startswith("[RETRY:")
+        multi_step = _fg.is_multi_step_goal(utterance)
 
         eff_filler = self._form_filler if (self._form_filler_explicit or (not (self._planner_explicit or self._visual_planner_explicit) and self._is_browser_probe(probe))) else None
-        if not is_vision_retry:
+        if not is_vision_retry and not multi_step:
             form_res, goal = await run_command_form_stage(
                 utterance, goal, probe=probe, browser_bridge=self.browser_bridge, adapter=self._adapter,
                 form_filler=eff_filler, safety=self.config.safety, dry_run=(mode == ev.ExecutionMode.DRY_RUN), human_approved=human_approved, emit=self._emit,
@@ -338,7 +340,7 @@ class LiveAgentLoop:
 
         # Turbo Browser Mode: try zero-screenshot loopback MV3 DOM bridge first on browser tabs.
         if (
-            not is_vision_retry and self.browser_bridge is not None and self.browser_bridge.is_connected
+            not is_vision_retry and not multi_step and self.browser_bridge is not None and self.browser_bridge.is_connected
             and mode != ev.ExecutionMode.DRY_RUN and self._is_browser_probe(probe)
             and not _utterance_targets_other_app(utterance, probe)
         ):
@@ -352,7 +354,7 @@ class LiveAgentLoop:
         use_vision = self.config.vision.enabled or self._visual_planner_explicit
         v_planner = await _ash.ensure_visual_planner_async(self, use_vision=use_vision, builder_fn=build_visual_planner_client)
         v37_esc = None
-        if not is_vision_retry and not self._planner_explicit and (self.win_native_rpc is not None or self.desktop_gbuffer.snapshot().elements):
+        if not is_vision_retry and not multi_step and not self._planner_explicit and (self.win_native_rpc is not None or self.desktop_gbuffer.snapshot().elements):
             dh_res, v37_esc, probe = await _ash.run_direct_hit_stage_for_loop(
                 self, utterance, probe, use_vision=use_vision, v_planner=v_planner, mode=mode, human_approved=human_approved,
             )

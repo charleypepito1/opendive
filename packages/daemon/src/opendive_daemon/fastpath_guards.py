@@ -54,12 +54,47 @@ _QA_READ_EXPAND_RE = re.compile(
     r"\bread\b.+\b(?:description|comments?)\b",
     flags=re.IGNORECASE,
 )
+_MULTI_STEP_ACTION_VERB_RE = re.compile(
+    r"^(?:(?:please|just|now|then|next|also|first|finally|go\s+ahead\s+and)\s+)*"
+    r"(?:open|go\s+to|navigate(?:\s+to)?|visit|click(?:\s+on)?|double[\s-]?click|right[\s-]?click|"
+    r"tap(?:\s+on)?|press|hit|type|enter|write|search(?:\s+for)?|look\s+up|find|play|watch|pause|resume|"
+    r"scroll|close|switch(?:\s+to)?|focus|select|choose|pick|copy|paste|download|launch|start|minimize|"
+    r"maximize|tile|snap|drag|move|check|show|ouvre|ouvrir|va\s+sur|aller\s+sur|clique|cliquer|tape|"
+    r"cherche|chercher|lance|lancer|ferme|fermer|regarde|regarder|joue|jouer|copie|colle)\b",
+    flags=re.IGNORECASE,
+)
+_MULTI_STEP_SPLIT_RE = re.compile(
+    r"(?:\s*,\s*(?:and\s+then|and|then|et|puis|ensuite)\s+|\s*,\s+|\s+(?:and\s+then|then|and|puis|ensuite|et)\s+)",
+    flags=re.IGNORECASE,
+)
+
+
+def decompose_multi_step_plan(utterance: str) -> tuple[str, ...]:
+    """Split a compound multi-step command into ordered action clauses (empty tuple if single-step)."""
+    raw = " ".join((utterance or "").strip().split())
+    if not raw or raw.lower().startswith("dictate "):
+        return ()
+    body = _TRAILING_POLITE_RE.sub("", _POLITE_ACTION_RE.sub("", _CONVO_LEAD_RE.sub("", raw).strip()).strip()).strip()
+    if not body or _QA_LEAD_RE.match(body.lower()):
+        return ()
+    parts = [p.strip(" ,;.") for p in _MULTI_STEP_SPLIT_RE.split(body) if p and p.strip(" ,;.")]
+    if len(parts) < 2:
+        return ()
+    # Every clause must begin with a real action verb (prevents false positives like 'search cats and dogs').
+    if all(_MULTI_STEP_ACTION_VERB_RE.match(part) is not None for part in parts):
+        return tuple(parts[:6])
+    return ()
+
+
+def is_multi_step_goal(utterance: str) -> bool:
+    """Return True when ``utterance`` contains 2+ sequential imperative action clauses."""
+    return len(decompose_multi_step_plan(utterance)) >= 2
 
 
 def should_skip_system1(utterance: str, *, ax_coverage_ratio: float, element_count: int) -> bool:
-    """Skip 0-image System-1 planning for inherently visual verbs or sparse low-AX canvases."""
+    """Skip 0-image single-step System-1 planning for multi-step goals, visual verbs, or sparse canvases."""
     text = (utterance or "").strip()
-    if _VISUAL_MANIP_VERB_RE.match(text):
+    if is_multi_step_goal(text) or _VISUAL_MANIP_VERB_RE.match(text):
         return True
     if ax_coverage_ratio < 0.15:
         if element_count == 0:
@@ -137,6 +172,8 @@ def match_fastpath_for_probe(
     min_score: float,
 ) -> ActionPlan | None:
     """Match Tier-0/1.5 fastpath on raw and polite-stripped utterances with native-app guards."""
+    if is_multi_step_goal(cleaned):
+        return None
     plan = action_memory.match_followup(cleaned, trigger_source=trigger_source) or _rtr.match_fastpath(
         cleaned, macros=macros, apps=apps, trigger_source=trigger_source, min_score=min_score,
     )
@@ -152,8 +189,10 @@ def match_fastpath_for_probe(
 __all__ = [
     "BROWSER_APP_HINTS",
     "EXPLICIT_BROWSER_RE",
+    "decompose_multi_step_plan",
     "filter_fastpath_for_probe",
     "is_browser_active",
+    "is_multi_step_goal",
     "is_screen_qa_utterance",
     "match_fastpath_for_probe",
     "should_allow_browser_tab_focus",

@@ -10,12 +10,13 @@ sub-second RAM-only Vision loop:
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from PIL import Image
 
+from opendive_daemon.fastpath_guards import decompose_multi_step_plan
 from opendive_mcp import vision_helpers as _vh
 from opendive_mcp import vision_tier3 as _vt
 from opendive_protocol.events import ScreenRect
@@ -29,9 +30,65 @@ MAX_ZOOM_SPAN_PX = 960
 _STATE_BOUND_ACTIONS: frozenset[str] = frozenset(
     {"click", "double_click", "right_click", "drag", "type", "press"}
 )
+_NAV_DEFER_DONE_ACTIONS: frozenset[str] = frozenset(
+    {"open_url", "open_app", "focus_app", "focus_tab"}
+)
 SELF_EVIDENT_ACTIONS: frozenset[str] = frozenset(
     {"move", "open_url", "open_app", "focus_app", "focus_tab", "window_manage", "read_clipboard", "scroll", "slow_scroll"}
 )
+
+
+class MultiStepPlanTracker:
+    """Explicit NOCA-style plan checklist preventing premature ``done`` on compound goals."""
+
+    def __init__(self, steps: Sequence[str] = ()) -> None:
+        self.steps: tuple[str, ...] = tuple(s.strip() for s in steps if s and s.strip())
+
+    @classmethod
+    def from_goal(cls, goal: str) -> MultiStepPlanTracker:
+        first_line = (goal or "").split("\n", 1)[0].strip()
+        return cls(decompose_multi_step_plan(first_line))
+
+    @property
+    def is_multi_step(self) -> bool:
+        return len(self.steps) >= 2
+
+    def render_plan_banner(self) -> str | None:
+        if not self.is_multi_step:
+            return None
+        numbered = " | ".join(f"{idx}. {step}" for idx, step in enumerate(self.steps, start=1))
+        return (
+            f"[MULTI-STEP PLAN ({len(self.steps)} steps): {numbered} — "
+            "Follow ALL steps in order. Do NOT emit action='done' until EVERY step is visibly complete on screen.]"
+        )
+
+    def inject_into_history(self, history: list[str]) -> list[str]:
+        banner = self.render_plan_banner()
+        return [banner, *history] if banner is not None else history
+
+    def format_hud_detail(self, step_index: int) -> str | None:
+        if not self.is_multi_step:
+            return None
+        idx = max(1, min(step_index, len(self.steps)))
+        return f"Plan {idx}/{len(self.steps)} · {self.steps[idx - 1][:56]}"
+
+    def check_premature_batch_done(
+        self, *, step_index: int, max_steps: int, prior_batch_actions: Sequence[str]
+    ) -> str | None:
+        """Defer trailing ``done`` inside a batch when remaining plan steps still need a fresh screen."""
+        if not self.is_multi_step or step_index >= max_steps or not prior_batch_actions:
+            return None
+        if any(act in _NAV_DEFER_DONE_ACTIONS for act in prior_batch_actions):
+            return (
+                "[PLAN GATE: navigation just ran in this batch; inspect the newly loaded page/app "
+                "and finish remaining plan steps before declaring done]"
+            )
+        if step_index == 1 and len(prior_batch_actions) < len(self.steps):
+            return (
+                f"[PLAN GATE: only completed {len(prior_batch_actions)}/{len(self.steps)} plan step(s) on step 1; "
+                "inspect the updated screen and complete all remaining plan steps before declaring done]"
+            )
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,6 +391,7 @@ __all__ = [
     "SELF_EVIDENT_ACTIONS",
     "CompactStepLedger",
     "LedgerEntry",
+    "MultiStepPlanTracker",
     "ObservationStateToken",
     "build_local_zoom_frame",
     "capture_state_token",

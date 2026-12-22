@@ -231,6 +231,7 @@ class VisualActionExecutor:
         """Run a verified screenshot+Native-OS multi-step loop across any desktop or browser app."""
         _ = observe_fn
         resolved_task_id, history, step_ledger = task_id or f"vis-{uuid4().hex[:10]}", [], _nc.CompactStepLedger()
+        plan_tracker = _nc.MultiStepPlanTracker.from_goal(goal)
         self.last_mog_marks, self.last_temporal_frames = (), []
         verified_major_clicks: dict[str, int] = {}
         last_verified_label, prev_step_was_major_click, prev_nav_action = "", False, False
@@ -248,7 +249,8 @@ class VisualActionExecutor:
                 prev_nav_action, step_pre_app, step_may_shift = False, "", False
                 t_step = time.perf_counter()
                 live_hud_app = self._active_app_name() or probe.active_app
-                self._emit(_ev.StatusUpdateEvent(phase="seeing", detail=format_seeing_status(live_hud_app, utterance=goal, step_index=step_idx), step_index=step_idx, total_steps=max_steps))
+                hud_detail = plan_tracker.format_hud_detail(step_idx) or format_seeing_status(live_hud_app, utterance=goal, step_index=step_idx)
+                self._emit(_ev.StatusUpdateEvent(phase="seeing", detail=hud_detail, step_index=step_idx, total_steps=max_steps))
                 prefetched = (await self.speculative_capture.consume_fresh_async() if hasattr(self.speculative_capture, "consume_fresh_async") else self.speculative_capture.consume_fresh()) if (step_idx == 1 and self.speculative_capture is not None) else None
                 if prefetched is not None:
                     captured, base_img = prefetched.captured, prefetched.base_img
@@ -274,26 +276,28 @@ class VisualActionExecutor:
                 obs_ms, t_inf0 = (time.perf_counter() - t_step) * 1000.0, time.perf_counter()
                 try:
                     live_app = self._active_app_name() or probe.active_app
-                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=step_ledger.render_history(history), active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res)
+                    rendered_hist = plan_tracker.inject_into_history(step_ledger.render_history(history))
+                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=rendered_hist, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res)
                 except Exception as exc:
                     return AgentRunResult(status="error", message=format_friendly_error(scrub_secrets(f"Visual planner failed: {exc}")), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 inf_ms = (time.perf_counter() - t_inf0) * 1000.0
                 batch = outcome.steps if outcome.steps else (outcome.step,)
                 log_diag(f"visual_step: step={step_idx} obs_ms={obs_ms:.0f} inf_ms={inf_ms:.0f} kb={len(frame_bytes)//1024} provider={outcome.provider} act={batch[0].action}")
-                recrop_used, zoom_used, cur_img, cur_bounds, post_click_settle = 0, 0, base_img, captured.window_bounds, False
+                recrop_used, zoom_used, cur_img, cur_bounds, post_click_settle, post_url_settle = 0, 0, base_img, captured.window_bounds, False, False
+                batch_prior_actions: list[str] = []
 
                 for b_idx, raw_step in enumerate(batch):
                     step, active_transform = raw_step, transform
                     if (veto := self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
                         return veto
                     if step.action == "zoom":
-                        z_step, active_transform, zoom_used, z_err = await _nc.handle_zoom_action(goal=goal, step=step, zoom_used=zoom_used, base_img=cur_img, active_transform=active_transform, window_bounds=cur_bounds, canvas_size=self.config.vision.letterbox_size, encode_fn=self._encode_frame, plan_fn=self._plan_step, history=history, rendered_history=step_ledger.render_history(history), active_app=self._active_app_name() or probe.active_app)
+                        z_step, active_transform, zoom_used, z_err = await _nc.handle_zoom_action(goal=goal, step=step, zoom_used=zoom_used, base_img=cur_img, active_transform=active_transform, window_bounds=cur_bounds, canvas_size=self.config.vision.letterbox_size, encode_fn=self._encode_frame, plan_fn=self._plan_step, history=history, rendered_history=rendered_hist, active_app=self._active_app_name() or probe.active_app)
                         if z_err is not None:
                             return AgentRunResult(status="error", message=scrub_secrets(z_err), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                         if z_step is None:
                             break
                         step = z_step
-                    if step.action == "done" and (ev_veto := step_ledger.check_done_evidence(step_index=step_idx, max_steps=max_steps)) is not None:
+                    if step.action == "done" and (ev_veto := plan_tracker.check_premature_batch_done(step_index=step_idx, max_steps=max_steps, prior_batch_actions=batch_prior_actions) or step_ledger.check_done_evidence(step_index=step_idx, max_steps=max_steps)) is not None:
                         history.append(ev_veto)
                         break
                     if (term := self._terminal_step_result(step, step_idx, history)) is not None:
@@ -398,9 +402,12 @@ class VisualActionExecutor:
                         await asyncio.sleep(self.batch_delay_s)
                     app_shifted = bool(step_may_shift and step_pre_app and (now_app := self._active_app_name()) and now_app.lower() != step_pre_app.lower())
                     step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=history[-1], changed=step_changed or app_shifted, major_jump=step_major)
+                    batch_prior_actions.append(step.action)
+                    post_url_settle = post_url_settle or (step.action == "open_url")
                     prev_nav_action = prev_nav_action or (step.action in _NAV_ACTIONS)
                 if self.step_delay_s > 0 and step_idx < max_steps:
-                    await asyncio.sleep(max(self.step_delay_s, 0.42) if post_click_settle else self.step_delay_s)
+                    settle = max(self.step_delay_s, 1.1) if post_url_settle else (max(self.step_delay_s, 0.42) if post_click_settle else self.step_delay_s)
+                    await asyncio.sleep(settle)
                 if step_may_shift and (post_app := self._active_app_name()) and "opendive" not in post_app.lower() and (prev_nav_action or (step_pre_app and post_app.lower() != step_pre_app.lower())):
                     expected_app = post_app
 

@@ -237,3 +237,145 @@ async def test_evidence_gate_vetoes_premature_done_after_zero_change_click() -> 
     assert res.status == "ok" and res.message == "Verified done"
     assert any("EVIDENCE GATE" in h for h in res.history)
     assert len(planner.histories) == 4
+
+
+def test_multi_step_goal_detection_and_single_step_bypass() -> None:
+    from opendive_daemon.fastpath_guards import (
+        decompose_multi_step_plan,
+        is_multi_step_goal,
+        should_skip_system1,
+    )
+
+    yt_goal = "can you open youtube, open history and open the latest video I watched"
+    assert decompose_multi_step_plan(yt_goal) == (
+        "open youtube",
+        "open history",
+        "open the latest video I watched",
+    )
+    assert is_multi_step_goal(yt_goal) is True
+    assert is_multi_step_goal("go to github and search opendive") is True
+    assert is_multi_step_goal("ouvre youtube puis clique sur historique") is True
+    assert should_skip_system1(yt_goal, ax_coverage_ratio=1.0, element_count=50) is True
+
+    # Must NOT false-positive on single-step utterances containing 'and' in nouns/filters.
+    assert is_multi_step_goal("search cats and dogs") is False
+    assert is_multi_step_goal("open Barnes and Noble") is False
+    assert is_multi_step_goal("close all tabs except YouTube and GitHub") is False
+    assert is_multi_step_goal("click Play") is False
+    assert is_multi_step_goal("what is on my screen?") is False
+
+
+class _BatchScriptedPlanner:
+    def __init__(self, batches: list[tuple[VisualPlanStep, ...]]) -> None:
+        self._batches = list(batches)
+        self.histories: list[list[str]] = []
+
+    async def plan_visual_step(self, _goal: str, **kwargs: Any) -> VisualPlanOutcome:
+        self.histories.append(list(kwargs.get("history") or []))
+        steps = self._batches.pop(0) if self._batches else (VisualPlanStep(action="done", text="done"),)
+        return VisualPlanOutcome(step=steps[0], steps=steps, provider="test", model="test", latency_ms=1.0)
+
+
+@pytest.mark.asyncio
+async def test_multi_step_plan_tracker_defers_premature_done_after_open_url() -> None:
+    """NOCA MultiStepPlanTracker keeps Step 1 [open_url, done] from aborting before Step 2 clicks the video."""
+    bounds = ScreenRect(x=0.0, y=0.0, width=1000.0, height=600.0)
+    f_start = Image.new("RGB", (1000, 600), (20, 20, 25))
+    f_history = Image.new("RGB", (1000, 600), (60, 60, 80))
+    f_video = Image.new("RGB", (1000, 600), (220, 180, 90))
+    frames = [f_start, f_history, f_video]
+    executed: list[str] = []
+    hud_statuses: list[str] = []
+
+    planner = _BatchScriptedPlanner(
+        [
+            # Step 1: planner batches [open_url, done] — Plan Gate MUST defer done and continue to Step 2!
+            (
+                VisualPlanStep(action="open_url", text="https://www.youtube.com/feed/history", label="YouTube History"),
+                VisualPlanStep(action="done", text="Opened history"),
+            ),
+            # Step 2: planner sees loaded history page, clicks latest video, then finishes!
+            (
+                VisualPlanStep(action="click", x=300.0, y=300.0, label="Latest watched video"),
+                VisualPlanStep(action="done", text="Opened latest watched video"),
+            ),
+        ]
+    )
+
+    def _run_action(step: VisualPlanStep, **_: Any) -> tuple[bool, str]:
+        executed.append(f"{step.action}:{step.text or step.label}")
+        return (True, f"{step.action} {step.text or step.label}")
+
+    goal = "can you open youtube, open history and open the latest video I watched"
+    res = await VisualActionExecutor(
+        visual_planner=planner,  # type: ignore[arg-type]
+        config=OpenDiveConfig(),
+        emit=lambda evt: hud_statuses.append(str(getattr(evt, "detail", ""))) if getattr(evt, "phase", None) == "seeing" else None,
+        capture_fn=lambda _: _vt.CapturedWindow(image=frames.pop(0) if frames else f_video, window_bounds=bounds, backend="test"),
+        action_runner=_run_action,
+        max_recrop_retries=0,
+        batch_delay_s=0.0,
+        step_delay_s=0.0,
+    ).run(goal, ContextProbe(utterance=goal, active_app="Brave Browser"), max_steps=5)
+
+    assert res.status == "ok" and res.message == "Opened latest watched video"
+    assert executed == [
+        "open_url:https://www.youtube.com/feed/history",
+        "click:Latest watched video",
+    ]
+    assert any("MULTI-STEP PLAN (3 steps)" in line for line in planner.histories[0])
+    assert any("PLAN GATE" in h for h in res.history)
+    assert any(s.startswith("Plan 1/3") for s in hud_statuses)
+    assert any(s.startswith("Plan 2/3") for s in hud_statuses)
+
+
+@pytest.mark.asyncio
+async def test_live_agent_loop_bypasses_single_step_direct_hit_for_multi_step_goal() -> None:
+    """Multi-step goals must bypass single-step Direct-Hit/System-1 and execute through VisualActionExecutor."""
+    from opendive_daemon.agent_loop import LiveAgentLoop
+    from opendive_daemon.desktop_gbuffer import DesktopGBuffer, GBufferElement
+    from opendive_os.native_ocr import OcrElement
+
+    gbuffer = DesktopGBuffer()
+    gbuffer.update_from_sources(
+        app_id="Brave Browser",
+        window_title="New Tab",
+        open_windows=["Brave Browser"],
+        ocr_elements=(OcrElement(text="YouTube", x=100.0, y=20.0, width=80.0, height=24.0, confidence=0.99),),
+    )
+    assert gbuffer.snapshot().elements and isinstance(gbuffer.snapshot().elements[0], GBufferElement)
+
+    planner = _BatchScriptedPlanner(
+        [
+            (VisualPlanStep(action="open_url", text="https://www.youtube.com/feed/history"),),
+            (VisualPlanStep(action="done", text="Opened latest video"),),
+        ]
+    )
+    loop = LiveAgentLoop(
+        OpenDiveConfig(),
+        visual_planner=planner,  # type: ignore[arg-type]
+        desktop_gbuffer=gbuffer,
+    )
+    goal = "can you open youtube, open history and open the latest video I watched"
+    # Patch run_visual_task so we assert LiveAgentLoop bypassed single-step shortcuts and reached it directly.
+    import opendive_daemon.agent_loop as _al
+
+    called_goals: list[str] = []
+    orig = _al.run_visual_task
+
+    async def _fake_visual(g: str, *args: Any, **kwargs: Any) -> Any:
+        _ = (args, kwargs)
+        called_goals.append(g)
+        from opendive_daemon.agent_backends import AgentRunResult
+        from opendive_protocol.events import ExecutionTier
+
+        return AgentRunResult(status="ok", message="Full multi-step visual plan ran", tier=ExecutionTier.TIER3A, steps_taken=2)
+
+    _al.run_visual_task = _fake_visual
+    try:
+        res = await loop.run_task(goal, ContextProbe(utterance=goal, active_app="Brave Browser"))
+    finally:
+        _al.run_visual_task = orig
+
+    assert called_goals == [goal]
+    assert res.status == "ok" and res.message == "Full multi-step visual plan ran"
