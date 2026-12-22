@@ -388,6 +388,12 @@ class HeadlessDaemon:
                 return DispatchOutcome(status="aborted", state=self.fsm.state, tier="dictation")
             return self.handle_dictation(cleaned, stt_ms=stt_ms)
         if self.fsm.state == DaemonState.AWAITING_CONFIRM:
+            if self.pending_confirmation is not None:
+                conf_match = _rtr.evaluate_discourse(cleaned, state=DaemonState.AWAITING_CONFIRM, trigger_source=trigger_source)
+                if conf_match.intent == _rtr.DiscourseIntent.CONFIRM_YES:
+                    return self.confirm_red(self.pending_confirmation.action_id, approved=True)
+                if conf_match.intent == _rtr.DiscourseIntent.CONFIRM_NO:
+                    return self.confirm_red(self.pending_confirmation.action_id, approved=False)
             return DispatchOutcome(status="awaiting_confirm", state=self.fsm.state, action_id=self.fsm.active_action_id, message="Explicit confirmation required before accepting new utterances")
         if self.fsm.state == DaemonState.HELD:
             return DispatchOutcome(status="rejected", state=self.fsm.state, action_id=self.fsm.active_action_id, message="held_by_user")

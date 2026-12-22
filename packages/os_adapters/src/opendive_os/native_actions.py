@@ -158,6 +158,15 @@ def _get_win_hwnd_title(hwnd: int) -> str:
 def remember_foreground_window() -> None:
     """Capture the currently focused non-OpenDive window so actions return to the user's app."""
     global _LAST_NON_HUD_HWND, _LAST_NON_HUD_APP
+    if sys.platform == "darwin":
+        with contextlib.suppress(Exception):
+            from opendive_os.tab_switcher import frontmost_macos_app_name
+
+            app_name = frontmost_macos_app_name()
+            if app_name and not any(tok in app_name.lower() for tok in _HUD_TITLE_MARKERS):
+                with _LOCK:
+                    _LAST_NON_HUD_APP = app_name
+        return
     if sys.platform != "win32":
         return
     with contextlib.suppress(Exception):
@@ -167,8 +176,29 @@ def remember_foreground_window() -> None:
             with _LOCK:
                 _LAST_NON_HUD_HWND, _LAST_NON_HUD_APP = hwnd, title
 
-def restore_non_hud_focus() -> bool:
-    """If OpenDive's HUD pill currently owns focus, restore focus to the user's real window."""
+def restore_non_hud_focus(preferred_app: str | None = None) -> bool:
+    """If OpenDive's HUD pill owns focus, restore focus to the user's real window."""
+    if sys.platform == "darwin":
+        with contextlib.suppress(Exception):
+            from opendive_os.tab_switcher import frontmost_macos_app_name, surface_macos_app
+
+            pref = (preferred_app or "").strip()
+            with _LOCK:
+                remembered = _LAST_NON_HUD_APP
+            target = (
+                pref
+                if (pref and not any(tok in pref.lower() for tok in _HUD_TITLE_MARKERS))
+                else remembered
+            )
+            if not target:
+                cur = frontmost_macos_app_name()
+                if cur and not any(tok in cur.lower() for tok in _HUD_TITLE_MARKERS):
+                    target = cur
+            if target:
+                surface_macos_app(target)
+                time.sleep(0.08)
+                return True
+        return False
     if sys.platform != "win32":
         return False
     with contextlib.suppress(Exception):

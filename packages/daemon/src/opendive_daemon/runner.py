@@ -263,6 +263,20 @@ async def run_ws_server_loop(
         if et != "audio_level":
             log_diag(f"event_out: {et} {event.model_dump() if hasattr(event, 'model_dump') else event}")
         handle_micro_ack_event(micro_acks, event)
+        if isinstance(event, ev.StateChangedEvent) and audio_runner_ref[0] is not None:
+            ar = audio_runner_ref[0]
+            if event.state == ev.DaemonState.AWAITING_CONFIRM:
+                async def _open_confirm_mic() -> None:
+                    await asyncio.to_thread(ar.sync_confirm_mic, True)
+                    if runtime_ctrl_ref:
+                        runtime_ctrl_ref[0].broadcast_runtime_settings()
+                loop.call_soon_threadsafe(lambda: asyncio.create_task(_open_confirm_mic()))
+            elif event.previous_state == ev.DaemonState.AWAITING_CONFIRM:
+                async def _close_confirm_mic() -> None:
+                    await asyncio.to_thread(ar.sync_confirm_mic, False)
+                    if runtime_ctrl_ref:
+                        runtime_ctrl_ref[0].broadcast_runtime_settings()
+                loop.call_soon_threadsafe(lambda: asyncio.create_task(_close_confirm_mic()))
         if server_holder:
             srv = server_holder[0]
             loop.call_soon_threadsafe(lambda: asyncio.create_task(srv.broadcast(event)))
@@ -333,7 +347,10 @@ async def run_ws_server_loop(
                 _on_daemon_event(daemon.fsm.abort("command_error"))
                 _on_daemon_event(ev.ActionResultEvent(action_id="err-typed", status="error", message=f"Command error: {exc}", tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
         elif isinstance(event, ev.ConfirmDecisionEvent):
+            if audio_runner_ref[0] is not None:
+                await asyncio.to_thread(audio_runner_ref[0].sync_confirm_mic, False)
             await asyncio.to_thread(daemon.confirm_red, event.action_id, approved=(event.decision == "approve"))
+            broadcast_runtime_settings()
         elif isinstance(event, ev.AbortRequestEvent):
             micro_acks.stop()
             runtime_ctrl.cancel_live(event.reason)

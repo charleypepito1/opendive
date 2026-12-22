@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sys
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -261,18 +262,33 @@ def execute_pending_direct_action(
                 if action.target_bounds and pending.target_bounds and action.target_bounds != pending.target_bounds:
                     return (False, "approval_target_changed")
                 if daemon.adapter is not None:
+                    from opendive_os.native_actions import restore_non_hud_focus
+
                     win = daemon.adapter.get_active_window()
                     if "opendive" in (win.app_name or "").lower():
-                        from opendive_os.native_actions import restore_non_hud_focus
-
-                        restore_non_hud_focus()
+                        restore_non_hud_focus(preferred_app=pending.probe.active_app)
                         win = daemon.adapter.get_active_window()
+                    win_title = (
+                        pending.probe.active_window_title
+                        if (
+                            win.os_name == "darwin"
+                            and win.app_name == pending.probe.active_app
+                            and not win.window_title
+                            and pending.probe.active_window_title
+                            and pending.probe.active_url is None
+                        )
+                        else win.window_title
+                    )
                     if (
                         win.app_name != pending.probe.active_app
-                        or win.window_title != pending.probe.active_window_title
+                        or win_title != pending.probe.active_window_title
                         or win.url != pending.probe.active_url
                     ):
                         return (False, "approval_target_changed")
+                    # On macOS, a non-activating NSPanel click can keep key-window keyboard focus
+                    # without changing frontmostApplication; explicitly re-focus the verified target app.
+                    if sys.platform == "darwin" and pending.probe.active_app and getattr(daemon.adapter, "_runner", "stub") is None:
+                        restore_non_hud_focus(preferred_app=pending.probe.active_app)
                 loop = daemon.agent_loop
                 gbuffer = getattr(loop, "desktop_gbuffer", None) if loop is not None else None
                 ring = getattr(loop, "keyframe_ring", None) if loop is not None else None

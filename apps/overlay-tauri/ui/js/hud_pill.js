@@ -2,7 +2,7 @@
 function createHud(stage, client, timers = window) {
   const states = {
     IDLE: "", ARMED: "Listening", ROUTING: "Thinking", EXECUTING: "On it",
-    AWAITING_CONFIRM: "Waiting for confirmation", HELD: "On hold", DICTATING: "Dictating",
+    AWAITING_CONFIRM: "Listening — Yes or Cancel", HELD: "On hold", DICTATING: "Dictating",
   };
   const sources = { ax: "Accessibility", dom: "DOM", vision: "Vision", general: "General" };
   const reduced = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : { matches: true };
@@ -191,6 +191,7 @@ function createHud(stage, client, timers = window) {
 
   function decide(decision) {
     if (!pending || paused) return;
+    callTauri("set_hud_focus", { focused: false });
     if (client.sendConfirmDecision(pending.action_id, decision)) { clearConfirm(); render(); }
   }
 

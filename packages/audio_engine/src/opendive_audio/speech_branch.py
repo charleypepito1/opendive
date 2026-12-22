@@ -295,7 +295,7 @@ class SpeechBranch:
                 ):
                     self.on_wakeword()
                 return []
-            if state not in (DaemonState.ARMED, DaemonState.DICTATING):
+            if state not in (DaemonState.ARMED, DaemonState.DICTATING, DaemonState.AWAITING_CONFIRM):
                 return []
 
             is_dictation = state == DaemonState.DICTATING

@@ -212,11 +212,17 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
     return false;
   }
 
+  function releaseHudFocus() {
+    const inv = globalThis.window?.__TAURI__?.core?.invoke ?? globalThis.window?.__TAURI_INTERNALS__?.invoke;
+    if (typeof inv === "function") Promise.resolve(inv("set_hud_focus", { focused: false })).catch(() => {});
+  }
+
   function approvePlan() {
     if (!plan || isPlanExpired()) {
       updateExpiryLabel();
       return false;
     }
+    releaseHudFocus();
     if (typeof client.sendConfirmDecision === "function" && client.sendConfirmDecision(plan.approval_id, "approve")) {
       clearPlan();
       onChange();
@@ -227,6 +233,7 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
 
   function cancelPlan() {
     if (!plan) return false;
+    releaseHudFocus();
     if (typeof client.sendConfirmDecision === "function" && client.sendConfirmDecision(plan.approval_id, "cancel")) {
       clearPlan();
       onChange();

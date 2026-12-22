@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import re
 import time
 from dataclasses import replace
@@ -170,7 +171,23 @@ def handle_confirm_red(daemon: HeadlessDaemon, action_id: str, *, approved: bool
         probe = pending.probe.model_copy(deep=True)
         if daemon.adapter is not None:
             win = daemon.adapter.get_active_window()
-            probe.active_app, probe.active_window_title, probe.active_url = win.app_name, win.window_title, win.url
+            if "opendive" in (win.app_name or "").lower():
+                from opendive_os.native_actions import restore_non_hud_focus
+
+                if restore_non_hud_focus(preferred_app=pending.probe.active_app):
+                    win = daemon.adapter.get_active_window()
+            win_title = (
+                pending.probe.active_window_title
+                if (
+                    win.os_name == "darwin"
+                    and win.app_name == pending.probe.active_app
+                    and not win.window_title
+                    and pending.probe.active_window_title
+                    and pending.probe.active_url is None
+                )
+                else win.window_title
+            )
+            probe.active_app, probe.active_window_title, probe.active_url = win.app_name, win_title, win.url
     except Exception:
         return reject("approval_target_unavailable")
     decision = _rtr.check_plan_safety(plan, probe, daemon.config.safety, human_approved=True)
@@ -231,9 +248,15 @@ def run_live_agent_controlled(
     if res.status == "needs_confirmation" and daemon._active_task_id in {None, resolved_id}:
         if daemon.fsm.state == DaemonState.EXECUTING:
             daemon._emit(daemon.fsm.steer_mid_task("needs_red_confirm"))
+        live_probe = probe.model_copy(deep=True)
+        if daemon.adapter is not None:
+            with contextlib.suppress(Exception):
+                win = daemon.adapter.get_active_window()
+                if win.app_name and "opendive" not in win.app_name.lower():
+                    live_probe.active_app, live_probe.active_window_title, live_probe.active_url = win.app_name, win.window_title, win.url
         red_plan = _dh.build_escalated_plan(utterance, tier=res.tier, risk=RiskTier.RED, trigger_source=trigger_source, summary=res.message, requires_confirmation=True)
         dec = _rtr.SafetyDecision(accepted=False, risk=RiskTier.RED, requires_confirmation=True, veto_countdown_ms=None, reason=res.message, escalation_tier=res.tier, forced_red_override=True)
-        return pause_for_confirmation(daemon, red_plan, dec, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, target_bounds=res.target_bounds, pending_step=res.pending_step, pending_action=res.pending_action, verified_evidence="; ".join(res.history[-3:]), from_agent=True)
+        return pause_for_confirmation(daemon, red_plan, dec, live_probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, target_bounds=res.target_bounds, pending_step=res.pending_step, pending_action=res.pending_action, verified_evidence="; ".join(res.history[-3:]), from_agent=True)
     if daemon.fsm.state == DaemonState.HELD:
         return DispatchOutcome(status="aborted", state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message="held_by_user", total_ms=total_ms)
     if daemon.fsm.state == DaemonState.EXECUTING and daemon._active_task_id in {None, resolved_id}:
