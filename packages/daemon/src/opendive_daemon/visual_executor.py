@@ -135,8 +135,12 @@ class VisualActionExecutor:
 
     def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", "")) -> Any:
         ax_ctx = _v37.format_v37_visual_context(self.adapter, self.desktop_gbuffer, self.escalation)
+        pref_browser = _va.resolve_effective_browser().name
+        header_lines = [f"Default Browser: {pref_browser}"] if pref_browser else []
         if browser_tab[0] or browser_tab[1]:
-            ax_ctx = f"{f'Live Browser Tab: {browser_tab[0][:80]} | URL: {browser_tab[1][:140]}'.strip(' |')}\n{ax_ctx}".strip()
+            header_lines.append(f"Live Browser Tab: {browser_tab[0][:80]} | URL: {browser_tab[1][:140]}".strip(" |"))
+        if header_lines:
+            ax_ctx = "\n".join([*header_lines, ax_ctx]).strip()
         kw: dict[str, Any] = {"screenshot_png": frame_bytes, "ax_text": ax_ctx, "history": list(history), "active_app": active_app, "image_mime": image_mime}
         if self._supports_content_bounds:
             kw["content_bounds"] = _vt.content_bounds_normalized(transform)

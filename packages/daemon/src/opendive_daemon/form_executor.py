@@ -19,6 +19,7 @@ from opendive_daemon.diag_log import log_diag
 from opendive_daemon.dispatch_helpers import DispatchOutcome
 from opendive_daemon.executor import resolve_platform_shortcut
 from opendive_os import AdapterResult, AppEntry, MediaCommand, OSAdapter, VolumeCommand
+from opendive_os.browser_prefs import resolve_effective_browser
 from opendive_os.native_actions import press_hotkey, scroll_with_focus_restore
 from opendive_os.tab_switcher import focus_browser_tab, surface_macos_browser
 from opendive_protocol import events as _ev
@@ -153,7 +154,8 @@ def handle_discourse_precheck(
 
 async def _maybe_surface_browser(must_be_visible: bool) -> None:
     if must_be_visible and sys.platform == "darwin":
-        await asyncio.to_thread(surface_macos_browser)
+        pref = resolve_effective_browser()
+        await asyncio.to_thread(surface_macos_browser, pref.bundle_id or None)
 
 
 async def _exec_browser_action(
@@ -352,14 +354,15 @@ async def try_resolve_command_form(
                 open_tabs, dom_elements = await asyncio.gather(_get_tabs(), _get_dom()) if want_dom else (await _get_tabs(), [])
 
     bridge_for_form = bridge_ok and (active_is_browser or explicit_browser)
+    eff_browser = resolve_effective_browser().name
     form = fill_command_form_deterministic(
         utterance, probe=probe, browser_bridge_connected=bridge_for_form,
-        dom_elements=dom_elements, open_tabs=open_tabs, apps=apps, macros=macros,
+        default_browser=eff_browser, dom_elements=dom_elements, open_tabs=open_tabs, apps=apps, macros=macros,
     )
     if form is None and form_filler is not None:
         form = await form_filler.fill(
             utterance, probe=probe, browser_bridge_connected=bridge_for_form,
-            dom_elements=dom_elements, open_tabs=open_tabs,
+            default_browser=eff_browser, dom_elements=dom_elements, open_tabs=open_tabs,
             installed_apps=[a.name for a in apps] if apps else probe.installed_apps_sample,
         )
     if form is None:
@@ -432,9 +435,10 @@ def try_execute_fastpath_via_bridge(
     from opendive_daemon.dispatch_helpers import run_coro_sync
 
     try:
+        pref = resolve_effective_browser()
         run_coro_sync(bridge.call("open_url", {"url": url}, safety=daemon.config.safety, probe=probe))
         if sys.platform == "darwin":
-            surface_macos_browser()
+            surface_macos_browser(pref.bundle_id or None)
         return AdapterResult(ok=True, code="ok", message=f"Opened {url} via Turbo Browser", data={"url": url})
     except BlindfoldBlockedError as exc:
         return AdapterResult(ok=False, code="blindfold_blocked", message=str(exc))

@@ -342,9 +342,17 @@ class MacOSAdapter:
             )
         if not parsed.netloc:
             return _err("invalid_url", "URL must include a non-empty host")
-        res = self._exec(["open", cleaned], ok_message=f"Opened URL {cleaned}", data={"url": cleaned})
+        from opendive_os.browser_prefs import resolve_effective_browser
+
+        pref = resolve_effective_browser() if self._runner is None else None
+        argv = (
+            ["open", "-b", pref.bundle_id, cleaned]
+            if (pref is not None and pref.source == "user_override" and pref.bundle_id)
+            else ["open", cleaned]
+        )
+        res = self._exec(argv, ok_message=f"Opened URL {cleaned}", data={"url": cleaned})
         if res.ok and self._runner is None:
-            surface_macos_browser()
+            surface_macos_browser(pref.bundle_id if pref is not None else None)
         return res
 
     def media_control(self, command: MediaCommand) -> AdapterResult:

@@ -11,6 +11,12 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from opendive_daemon.dispatch_helpers import DispatchOutcome
+from opendive_os.browser_prefs import (
+    clear_preferred_browser,
+    parse_browser_preference_utterance,
+    save_preferred_browser,
+)
+from opendive_os.tab_switcher import surface_macos_browser
 from opendive_protocol import events as ev
 from opendive_protocol.events import DaemonState, ExecutionTier
 from opendive_protocol.overlay_prefs import OverlayPrefs
@@ -188,6 +194,31 @@ def try_dispatch_self_ui_or_teach(
 ) -> DispatchOutcome | None:
     """Handle open-ended HUD style/resize questions and inline 'remember that...' lessons."""
     from opendive_daemon.headless import PendingQuestion
+
+    # 0. Natural browser preference / correction ("not Safari, use Brave", "always use Chrome", "use my system default browser").
+    if (bpref := parse_browser_preference_utterance(cleaned)) is not None:
+        cfg_path = getattr(daemon, "config_path", None)
+        prefs_path = (Path(cfg_path).parent / "user_prefs.json") if cfg_path is not None else None
+        action_kind, spec = bpref
+        if action_kind == "reset":
+            resolved = clear_preferred_browser(prefs_path=prefs_path)
+            msg = f"Switched back to your system default browser ({resolved.name})"
+        else:
+            assert spec is not None
+            resolved = save_preferred_browser(spec.name, prefs_path=prefs_path)
+            if resolved.bundle_id:
+                surface_macos_browser(resolved.bundle_id)
+            elif (adapter := getattr(daemon, "adapter", None)) is not None:
+                adapter.focus_app(resolved.name)
+            msg = f"Saved {resolved.name} as your preferred browser — I'll use it from now on"
+        aid = f"bpref-{uuid4().hex[:8]}"
+        total_ms = stt_ms + (time.perf_counter() - started) * 1000.0
+        if daemon.fsm.state != DaemonState.IDLE:
+            daemon._emit(daemon.fsm.complete("browser_pref_saved"))
+        daemon._emit(ev.Tier0FlashEvent(command=cleaned, action_summary=msg, latency_ms=max(0.0, total_ms)))
+        daemon._emit(ev.ActionResultEvent(action_id=aid, status="ok", message=msg, tier=ExecutionTier.TIER0, latency_ms=max(0.0, total_ms)))
+        daemon.recent_actions.append(msg)
+        return DispatchOutcome(status="executed", state=daemon.fsm.state, action_id=aid, tier=ExecutionTier.TIER0.value, message=msg, total_ms=total_ms)
 
     # 1. Inline persistent teaching ("remember that when I say X, do Y").
     if m := _TEACH_INLINE_RE.match(cleaned.strip()):
