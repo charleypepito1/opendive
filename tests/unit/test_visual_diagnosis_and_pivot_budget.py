@@ -1,0 +1,154 @@
+"""Regression tests for pre-retry screen diagnosis, Browser Bridge turbo open_url, and pivot budget."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from PIL import Image
+
+from opendive_daemon.visual_executor import VisualActionExecutor
+from opendive_mcp import vision_tier3 as _vt
+from opendive_mcp.visual_planner import VisualPlanOutcome, VisualPlanStep
+from opendive_protocol.actions import ContextProbe
+from opendive_protocol.config import OpenDiveConfig
+from opendive_protocol.events import ScreenRect
+
+
+class _SpyPlanner:
+    def __init__(self, batches: list[tuple[VisualPlanStep, ...]]) -> None:
+        self._batches = list(batches)
+        self.histories: list[list[str]] = []
+        self.ax_texts: list[str] = []
+
+    async def plan_visual_step(self, _goal: str, **kwargs: Any) -> VisualPlanOutcome:
+        self.histories.append(list(kwargs.get("history") or []))
+        self.ax_texts.append(str(kwargs.get("ax_text") or ""))
+        steps = self._batches.pop(0) if self._batches else (VisualPlanStep(action="done", text="done"),)
+        return VisualPlanOutcome(step=steps[0], steps=steps, provider="test", model="test", latency_ms=1.0)
+
+
+class _FakeBrowserBridge:
+    is_connected = True
+
+    def __init__(self, tab_seq: list[tuple[str, str]]) -> None:
+        self._tabs = list(tab_seq)
+        self.opened_urls: list[str] = []
+
+    async def call(self, method: str, params: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        if method == "get_active_tab":
+            title, url = self._tabs.pop(0) if len(self._tabs) > 1 else self._tabs[0]
+            return {"title": title, "url": url}
+        if method == "open_url":
+            self.opened_urls.append(str(params.get("url") or ""))
+            return {"ok": True}
+        return {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_visual_executor_uses_browser_bridge_for_open_url_and_injects_live_tab() -> None:
+    bounds = ScreenRect(x=0.0, y=0.0, width=1000.0, height=600.0)
+    f1 = Image.new("RGB", (1000, 600), (20, 20, 20))
+    f2 = Image.new("RGB", (1000, 600), (200, 200, 200))
+    frames = [f1, f2, f2]
+    bridge = _FakeBrowserBridge(
+        [
+            ("New Tab", "brave://newtab"),
+            ("Watch History - YouTube", "https://www.youtube.com/feed/history"),
+            ("Watch History - YouTube", "https://www.youtube.com/feed/history"),
+        ]
+    )
+    planner = _SpyPlanner(
+        [
+            (VisualPlanStep(action="open_url", text="https://www.youtube.com/feed/history"),),
+            (VisualPlanStep(action="done", text="On YouTube History"),),
+        ]
+    )
+    res = await VisualActionExecutor(
+        visual_planner=planner,  # type: ignore[arg-type]
+        config=OpenDiveConfig(),
+        browser_bridge=bridge,
+        capture_fn=lambda _: _vt.CapturedWindow(image=frames.pop(0) if frames else f2, window_bounds=bounds, backend="test"),
+        max_recrop_retries=0,
+        batch_delay_s=0.0,
+        step_delay_s=0.0,
+    ).run("open youtube history", ContextProbe(utterance="open youtube history", active_app="Brave Browser"), max_steps=4)
+
+    assert res.status == "ok" and res.message == "On YouTube History"
+    assert bridge.opened_urls == ["https://www.youtube.com/feed/history"]
+    assert any("https://www.youtube.com/feed/history" in ax for ax in planner.ax_texts)
+
+
+@pytest.mark.asyncio
+async def test_google_search_detour_emits_screen_diagnosis_before_retry() -> None:
+    bounds = ScreenRect(x=0.0, y=0.0, width=1000.0, height=600.0)
+    f_start = Image.new("RGB", (1000, 600), (30, 30, 30))
+    f_google = Image.new("RGB", (1000, 600), (240, 240, 240))
+    f_yt = Image.new("RGB", (1000, 600), (80, 20, 20))
+    frames = [f_start, f_google, f_google, f_yt]
+    bridge = _FakeBrowserBridge(
+        [
+            ("New Tab", "brave://newtab"),
+            ("youtube feed history - Google Search", "https://www.google.com/search?q=youtube+feed+history"),
+            ("youtube feed history - Google Search", "https://www.google.com/search?q=youtube+feed+history"),
+            ("Watch History - YouTube", "https://www.youtube.com/feed/history"),
+        ]
+    )
+    planner = _SpyPlanner(
+        [
+            (VisualPlanStep(action="type", text="youtube feed history", submit=True, label="Address bar"),),
+            (
+                VisualPlanStep(action="click", x=300.0, y=280.0, label="Watch History - YouTube result"),
+                VisualPlanStep(action="done", text="Clicked YouTube Watch History from search"),
+            ),
+        ]
+    )
+    res = await VisualActionExecutor(
+        visual_planner=planner,  # type: ignore[arg-type]
+        config=OpenDiveConfig(),
+        browser_bridge=bridge,
+        capture_fn=lambda _: _vt.CapturedWindow(image=frames.pop(0) if frames else f_yt, window_bounds=bounds, backend="test"),
+        action_runner=lambda step, **_: (True, f"{step.action} {step.text or step.label}"),
+        max_recrop_retries=0,
+        batch_delay_s=0.0,
+        step_delay_s=0.0,
+    ).run("open youtube history", ContextProbe(utterance="open youtube history", active_app="Brave Browser"), max_steps=4)
+
+    assert res.status == "ok" and res.message == "Clicked YouTube Watch History from search"
+    assert any("SCREEN DIAGNOSIS" in h and "google.com/search" in h for h in planner.histories[1])
+
+
+@pytest.mark.asyncio
+async def test_blocked_strategy_pivot_does_not_burn_max_steps_budget() -> None:
+    """With max_steps=4, 2 open_url attempts + 1 blocked pivot turn still leaves 2 full execution steps to finish."""
+    bounds = ScreenRect(x=0.0, y=0.0, width=1000.0, height=600.0)
+    unchanged = Image.new("RGB", (1000, 600), (25, 25, 30))
+    loaded = Image.new("RGB", (1000, 600), (210, 210, 210))
+    playing = Image.new("RGB", (1000, 600), (180, 60, 40))
+    frames = [unchanged, unchanged, unchanged, unchanged, unchanged, unchanged, loaded, playing]
+    planner = _SpyPlanner(
+        [
+            (VisualPlanStep(action="open_url", text="https://www.youtube.com/feed/history"),),
+            (VisualPlanStep(action="open_url", text="https://www.youtube.com/feed/history"),),
+            # Turn 3: blocked repeat -> pivot_blocked=True -> must NOT consume step_idx 3!
+            (VisualPlanStep(action="open_url", text="https://www.youtube.com/feed/history"),),
+            # Turn 4 (step_idx=3): pivots to focus_app
+            (VisualPlanStep(action="focus_app", text="Brave Browser", label="Brave Browser"),),
+            # Turn 5 (step_idx=4 <= max_steps=4!): clicks video and finishes instead of hitting max_steps_exhausted!
+            (
+                VisualPlanStep(action="click", x=300.0, y=300.0, label="Latest video"),
+                VisualPlanStep(action="done", text="Recovered within step budget"),
+            ),
+        ]
+    )
+    res = await VisualActionExecutor(
+        visual_planner=planner,  # type: ignore[arg-type]
+        config=OpenDiveConfig(),
+        capture_fn=lambda _: _vt.CapturedWindow(image=frames.pop(0) if frames else loaded, window_bounds=bounds, backend="test"),
+        action_runner=lambda step, **_: (True, f"{step.action} {step.text or step.label}"),
+        max_recrop_retries=0,
+        batch_delay_s=0.0,
+        step_delay_s=0.0,
+    ).run("open youtube", ContextProbe(utterance="open youtube", active_app="Finder"), max_steps=4)
+
+    assert res.status == "ok" and res.message == "Recovered within step budget"

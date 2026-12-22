@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import sys
 from collections.abc import Callable
 from typing import Any
@@ -18,7 +20,7 @@ from opendive_os.native_actions import (
     scroll_with_focus_restore,
     slow_scroll,
 )
-from opendive_os.tab_switcher import focus_browser_tab
+from opendive_os.tab_switcher import focus_browser_tab, surface_macos_browser
 
 _CLICK_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click"})
 
@@ -104,4 +106,64 @@ def execute_visual_action(
     return (True, step.reasoning or act)
 
 
-__all__ = ["execute_visual_action"]
+async def fetch_live_browser_tab(browser_bridge: Any | None, *, safety: Any, probe: Any) -> tuple[str, str]:
+    """Fetch live active browser tab ``(title, url)`` via Browser Bridge in ~10 ms (best-effort)."""
+    if browser_bridge is None or not getattr(browser_bridge, "is_connected", False):
+        return ("", "")
+    with contextlib.suppress(Exception):
+        res = await browser_bridge.call("get_active_tab", {}, timeout_s=0.45, safety=safety, probe=probe)
+        if isinstance(res, dict):
+            return (str(res.get("title") or "").strip(), str(res.get("url") or "").strip())
+    return ("", "")
+
+
+async def execute_open_url_turbo(
+    raw_url: str, *, browser_bridge: Any | None, adapter: OSAdapter | None, safety: Any, probe: Any
+) -> tuple[bool, str]:
+    """Open URL directly via live Browser Bridge + surface browser; fall back to OSAdapter."""
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        return (False, "Missing URL")
+    target_url = cleaned if cleaned.lower().startswith(("http://", "https://")) else f"https://{cleaned}"
+    if browser_bridge is not None and getattr(browser_bridge, "is_connected", False):
+        with contextlib.suppress(Exception):
+            res = await browser_bridge.call("open_url", {"url": target_url}, timeout_s=2.0, safety=safety, probe=probe)
+            if isinstance(res, dict) and res.get("ok") is not False:
+                if sys.platform == "darwin":
+                    await asyncio.to_thread(surface_macos_browser)
+                _ve_fn("log_diag", log_diag)("visual_open_url: ok=True via=browser_bridge")
+                return (True, f"Opened {target_url}")
+    if adapter is None:
+        return (False, "Missing OSAdapter")
+    r = await asyncio.to_thread(adapter.open_url, target_url)
+    _ve_fn("log_diag", log_diag)(f"visual_open_url: ok={r.ok}")
+    return (r.ok, f"Opened {target_url}" if r.ok else r.message)
+
+
+def build_screen_diagnosis_note(
+    *, action: str, desc: str, changed: bool, goal: str, live_url: str = "", live_title: str = ""
+) -> str | None:
+    """Emit a situational diagnosis prompt when an action fails or lands on an unexpected page."""
+    url_l, goal_l = (live_url or "").strip().lower(), (goal or "").strip().lower()
+    is_search_detour = (
+        action in {"type", "press", "open_url"}
+        and ("google.com/search" in url_l or "search.brave.com/search" in url_l or "bing.com/search" in url_l or "duckduckgo.com/?q=" in url_l)
+        and "search" not in goal_l
+        and "google" not in goal_l
+    )
+    if is_search_detour:
+        where = f"'{live_title[:60]}' ({live_url[:80]})" if live_title else live_url[:80]
+        return (
+            f"[SCREEN DIAGNOSIS: '{desc[:80]}' landed on a web search page {where} instead of the target site. "
+            "Look at THIS screenshot first: if the target link/result is already visible on screen, CLICK it directly instead of re-typing the URL!]"
+        )
+    if not changed and action in {"open_url", "open_app", "focus_app", "focus_tab", "type", "press"}:
+        where = f" (currently on '{live_title[:50]}' | {live_url[:60]})" if (live_title or live_url) else ""
+        return (
+            f"[SCREEN DIAGNOSIS: '{desc[:80]}' produced NO visual change{where}. "
+            "Check WHERE you are on the current screenshot and WHY it didn't work before retrying — use a visible link/tab/shortcut on screen if available.]"
+        )
+    return None
+
+
+__all__ = ["build_screen_diagnosis_note", "execute_open_url_turbo", "execute_visual_action", "fetch_live_browser_tab"]

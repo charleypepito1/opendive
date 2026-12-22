@@ -368,7 +368,7 @@ class LiveAgentLoop:
                 emit=self._emit, abort_check=abort_check, human_approved=human_approved, outcome_ledger=self.outcome_ledger,
                 whyline_log=self.whyline_log, win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture,
                 visual_redactor=self.visual_redactor, keyframe_ring=self.keyframe_ring, mog_grounder=self.mog_grounder,
-                desktop_gbuffer=self.desktop_gbuffer, escalation=v37_esc,
+                desktop_gbuffer=self.desktop_gbuffer, escalation=v37_esc, browser_bridge=self.browser_bridge,
             )
 
         planner = self._ensure_planner()

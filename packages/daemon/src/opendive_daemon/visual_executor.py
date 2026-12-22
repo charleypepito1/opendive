@@ -18,26 +18,18 @@ from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v37_runtime_wiring as _v37
 from opendive_daemon import v38_overlay_feedback as _v38
 from opendive_daemon import verification as _ver
+from opendive_daemon import visual_actions as _va
 from opendive_daemon.agent_backends import AgentRunResult, ObservationSnapshot
 from opendive_daemon.diag_log import log_diag
 from opendive_daemon.human_tone import format_friendly_error, format_seeing_status
 from opendive_daemon.speculative_capture import SpeculativeCaptureBuffer, capture_via_win_rpc
 from opendive_daemon.telemetry import LatencyLogger
-from opendive_daemon.visual_actions import execute_visual_action as _execute_visual_action
 from opendive_mcp import vision_helpers as _vh
 from opendive_mcp import vision_tier3 as _vt
 from opendive_mcp.vision_tier3 import capture_active_window_ram
 from opendive_mcp.visual_planner import VisualPlannerClient, VisualPlanStep
+from opendive_os import native_actions as _na
 from opendive_os.base import OSAdapter
-from opendive_os.native_actions import (
-    click_point,
-    drag_points,
-    move_pointer,
-    press_hotkey,
-    restore_non_hud_focus,
-    scroll_with_focus_restore,
-    slow_scroll,
-)
 from opendive_os.tab_switcher import focus_browser_tab
 from opendive_os.win_native_rpc import WinNativeRpcClient
 from opendive_protocol import events as _ev
@@ -46,6 +38,11 @@ from opendive_protocol.config import OpenDiveConfig
 from opendive_protocol.events import ExecutionMode, ExecutionTier, ScreenRect
 from opendive_router import safety_gate as _sg
 from opendive_router.structured_router import scrub_secrets
+
+_execute_visual_action = _va.execute_visual_action
+click_point, drag_points, move_pointer, press_hotkey, restore_non_hud_focus, scroll_with_focus_restore, slow_scroll = (
+    _na.click_point, _na.drag_points, _na.move_pointer, _na.press_hotkey, _na.restore_non_hud_focus, _na.scroll_with_focus_restore, _na.slow_scroll
+)
 
 _POINTER_VERIFY_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "drag", "type"})
 _RECROP_CLICK_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click"})
@@ -64,35 +61,33 @@ class VisualActionExecutor:
         capture_fn: Callable[[ScreenRect | None], _vt.CapturedWindow] | None = None, action_runner: Callable[..., tuple[bool, str]] | None = None,
         win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None,
         keyframe_ring: Any | None = None, mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None,
-        stencil_capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None, max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE,
+        browser_bridge: Any | None = None, stencil_capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None, max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE,
         batch_delay_s: float = 0.08, step_delay_s: float = 0.18,
     ) -> None:
         self.visual_planner, self.config, self.adapter = visual_planner, config, adapter
         self.change_gate, self.telemetry, self._emit = change_gate or _vh.ChangeGate(), telemetry or LatencyLogger(None), emit or (lambda _evt: None)
         self.outcome_ledger, self.whyline_log = outcome_ledger if outcome_ledger is not None else _ver.OutcomeLedger(), whyline_log if whyline_log is not None else _ver.WhylineLog()
         self.epoch_guard, self.gate_check, self.win_native_rpc, self.speculative_capture, self.visual_redactor = epoch_guard, gate_check, win_native_rpc, speculative_capture, visual_redactor
-        self.keyframe_ring, self.mog_grounder, self.desktop_gbuffer, self.escalation, self._stencil_capture_fn = keyframe_ring, mog_grounder, desktop_gbuffer, escalation, stencil_capture_fn
+        self.keyframe_ring, self.mog_grounder, self.desktop_gbuffer, self.escalation, self.browser_bridge, self._stencil_capture_fn = keyframe_ring, mog_grounder, desktop_gbuffer, escalation, browser_bridge, stencil_capture_fn
         self.last_mog_marks, self.last_temporal_frames = (), []
-        self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _execute_visual_action
+        self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _va.execute_visual_action
         self.max_recrop_retries, self.roi_size, self.batch_delay_s, self.step_delay_s = max(0, int(max_recrop_retries)), max(16, int(roi_size)), max(0.0, float(batch_delay_s)), max(0.0, float(step_delay_s))
         self._supports_content_bounds = self._supports_temporal_frames = self._supports_media_resolution = False
         with contextlib.suppress(TypeError, ValueError):
             fn = getattr(visual_planner, "plan_visual_step", None)
             params = inspect.signature(fn).parameters if callable(fn) else {}
-            has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
-            self._supports_content_bounds, self._supports_temporal_frames, self._supports_media_resolution = ("content_bounds" in params or has_var_kw, "temporal_frames" in params or has_var_kw, "media_resolution" in params or has_var_kw)
+            has_vk = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+            self._supports_content_bounds, self._supports_temporal_frames, self._supports_media_resolution = ("content_bounds" in params or has_vk, "temporal_frames" in params or has_vk, "media_resolution" in params or has_vk)
 
     def _active_app_name(self) -> str:
         with contextlib.suppress(Exception):
             return (self.adapter.get_active_window().app_name or "").strip() if self.adapter is not None else ""
         return ""
-
     def _capture_screen(self) -> tuple[_vt.CapturedWindow, Image.Image]:
         captured = capture_via_win_rpc(self.win_native_rpc, self.config) or self._capture_fn(None)
         img = _vh.mask_outside_window(captured.image, captured.window_bounds) if self.config.safety.scoped_app else captured.image
         red = self.visual_redactor.redact_image(img) if (self.visual_redactor is not None and getattr(self.visual_redactor, "ready", False)) else None
         return (captured, red.image if (red is not None and red.applied) else img)
-
     def _encode_frame(self, padded: Image.Image) -> tuple[bytes, str]:
         return (_vh.image_to_jpeg_bytes(padded, max_edge=self.config.vision.jpeg_max_edge, quality=self.config.vision.jpeg_quality), "image/jpeg") if self.config.vision.prefer_jpeg else (_vt.image_to_png_bytes(padded), "image/png")
 
@@ -138,8 +133,11 @@ class VisualActionExecutor:
         is_stale = "epoch" in reason_str or "stale" in reason_str
         return self._record_gate_veto(status="aborted", message=f"Aborted by actuator gate: {reason_str}", outcome=_ver.OutcomeCode.TARGET_STALE if is_stale else _ver.OutcomeCode.NO_PERMISSION, reason=_ver.WhylineReasonCode.EPOCH_STALE if is_stale else _ver.WhylineReasonCode.UNKNOWN, detail=reason_str, evidence={"gate_reason": reason_str}, task_id=task_id, epoch=epoch, step_idx=step_idx, history=history)
 
-    def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None) -> Any:
-        kw: dict[str, Any] = {"screenshot_png": frame_bytes, "ax_text": _v37.format_v37_visual_context(self.adapter, self.desktop_gbuffer, self.escalation), "history": list(history), "active_app": active_app, "image_mime": image_mime}
+    def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", "")) -> Any:
+        ax_ctx = _v37.format_v37_visual_context(self.adapter, self.desktop_gbuffer, self.escalation)
+        if browser_tab[0] or browser_tab[1]:
+            ax_ctx = f"{f'Live Browser Tab: {browser_tab[0][:80]} | URL: {browser_tab[1][:140]}'.strip(' |')}\n{ax_ctx}".strip()
+        kw: dict[str, Any] = {"screenshot_png": frame_bytes, "ax_text": ax_ctx, "history": list(history), "active_app": active_app, "image_mime": image_mime}
         if self._supports_content_bounds:
             kw["content_bounds"] = _vt.content_bounds_normalized(transform)
         if media_resolution is not None and self._supports_media_resolution:
@@ -236,7 +234,10 @@ class VisualActionExecutor:
         expected_app = (probe.active_app or "").strip() or (live_start if live_start and "opendive" not in live_start.lower() else "")
         restore_non_hud_focus()
         try:
-            for step_idx in range(1, max_steps + 1):
+            step_idx, total_turns, pivot_grants, max_pivot_grants = 1, 0, 0, (4 if max_steps >= 4 else 0)
+            while step_idx <= max_steps and total_turns < (max_steps + max_pivot_grants):
+                total_turns += 1
+                pivot_blocked = False
                 if (veto := self._check_control_gates(step=None, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
                     return veto
                 if (bf_msg := _v38.check_live_blindfold_and_purge(probe, config=self.config, adapter=self.adapter, keyframe_ring=self.keyframe_ring, desktop_gbuffer=self.desktop_gbuffer, visual_redactor=self.visual_redactor)[0]) is not None:
@@ -248,7 +249,7 @@ class VisualActionExecutor:
                 live_hud_app = self._active_app_name() or probe.active_app
                 hud_detail = plan_tracker.format_hud_detail(step_idx) or format_seeing_status(live_hud_app, utterance=goal, step_index=step_idx)
                 self._emit(_ev.StatusUpdateEvent(phase="seeing", detail=hud_detail, step_index=step_idx, total_steps=max_steps))
-                prefetched = (await self.speculative_capture.consume_fresh_async() if hasattr(self.speculative_capture, "consume_fresh_async") else self.speculative_capture.consume_fresh()) if (step_idx == 1 and self.speculative_capture is not None) else None
+                prefetched = (await self.speculative_capture.consume_fresh_async() if hasattr(self.speculative_capture, "consume_fresh_async") else self.speculative_capture.consume_fresh()) if (total_turns == 1 and self.speculative_capture is not None) else None
                 if prefetched is not None:
                     captured, base_img = prefetched.captured, prefetched.base_img
                     self.last_mog_marks = tuple(prefetched.mog_marks) if prefetched.mog_marks else _v36.ground_and_overlay_v36(base_img, self.mog_grounder)[1]
@@ -257,7 +258,7 @@ class VisualActionExecutor:
                 self.change_gate.check(base_img, window_bounds=captured.window_bounds)
                 state_token = _nc.capture_state_token(step_index=step_idx, adapter=self.adapter, fallback_app=probe.active_app or "", desktop_gbuffer=self.desktop_gbuffer, bounds=captured.window_bounds)
                 _v38.emit_action_animation(self._emit, "seeing", window_bounds=captured.window_bounds, label=probe.active_app or "screen", target_id=f"vis-see-{step_idx}", step_index=step_idx, total_steps=max_steps)
-                fov = _v37.prepare_foveated_step_frame(base_img, captured, self.config, escalation=self.escalation, encode_fn=self._encode_frame) if step_idx == 1 else None
+                fov = _v37.prepare_foveated_step_frame(base_img, captured, self.config, escalation=self.escalation, encode_fn=self._encode_frame) if total_turns == 1 else None
                 media_res: str | None = "low" if fov is not None else None
                 if fov is not None:
                     frame_bytes, image_mime, transform = fov
@@ -268,13 +269,14 @@ class VisualActionExecutor:
                     self.last_mog_marks = marks or self.last_mog_marks
                     padded, transform = _vt.letterbox_pad_image(vlm_src, canvas_size=self.config.vision.letterbox_size, window_bounds=captured.window_bounds)
                     frame_bytes, image_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(padded, transform))
-                t_frames = _v36.select_temporal_frames_v36(self.keyframe_ring, goal) if step_idx == 1 else []
+                t_frames = _v36.select_temporal_frames_v36(self.keyframe_ring, goal) if total_turns == 1 else []
                 self.last_temporal_frames = t_frames if len(t_frames) >= 2 else self.last_temporal_frames
+                live_tab = await _va.fetch_live_browser_tab(self.browser_bridge, safety=self.config.safety, probe=probe)
                 obs_ms, t_inf0 = (time.perf_counter() - t_step) * 1000.0, time.perf_counter()
                 try:
                     live_app = self._active_app_name() or probe.active_app
                     rendered_hist = plan_tracker.inject_into_history(step_ledger.render_history(history))
-                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=rendered_hist, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res)
+                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=rendered_hist, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res, browser_tab=live_tab)
                 except Exception as exc:
                     return AgentRunResult(status="error", message=format_friendly_error(scrub_secrets(f"Visual planner failed: {exc}")), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 inf_ms = (time.perf_counter() - t_inf0) * 1000.0
@@ -288,7 +290,7 @@ class VisualActionExecutor:
                     if (veto := self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
                         return veto
                     if step.action == "zoom":
-                        z_step, active_transform, zoom_used, z_err = await _nc.handle_zoom_action(goal=goal, step=step, zoom_used=zoom_used, base_img=cur_img, active_transform=active_transform, window_bounds=cur_bounds, canvas_size=self.config.vision.letterbox_size, encode_fn=self._encode_frame, plan_fn=self._plan_step, history=history, rendered_history=rendered_hist, active_app=self._active_app_name() or probe.active_app)
+                        z_step, active_transform, zoom_used, z_err = await _nc.handle_zoom_action(goal=goal, step=step, zoom_used=zoom_used, base_img=cur_img, active_transform=active_transform, window_bounds=cur_bounds or captured.window_bounds, canvas_size=self.config.vision.letterbox_size, encode_fn=self._encode_frame, plan_fn=self._plan_step, history=history, rendered_history=rendered_hist, active_app=self._active_app_name() or probe.active_app)
                         if z_err is not None:
                             return AgentRunResult(status="error", message=scrub_secrets(z_err), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                         if z_step is None:
@@ -354,6 +356,7 @@ class VisualActionExecutor:
                     if (pivot_msg := step_ledger.check_repeated_action_pivot(step, logical_xy)) is not None:
                         self._emit(_ev.StatusUpdateEvent(phase="thinking", detail="Trying a different approach…", step_index=step_idx, total_steps=max_steps))
                         history.append(pivot_msg)
+                        pivot_blocked = True
                         break
                     if logical_xy is not None and (sv := _v37.verify_visual_click_stencil(cur_img, logical_xy, action=step.action, window_bounds=cur_bounds, config=self.config, win_native_rpc=self.win_native_rpc, capture_fn=self._stencil_capture_fn)) is not None and not sv.passed:
                         history.append(f"[STENCIL DRIFT (l1={sv.l1_drift:.2f}): target shifted before click - re-planning]")
@@ -362,8 +365,11 @@ class VisualActionExecutor:
                     if step.action in _FOCUS_SHIFT_ACTIONS and not step_may_shift:
                         step_pre_app, step_may_shift = self._active_app_name(), True
                     t_disp0 = time.perf_counter()
-                    run_kw: dict[str, Any] = {"logical_xy": logical_xy, "adapter": self.adapter, "abort_check": abort_check, **({"end_xy": end_xy} if step.action == "drag" else {})}
-                    ok, desc = await asyncio.to_thread(self._action_runner, step, **run_kw)
+                    if step.action == "open_url" and self._action_runner is _va.execute_visual_action and self.browser_bridge is not None:
+                        ok, desc = await _va.execute_open_url_turbo(step.text or "", browser_bridge=self.browser_bridge, adapter=self.adapter, safety=self.config.safety, probe=probe)
+                    else:
+                        run_kw: dict[str, Any] = {"logical_xy": logical_xy, "adapter": self.adapter, "abort_check": abort_check, **({"end_xy": end_xy} if step.action == "drag" else {})}
+                        ok, desc = await asyncio.to_thread(self._action_runner, step, **run_kw)
                     disp_ms = (time.perf_counter() - t_disp0) * 1000.0
                     self.telemetry.log(stage="visual_step", utterance=goal, tier=ExecutionTier.TIER3A.value, total_ms=(time.perf_counter() - t_step) * 1000.0, observation_ms=obs_ms if b_idx == 0 else 0.0, inference_ms=inf_ms if b_idx == 0 else 0.0, dispatch_ms=disp_ms, exec_ms=disp_ms)
                     history.append(desc)
@@ -401,17 +407,24 @@ class VisualActionExecutor:
                             step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=history[-1], changed=step_changed, major_jump=step_major, sig=step_sig)
                             break
                     elif b_idx + 1 < len(batch) and self.batch_delay_s > 0:
-                        await asyncio.sleep(self.batch_delay_s)
+                        await asyncio.sleep(max(self.batch_delay_s, 0.35) if step.action in {"focus_app", "open_app"} else self.batch_delay_s)
                     app_shifted = bool(step_may_shift and step_pre_app and (now_app := self._active_app_name()) and now_app.lower() != step_pre_app.lower())
                     step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=history[-1], changed=step_changed or app_shifted, major_jump=step_major, sig=step_sig)
+                    post_tab = await _va.fetch_live_browser_tab(self.browser_bridge, safety=self.config.safety, probe=probe) if (step.action in {"open_url", "type", "press"} or not (step_changed or app_shifted)) else ("", "")
+                    if (diag := _va.build_screen_diagnosis_note(action=step.action, desc=desc, changed=step_changed or app_shifted, goal=goal, live_url=post_tab[1], live_title=post_tab[0])) is not None:
+                        history.append(diag)
                     batch_prior_actions.append(step.action)
                     post_url_settle = post_url_settle or (step.action == "open_url")
                     prev_nav_action = prev_nav_action or (step.action in _NAV_ACTIONS)
-                if self.step_delay_s > 0 and step_idx < max_steps:
+                if self.step_delay_s > 0 and step_idx < max_steps and not pivot_blocked:
                     settle = max(self.step_delay_s, 1.1) if post_url_settle else (max(self.step_delay_s, 0.42) if post_click_settle else self.step_delay_s)
                     await asyncio.sleep(settle)
                 if step_may_shift and (post_app := self._active_app_name()) and "opendive" not in post_app.lower() and (prev_nav_action or (step_pre_app and post_app.lower() != step_pre_app.lower())):
                     expected_app = post_app
+                if pivot_blocked and pivot_grants < max_pivot_grants:
+                    pivot_grants += 1
+                else:
+                    step_idx += 1
 
             self.outcome_ledger.record(_ver.OutcomeCode.UNKNOWN, task_id=resolved_task_id, epoch=epoch, step_index=max_steps, component="visual_executor", detail="max_steps_exhausted")
             exhausted_receipt = self.whyline_log.record(task_id=resolved_task_id, epoch=epoch, step_index=max_steps, component="visual_executor", outcome=_ver.OutcomeCode.UNKNOWN, reason_code=_ver.WhylineReasonCode.MAX_STEPS_EXHAUSTED, evidence_fields={"max_steps": max_steps, "steps_taken": max_steps})
@@ -427,24 +440,14 @@ async def run_visual_task(
     outcome_ledger: _ver.OutcomeLedger | None = None, whyline_log: _ver.WhylineLog | None = None, epoch_guard: Callable[[], bool] | None = None,
     gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None, win_native_rpc: WinNativeRpcClient | None = None,
     speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None, keyframe_ring: Any | None = None,
-    mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None, task_id: str | None = None, epoch: int = 0,
+    mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None, browser_bridge: Any | None = None, task_id: str | None = None, epoch: int = 0,
 ) -> AgentRunResult:
     """Run a universal screenshot+AX multi-step loop across any desktop or browser app."""
     return await VisualActionExecutor(
         visual_planner=visual_planner, config=config, adapter=adapter, change_gate=change_gate, telemetry=telemetry, emit=emit, outcome_ledger=outcome_ledger,
         whyline_log=whyline_log, epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc, speculative_capture=speculative_capture,
-        visual_redactor=visual_redactor, keyframe_ring=keyframe_ring, mog_grounder=mog_grounder, desktop_gbuffer=desktop_gbuffer, escalation=escalation,
+        visual_redactor=visual_redactor, keyframe_ring=keyframe_ring, mog_grounder=mog_grounder, desktop_gbuffer=desktop_gbuffer, escalation=escalation, browser_bridge=browser_bridge,
     ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch)
 
 
-__all__ = [
-    "VisualActionExecutor",
-    "click_point",
-    "drag_points",
-    "focus_browser_tab",
-    "move_pointer",
-    "press_hotkey",
-    "run_visual_task",
-    "scroll_with_focus_restore",
-    "slow_scroll",
-]
+__all__ = ["VisualActionExecutor", "click_point", "drag_points", "focus_browser_tab", "move_pointer", "press_hotkey", "run_visual_task", "scroll_with_focus_restore", "slow_scroll"]
