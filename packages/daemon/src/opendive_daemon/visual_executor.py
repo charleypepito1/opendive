@@ -238,7 +238,7 @@ class VisualActionExecutor:
         expected_app = (probe.active_app or "").strip() or (live_start if live_start and "opendive" not in live_start.lower() else "")
         restore_non_hud_focus()
         try:
-            step_idx, total_turns, pivot_grants, max_pivot_grants = 1, 0, 0, (4 if max_steps >= 4 else 0)
+            step_idx, total_turns, pivot_grants, max_pivot_grants, consecutive_pivots = 1, 0, 0, (4 if max_steps >= 4 else 0), 0
             while step_idx <= max_steps and total_turns < (max_steps + max_pivot_grants):
                 total_turns += 1
                 pivot_blocked = False
@@ -441,9 +441,23 @@ class VisualActionExecutor:
                     await asyncio.sleep(settle)
                 if step_may_shift and (post_app := self._active_app_name()) and "opendive" not in post_app.lower() and (prev_nav_action or (step_pre_app and post_app.lower() != step_pre_app.lower())):
                     expected_app = post_app
-                if pivot_blocked and pivot_grants < max_pivot_grants:
-                    pivot_grants += 1
+                if pivot_blocked:
+                    consecutive_pivots += 1
+                    if consecutive_pivots >= 3:
+                        return AgentRunResult(
+                            status="ask_user",
+                            message="I got stuck repeating the same action — how would you like me to proceed?",
+                            tier=ExecutionTier.TIER3A,
+                            steps_taken=step_idx,
+                            history=history,
+                            question_options=("Try a different way", "I'll take over", "Cancel"),
+                        )
+                    if pivot_grants < max_pivot_grants:
+                        pivot_grants += 1
+                    else:
+                        step_idx += 1
                 else:
+                    consecutive_pivots = 0
                     step_idx += 1
 
             self.outcome_ledger.record(_ver.OutcomeCode.UNKNOWN, task_id=resolved_task_id, epoch=epoch, step_index=max_steps, component="visual_executor", detail="max_steps_exhausted")

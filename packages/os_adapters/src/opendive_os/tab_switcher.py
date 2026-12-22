@@ -327,6 +327,40 @@ def frontmost_macos_app_name() -> str:
         return ""
 
 
+def list_running_macos_apps() -> list[str]:
+    """Return regular GUI macOS app names via zero-TCC ``NSWorkspace.runningApplications``."""
+    if sys.platform != "darwin":
+        return []
+    rt = _load_objc_runtime()
+    if rt is None:
+        return []
+    objc, cls, sel = rt
+    try:
+        msg_id = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_ulong = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_idx = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
+        msg_cstr = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        ws = msg_id(cls("NSWorkspace"), sel("sharedWorkspace"))
+        apps = msg_id(ws, sel("runningApplications")) if ws else None
+        if not apps:
+            return []
+        names: list[str] = []
+        seen: set[str] = set()
+        for i in range(int(msg_ulong(apps, sel("count")))):
+            app = msg_idx(apps, sel("objectAtIndex:"), i)
+            if not app or int(msg_long(app, sel("activationPolicy"))) != 0:
+                continue
+            ns_name = msg_id(app, sel("localizedName"))
+            name = (msg_cstr(ns_name, sel("UTF8String")) or b"").decode("utf-8", "ignore").strip() if ns_name else ""
+            if name and "opendive" not in name.lower() and name.lower() not in seen:
+                seen.add(name.lower())
+                names.append(name)
+        return names
+    except Exception:
+        return []
+
+
 def activate_macos_running_app(*, bundle_id: str | None = None, app_name: str | None = None) -> str | None:
     """Case-insensitively unhide and activate a regular GUI macOS app via zero-TCC AppKit."""
     rt = _load_objc_runtime()
@@ -419,6 +453,7 @@ __all__ = [
     "activate_macos_running_app",
     "focus_browser_tab",
     "frontmost_macos_app_name",
+    "list_running_macos_apps",
     "resolve_default_browser_bundle_id",
     "scroll_viewport",
     "send_viewport_shortcut",

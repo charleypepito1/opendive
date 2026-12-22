@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+from PIL import Image
+
 from opendive_daemon import noca_controls as _nc
-from opendive_mcp.visual_planner import VisualPlanStep
+from opendive_daemon.visual_executor import VisualActionExecutor
+from opendive_mcp import vision_tier3 as _vt
+from opendive_mcp.visual_planner import VisualPlanOutcome, VisualPlanStep
+from opendive_os import macos as _macos_mod
+from opendive_os.macos import MacOSAdapter
 from opendive_os.macos_input import inject_text_macos
+from opendive_protocol.actions import ContextProbe
+from opendive_protocol.config import OpenDiveConfig
+from opendive_protocol.events import ScreenRect
 
 
 def test_stuck_type_pivots_on_third_attempt_even_when_text_varies() -> None:
@@ -70,3 +82,69 @@ def test_hud_pill_toggles_clickthrough_during_executing() -> None:
     rust_src = rust_path.read_text(encoding="utf-8")
     assert "pub fn set_hud_panel_clickthrough" in rust_src
     assert "panel.set_ignores_mouse_events(enabled)" in rust_src
+
+
+def test_macos_open_and_focus_app_activate_already_running_before_open_cmd(monkeypatch: pytest.MonkeyPatch) -> None:
+    activated: list[str | None] = []
+    monkeypatch.setattr(
+        _macos_mod,
+        "activate_macos_running_app",
+        lambda *, bundle_id=None, app_name=None: (activated.append(app_name), "com.example.balatro")[1],
+    )
+    monkeypatch.setattr(_macos_mod, "list_running_macos_apps", lambda: ["Steam", "Balatro", "Notes"])
+    adapter = MacOSAdapter()
+    monkeypatch.setattr(adapter, "_exec", lambda *_a, **_kw: pytest.fail("Should not call open -a for already-running app"))
+
+    assert adapter.list_open_windows() == ["Steam", "Balatro", "Notes"]
+    res_open = adapter.open_app("Balatro")
+    assert res_open.ok is True
+    assert res_open.data.get("already_running") is True
+    res_focus = adapter.focus_app("Balatro")
+    assert res_focus.ok is True
+    assert activated == ["Balatro", "Balatro"]
+
+
+def test_ledger_clears_stale_type_lockout_after_ui_transition() -> None:
+    ledger = _nc.CompactStepLedger()
+    t_step = VisualPlanStep(action="type", text="Balatro")
+    sig = _nc.action_signature(t_step, None)
+    ledger.record(step_index=1, obs_id="obs-1-g0", action="type", label="input", outcome="Typed", changed=False, sig=sig)
+    ledger.record(step_index=2, obs_id="obs-2-g0", action="type", label="input", outcome="Typed", changed=False, sig=sig)
+    assert ledger.check_repeated_action_pivot(t_step, None) is not None
+
+    # Pressing a shortcut or clicking a new input with a visual change clears stale typing lockout.
+    ledger.record(step_index=3, obs_id="obs-3-g0", action="press", label="cmd+l", outcome="Pressed cmd+l", changed=True, sig="press:cmd+l")
+    assert ledger.check_repeated_action_pivot(t_step, None) is None
+
+
+def test_consecutive_pivot_circuit_breaker_returns_ask_user_instead_of_spiraling() -> None:
+    static_img = Image.new("RGB", (640, 360), color=(40, 40, 40))
+
+    def fake_capture(_rect: ScreenRect | None) -> _vt.CapturedWindow:
+        return _vt.CapturedWindow(image=static_img, window_bounds=ScreenRect(x=0, y=0, width=640, height=360), backend="stub")
+
+    class _StubbornPlanner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def plan_visual_step(self, goal: str, **kwargs: Any) -> VisualPlanOutcome:
+            _ = (goal, kwargs)
+            self.calls += 1
+            step = VisualPlanStep(action="type", text="Balatro")
+            return VisualPlanOutcome(step=step, steps=(step,), provider="gemini", model="gemini-3-flash-preview", latency_ms=5.0)
+
+    planner = _StubbornPlanner()
+    executor = VisualActionExecutor(
+        visual_planner=planner,  # type: ignore[arg-type]
+        config=OpenDiveConfig(),
+        capture_fn=fake_capture,
+        action_runner=lambda *_a, **_kw: (True, "Typed"),
+        batch_delay_s=0.0,
+        step_delay_s=0.0,
+    )
+    probe = ContextProbe(utterance="open balatro", active_app="Steam")
+    res = asyncio.run(executor.run(probe.utterance, probe, max_steps=18))
+    assert res.status == "ask_user"
+    # 2 failed runs + 3 blocked pivots = 5 calls total, NOT 18+ turns!
+    assert planner.calls == 5
+

@@ -61,7 +61,7 @@ def _pivot_guidance(action: str, label: str) -> str:
     if act in {"click", "double_click", "right_click"}:
         return f"[STRATEGY PIVOT: {desc} at the same spot already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT click the same spot again! Try zoom to inspect exact pixels, a keyboard shortcut, scroll, focus_app, or a different element.]"
     if act in {"open_app", "focus_app", "focus_tab"}:
-        return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT repeat it! Try Spotlight (cmd+space on macOS), clicking its Dock/Taskbar icon, or ask_user.]"
+        return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without progress. Check 'Open desktop windows' first — if the target app is already running (or an 'already running' dialog is shown), do NOT launch it again; dismiss any error popup and focus it, or emit ask_user.]"
     return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT repeat the same action! Try a completely different approach or emit ask_user.]"
 
 
@@ -250,6 +250,15 @@ class CompactStepLedger:
                 self._sig_counts[sig] = self._sig_counts.get(sig, 0) + 1
             else:
                 self._sig_counts.pop(sig, None)
+        if major_jump or (changed and action in _NAV_DEFER_DONE_ACTIONS):
+            # Screen or app switched cleanly: clear stale repeat counts from previous screens (keep open_url if just run).
+            keep = {sig: self._sig_counts[sig]} if (action == "open_url" and sig in self._sig_counts) else {}
+            self._sig_counts.clear()
+            self._sig_counts.update(keep)
+        elif changed and action in {"click", "double_click", "press"}:
+            # Focusing a new input/shortcut resets stale typing-field lockouts.
+            for k in [key for key in self._sig_counts if key.startswith("type")]:
+                self._sig_counts.pop(k, None)
         if changed or major_jump or action in SELF_EVIDENT_ACTIONS:
             self._has_verified_effect = True
             self._has_unverified_mutating_step = False

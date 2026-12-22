@@ -21,7 +21,9 @@ from opendive_os.base import (
 )
 from opendive_os.macos_input import inject_text_macos
 from opendive_os.tab_switcher import (
+    activate_macos_running_app,
     frontmost_macos_app_name,
+    list_running_macos_apps,
     surface_macos_app,
     surface_macos_browser,
 )
@@ -330,24 +332,33 @@ class MacOSAdapter:
         entries.sort(key=lambda item: (item.name.lower(), item.path))
         return entries
 
+    def list_open_windows(self) -> list[str]:
+        """Return currently running GUI macOS apps via zero-TCC AppKit so the planner sees running apps."""
+        return list_running_macos_apps() if self._runner is None else []
+
     def open_app(self, app_name_or_path: str) -> AdapterResult:
-        """Open a macOS app by name (``open -a``) or bundle path (``open <path>``)."""
+        """Open a macOS app by name (focusing first if already running) or bundle path."""
         cleaned, err = _validate_target(app_name_or_path, label="Application target")
         if err is not None or cleaned is None:
             return err or _err("invalid_argument", "Invalid target")
         resolved = _resolve_macos_app_name(cleaned) if self._runner is None else cleaned
-        argv = ["open", resolved] if ("/" in resolved or resolved.startswith("~")) else ["open", "-a", resolved]
+        is_path = "/" in resolved or resolved.startswith("~")
+        if not is_path and self._runner is None and activate_macos_running_app(app_name=resolved) is not None:
+            return AdapterResult(ok=True, message=f"Focused already-running {resolved}", code="ok", data={"target": resolved, "already_running": True})
+        argv = ["open", resolved] if is_path else ["open", "-a", resolved]
         res = self._exec(argv, ok_message=f"Opened {resolved}", data={"target": resolved})
         if res.ok and self._runner is None:
             surface_macos_app(resolved)
         return res
 
     def focus_app(self, app_name: str) -> AdapterResult:
-        """Bring an application to the foreground safely via ``open -a``."""
+        """Bring an application to the foreground via zero-TCC AppKit first, falling back to ``open -a``."""
         cleaned, err = _validate_target(app_name, label="Application name")
         if err is not None or cleaned is None:
             return err or _err("invalid_argument", "Invalid app name")
         resolved = _resolve_macos_app_name(cleaned) if self._runner is None else cleaned
+        if "/" not in resolved and self._runner is None and activate_macos_running_app(app_name=resolved) is not None:
+            return AdapterResult(ok=True, message=f"Focused {resolved}", code="ok", data={"app_name": resolved})
         argv = ["open", resolved] if "/" in resolved else ["open", "-a", resolved]
         res = self._exec(argv, ok_message=f"Focused {resolved}", data={"app_name": resolved})
         if res.ok and self._runner is None:
