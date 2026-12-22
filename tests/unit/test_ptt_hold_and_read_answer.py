@@ -105,5 +105,7 @@ def test_read_and_answer_commands_route_to_multi_step_agent_not_readonly_qa(utte
 
 def test_read_messages_from_person_also_bypasses_static_qa_while_plain_questions_stay_qa() -> None:
     assert is_screen_qa_utterance("can you read all the messages from T") is False
+    assert is_screen_qa_utterance("read latest message from T") is False
+    assert is_screen_qa_utterance("what is the latest message from T") is False
     assert is_screen_qa_utterance("what is on my screen?") is True
     assert is_screen_qa_utterance("summarize this page") is True

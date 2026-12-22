@@ -51,7 +51,7 @@ _QA_IMPERATIVE_ACTION_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _QA_READ_EXPAND_RE = re.compile(
-    r"\bread\b.+\b(?:description|comments?|(?:messages?|dms?|emails?|chats?|threads?)\s+from)\b",
+    r"(?:\b(?:read|check|see)\b.+\b(?:description|comments?|(?:messages?|dms?|emails?|chats?|threads?)\s+from)\b|\blatest\s+(?:messages?|dms?|emails?)\s+from\b)",
     flags=re.IGNORECASE,
 )
 _MULTI_STEP_ACTION_VERB_RE = re.compile(
