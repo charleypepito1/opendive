@@ -362,8 +362,9 @@ class LiveAgentLoop:
                 return dh_res
 
         if use_vision and v_planner is not None:
+            eff_max_steps = max(self.max_steps, 18) if multi_step else self.max_steps
             return await run_visual_task(
-                goal, probe, visual_planner=v_planner, config=self.config, mode=mode, max_steps=self.max_steps,
+                goal, probe, visual_planner=v_planner, config=self.config, mode=mode, max_steps=eff_max_steps,
                 observe_fn=self.observe, adapter=self._adapter, change_gate=self.change_gate, telemetry=self.telemetry,
                 emit=self._emit, abort_check=abort_check, human_approved=human_approved, outcome_ledger=self.outcome_ledger,
                 whyline_log=self.whyline_log, win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture,

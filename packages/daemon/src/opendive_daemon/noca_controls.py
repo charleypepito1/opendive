@@ -35,7 +35,7 @@ _NAV_DEFER_DONE_ACTIONS: frozenset[str] = frozenset(
     {"open_url", "open_app", "focus_app", "focus_tab"}
 )
 SELF_EVIDENT_ACTIONS: frozenset[str] = frozenset(
-    {"move", "open_app", "focus_app", "focus_tab", "window_manage", "read_clipboard", "scroll", "slow_scroll"}
+    {"move", "open_app", "focus_app", "focus_tab", "window_manage", "read_clipboard", "remember", "scroll", "slow_scroll"}
 )
 
 
@@ -61,11 +61,48 @@ def _pivot_guidance(action: str, label: str) -> str:
     return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT repeat the same action! Try a completely different approach or emit ask_user.]"
 
 
+class AgentWorkingMemory:
+    """Persistent task-scoped scratchpad surviving app switches, scrolls, and ledger truncation."""
+
+    MAX_CHARS = 2400
+
+    def __init__(self) -> None:
+        self._notes: list[str] = []
+        self._seen: set[str] = set()
+
+    @property
+    def notes(self) -> tuple[str, ...]:
+        return tuple(self._notes)
+
+    def add(self, text: str, *, source_app: str = "") -> bool:
+        lines = [" ".join(ln.strip().split()) for ln in (text or "").splitlines() if ln.strip()]
+        cleaned = "; ".join(lines)
+        if not cleaned:
+            return False
+        key = cleaned.lower()
+        if key in self._seen:
+            return False
+        self._seen.add(key)
+        prefix = f"[{source_app.strip()}] " if source_app and source_app.strip() else ""
+        self._notes.append(f"{prefix}{cleaned}")
+        while len(" | ".join(self._notes)) > self.MAX_CHARS and len(self._notes) > 1:
+            self._notes.pop(0)
+        return True
+
+    def render_banner(self) -> str | None:
+        if not self._notes:
+            return None
+        body = " | ".join(self._notes)[:self.MAX_CHARS]
+        return f"[WORKING MEMORY (persists across apps & scrolls): {body}]"
+
+
 class MultiStepPlanTracker:
     """Explicit NOCA-style plan checklist preventing premature ``done`` on compound goals."""
 
     def __init__(self, steps: Sequence[str] = ()) -> None:
         self.steps: tuple[str, ...] = tuple(s.strip() for s in steps if s and s.strip())
+        self.current_step: int = 1
+        self.llm_owned: bool = False
 
     @classmethod
     def from_goal(cls, goal: str) -> MultiStepPlanTracker:
@@ -76,30 +113,58 @@ class MultiStepPlanTracker:
     def is_multi_step(self) -> bool:
         return len(self.steps) >= 2
 
+    def adopt_llm_plan(self, plan: Sequence[str] = (), active_step: int | None = None) -> None:
+        cleaned = tuple(" ".join(s.strip().split())[:90] for s in plan if s and s.strip())[:8]
+        if len(cleaned) >= 2:
+            self.steps = cleaned
+            self.llm_owned = True
+            self.current_step = max(1, min(self.current_step, len(self.steps)))
+        if active_step is not None and self.steps:
+            self.current_step = max(1, min(int(active_step), len(self.steps)))
+
     def render_plan_banner(self) -> str | None:
         if not self.is_multi_step:
             return None
-        numbered = " | ".join(f"{idx}. {step}" for idx, step in enumerate(self.steps, start=1))
+        if self.llm_owned or self.current_step > 1:
+            items = [
+                f"{idx}. [{'x' if idx < self.current_step else '>' if idx == self.current_step else ' '}] {step}"
+                for idx, step in enumerate(self.steps, start=1)
+            ]
+            hdr = f"step {self.current_step}/{len(self.steps)}"
+        else:
+            items = [f"{idx}. {step}" for idx, step in enumerate(self.steps, start=1)]
+            hdr = f"{len(self.steps)} steps"
         return (
-            f"[MULTI-STEP PLAN ({len(self.steps)} steps): {numbered} — "
+            f"[MULTI-STEP PLAN ({hdr}): {' | '.join(items)} — "
             "Follow ALL steps in order. Do NOT emit action='done' until EVERY step is visibly complete on screen.]"
         )
 
-    def inject_into_history(self, history: list[str]) -> list[str]:
-        banner = self.render_plan_banner()
-        return [banner, *history] if banner is not None else history
+    def inject_into_history(
+        self, history: list[str], *, working_memory: AgentWorkingMemory | None = None
+    ) -> list[str]:
+        banners = [b for b in (self.render_plan_banner(), working_memory.render_banner() if working_memory else None) if b]
+        return [*banners, *history] if banners else history
 
     def format_hud_detail(self, step_index: int) -> str | None:
         if not self.is_multi_step:
             return None
-        idx = max(1, min(step_index, len(self.steps)))
+        raw_idx = self.current_step if self.llm_owned else step_index
+        idx = max(1, min(raw_idx, len(self.steps)))
         return f"Plan {idx}/{len(self.steps)} · {self.steps[idx - 1][:56]}"
 
     def check_premature_batch_done(
-        self, *, step_index: int, max_steps: int, prior_batch_actions: Sequence[str]
+        self, *, step_index: int, max_steps: int, prior_batch_actions: Sequence[str],
+        reported_plan_step: int | None = None,
     ) -> str | None:
-        """Defer trailing ``done`` inside a batch when remaining plan steps still need a fresh screen."""
-        if not self.is_multi_step or step_index >= max_steps or not prior_batch_actions:
+        """Defer trailing ``done`` when remaining plan steps still need a fresh screen."""
+        if not self.is_multi_step or step_index >= max_steps:
+            return None
+        if reported_plan_step is not None and reported_plan_step < len(self.steps):
+            return (
+                f"[PLAN GATE: currently on plan step {reported_plan_step}/{len(self.steps)}; "
+                "finish all remaining plan steps before declaring done]"
+            )
+        if not prior_batch_actions:
             return None
         if any(act in _NAV_DEFER_DONE_ACTIONS for act in prior_batch_actions):
             return (
@@ -419,6 +484,7 @@ async def handle_zoom_action(
 __all__ = [
     "MAX_IDENTICAL_REPEATS",
     "SELF_EVIDENT_ACTIONS",
+    "AgentWorkingMemory",
     "CompactStepLedger",
     "LedgerEntry",
     "MultiStepPlanTracker",

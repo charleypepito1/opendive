@@ -45,6 +45,7 @@ _KNOWN_APP_ALIASES: dict[str, tuple[str, ...]] = {
     "microsoft teams": ("teams",),
     "system settings": ("settings", "preferences", "system preferences", "control panel"),
     "activity monitor": ("activity", "task manager"),
+    "notes": ("notepad", "note pad", "apple notes"),
     "textedit": ("notepad", "note pad", "text editor"),
     "terminal": ("command prompt", "cmd", "powershell"),
     "screenshot": ("snipping tool",),
@@ -56,6 +57,30 @@ _KNOWN_APP_ALIASES: dict[str, tuple[str, ...]] = {
     "iterm2": ("iterm",),
     "1password": ("onepassword",),
 }
+
+_REVERSE_MACOS_APP_ALIASES: dict[str, str] = {
+    alias.lower(): canonical.title()
+    for canonical, aliases in _KNOWN_APP_ALIASES.items()
+    for alias in aliases
+}
+_REVERSE_MACOS_APP_ALIASES.update({
+    "vscode": "Visual Studio Code",
+    "code": "Visual Studio Code",
+    "vs code": "Visual Studio Code",
+    "notepad": "Notes",
+    "note pad": "Notes",
+    "textedit": "TextEdit",
+    "iterm": "iTerm",
+    "iterm2": "iTerm",
+    "1password": "1Password",
+    "onepassword": "1Password",
+})
+
+
+def _resolve_macos_app_name(target: str) -> str:
+    if "/" in target or target.startswith("~"):
+        return target
+    return _REVERSE_MACOS_APP_ALIASES.get(target.strip().lower(), target)
 
 _MEDIA_COMMANDS: dict[MediaCommand, tuple[str, str]] = {
     MediaCommand.PLAY: ("play", "play"),
@@ -310,10 +335,11 @@ class MacOSAdapter:
         cleaned, err = _validate_target(app_name_or_path, label="Application target")
         if err is not None or cleaned is None:
             return err or _err("invalid_argument", "Invalid target")
-        argv = ["open", cleaned] if ("/" in cleaned or cleaned.startswith("~")) else ["open", "-a", cleaned]
-        res = self._exec(argv, ok_message=f"Opened {cleaned}", data={"target": cleaned})
+        resolved = _resolve_macos_app_name(cleaned) if self._runner is None else cleaned
+        argv = ["open", resolved] if ("/" in resolved or resolved.startswith("~")) else ["open", "-a", resolved]
+        res = self._exec(argv, ok_message=f"Opened {resolved}", data={"target": resolved})
         if res.ok and self._runner is None:
-            surface_macos_app(cleaned)
+            surface_macos_app(resolved)
         return res
 
     def focus_app(self, app_name: str) -> AdapterResult:
@@ -321,10 +347,11 @@ class MacOSAdapter:
         cleaned, err = _validate_target(app_name, label="Application name")
         if err is not None or cleaned is None:
             return err or _err("invalid_argument", "Invalid app name")
-        argv = ["open", cleaned] if "/" in cleaned else ["open", "-a", cleaned]
-        res = self._exec(argv, ok_message=f"Focused {cleaned}", data={"app_name": cleaned})
+        resolved = _resolve_macos_app_name(cleaned) if self._runner is None else cleaned
+        argv = ["open", resolved] if "/" in resolved else ["open", "-a", resolved]
+        res = self._exec(argv, ok_message=f"Focused {resolved}", data={"app_name": resolved})
         if res.ok and self._runner is None:
-            surface_macos_app(cleaned)
+            surface_macos_app(resolved)
         return res
 
     def open_url(self, url: str) -> AdapterResult:

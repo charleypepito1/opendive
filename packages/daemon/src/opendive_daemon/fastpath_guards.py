@@ -38,7 +38,7 @@ _CONVO_LEAD_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _POLITE_ACTION_RE = re.compile(
-    r"^(?:can\s+you|could\s+you|would\s+you|will\s+you|please|do\s+you\s+mind|peux[- ]tu|pourrais[- ]tu|est[- ]ce\s+que\s+tu\s+peux)\s+(?:please\s+|just\s+)?",
+    r"^(?:(?:can|could|would|will)\s+you|please|do\s+you\s+mind|i\s+(?:want|need)\s+you\s+to|help\s+me(?:\s+to)?|peux[- ]tu|pourrais[- ]tu|est[- ]ce\s+que\s+tu\s+peux)\s+(?:please\s+|just\s+)?",
     flags=re.IGNORECASE,
 )
 _TRAILING_POLITE_RE = re.compile(r"(?:\s+(?:please|for\s+me|right\s+now))?\s*[?!.\s]+$", flags=re.IGNORECASE)
@@ -56,11 +56,13 @@ _QA_READ_EXPAND_RE = re.compile(
 )
 _MULTI_STEP_ACTION_VERB_RE = re.compile(
     r"^(?:(?:please|just|now|then|next|also|first|finally|go\s+ahead\s+and)\s+)*"
-    r"(?:open|go\s+to|navigate(?:\s+to)?|visit|click(?:\s+on)?|double[\s-]?click|right[\s-]?click|"
-    r"tap(?:\s+on)?|press|hit|type|enter|write|search(?:\s+for)?|look\s+up|find|play|watch|pause|resume|"
+    r"(?:open|go\s+(?:to|into)|navigate(?:\s+to)?|visit|click(?:\s+on)?|double[\s-]?click|right[\s-]?click|"
+    r"tap(?:\s+on)?|press|hit|type|enter|write|search(?:\s+for)?|look\s+(?:up|at)|find|play|watch|pause|resume|"
     r"scroll|close|switch(?:\s+to)?|focus|select|choose|pick|copy|paste|download|launch|start|minimize|"
-    r"maximize|tile|snap|drag|move|check|show|ouvre|ouvrir|va\s+sur|aller\s+sur|clique|cliquer|tape|"
-    r"cherche|chercher|lance|lancer|ferme|fermer|regarde|regarder|joue|jouer|copie|colle)\b",
+    r"maximize|tile|snap|drag|move|check|show|see|get|grab|take|make|view|browse|inspect|scan|fill|reply|"
+    r"compose|message|email|give|list|put|save|send|export|summarize|compare|extract|collect|gather|add|"
+    r"create|tell|read|ouvre|ouvrir|va\s+sur|aller\s+sur|clique|cliquer|tape|cherche|chercher|lance|lancer|"
+    r"ferme|fermer|regarde|regarder|joue|jouer|copie|colle|donne|liste|mets|sauvegarde|[eé]cris)\b",
     flags=re.IGNORECASE,
 )
 _MULTI_STEP_SPLIT_RE = re.compile(
@@ -68,6 +70,20 @@ _MULTI_STEP_SPLIT_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _EXPLICIT_SEQ_RE = re.compile(r"\b(?:and\s+then|then|puis|ensuite)\b", flags=re.IGNORECASE)
+_COMPLEX_CROSS_APP_RE = re.compile(
+    r"\b(?:and|then|into|in\s+my|to\s+my|from\s+.+\s+to|puis|ensuite|dans\s+mon|dans\s+ma)\b",
+    flags=re.IGNORECASE,
+)
+_CROSS_APP_TRANSFER_RE = re.compile(
+    r"\b(?:copy|move|put|list|save|write|export|extract|summarize|compare|send|give|collect|gather)\b"
+    r".+\b(?:into|in\s+my|to\s+my|from\s+\S+\s+to)\b",
+    flags=re.IGNORECASE,
+)
+_INFINITIVE_STEP_SPLIT_RE = re.compile(
+    r"\s+to\s+(?=(?:check|find|see|get|list|copy|save|write|put|read|play|watch|open|close|edit|delete|send|extract|collect|gather|summarize|compare)\b)",
+    flags=re.IGNORECASE,
+)
+_TRANSFER_SPLIT_RE = re.compile(r"\s+(?=(?:into|in\s+my|to\s+my)\b)", flags=re.IGNORECASE)
 _WEB_NAV_SYS1_SKIP_RE = re.compile(
     r"\b(?:youtube|github|gmail|reddit|netflix|twitch|spotify\.com|x\.com|twitter|watch\s+history|"
     r"my\s+history|latest\s+video|first\s+video|website|https?://|[a-z0-9-]+\.(?:com|org|net|io|ai|dev|tv|ca|fr))\b",
@@ -78,17 +94,28 @@ _WEB_NAV_SYS1_SKIP_RE = re.compile(
 def decompose_multi_step_plan(utterance: str) -> tuple[str, ...]:
     """Split a compound multi-step command into ordered action clauses (empty tuple if single-step)."""
     raw = " ".join((utterance or "").strip().split())
-    if not raw or raw.lower().startswith("dictate "):
+    if not raw or raw.lower().startswith(("dictate ", "type ")):
         return ()
     body = _TRAILING_POLITE_RE.sub("", _POLITE_ACTION_RE.sub("", _CONVO_LEAD_RE.sub("", raw).strip()).strip()).strip()
     if not body or _QA_LEAD_RE.match(body.lower()):
         return ()
     parts = [p.strip(" ,;.") for p in _MULTI_STEP_SPLIT_RE.split(body) if p and p.strip(" ,;.")]
+    if len(parts) < 2 and _MULTI_STEP_ACTION_VERB_RE.match(body) is not None:
+        if len(inf_parts := [p.strip(" ,;.") for p in _INFINITIVE_STEP_SPLIT_RE.split(body, maxsplit=1) if p.strip()]) >= 2:
+            return tuple(inf_parts[:6])
+        if (
+            len(body.split()) >= 7
+            and _CROSS_APP_TRANSFER_RE.search(body) is not None
+            and len(tx_parts := [p.strip(" ,;.") for p in _TRANSFER_SPLIT_RE.split(body, maxsplit=1) if p.strip()]) >= 2
+        ):
+            return tuple(tx_parts[:6])
     if len(parts) < 2 or _MULTI_STEP_ACTION_VERB_RE.match(parts[0]) is None:
         return ()
     verb_clauses = sum(1 for part in parts if _MULTI_STEP_ACTION_VERB_RE.match(part) is not None)
-    # Match when >=2 clauses start with action verbs, OR explicit 'then/puis' sequence, OR 3+ chained clauses.
+    # Match >=2 action-verb clauses, explicit 'then/puis', 3+ chained clauses, or long cross-app goals (>=9 words).
     if verb_clauses >= 2 or _EXPLICIT_SEQ_RE.search(body) is not None or len(parts) >= 3:
+        return tuple(parts[:6])
+    if len(body.split()) >= 9 and _COMPLEX_CROSS_APP_RE.search(body) is not None:
         return tuple(parts[:6])
     return ()
 

@@ -46,7 +46,7 @@ TOP_VISION_CHOICES: tuple[str, ...] = ("gemini:gemini-helium", "codex:gpt-6.3-as
 
 VisualActionKind = Literal[
     "click", "double_click", "right_click", "drag", "move", "zoom", "type", "press", "scroll", "slow_scroll",
-    "open_url", "focus_tab", "open_app", "focus_app", "window_manage", "read_clipboard", "wait", "ask_user", "done",
+    "open_url", "focus_tab", "open_app", "focus_app", "window_manage", "read_clipboard", "remember", "wait", "ask_user", "done",
 ]
 
 _VISION_MODEL_HINTS: tuple[str, ...] = (
@@ -61,10 +61,11 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "Choose the best next action (or a short JSON array of up to 4 predictable compound actions, "
     "such as click search box -> type query -> press enter) to accomplish the user's goal. "
     "Respond ONLY with a JSON object or JSON array of objects:\n"
-    '{"action": "click|double_click|right_click|drag|move|zoom|type|press|scroll|slow_scroll|open_url|focus_tab|open_app|focus_app|window_manage|read_clipboard|wait|ask_user|done", '
+    '{"action": "click|double_click|right_click|drag|move|zoom|type|press|scroll|slow_scroll|open_url|focus_tab|open_app|focus_app|window_manage|read_clipboard|remember|wait|ask_user|done", '
     '"x": number|null, "y": number|null, "end_x": number|null, "end_y": number|null, "target_ref": string|null, '
     '"text": string|null, "direction": "down"|"up"|null, "amount": integer|null, '
-    '"submit": boolean, "label": string, "reasoning": string, "is_destructive_ui": boolean, "options": string[]}.\n'
+    '"submit": boolean, "label": string, "reasoning": string, "is_destructive_ui": boolean, "options": string[], '
+    '"memo": string, "plan": string[], "plan_step": integer|null}.\n'
     "Guidelines:\n"
     "- Check 'Completed steps so far' (including '[VERIFIED: major screen/page transition]', '[LOCAL UI CHANGE]', and '[NO visual change]') BEFORE picking another action.\n"
     "- Clicking a link, video timestamp/chapter, or nav button often jumps/scrolls the page away from the list you clicked (e.g. YouTube jumps back to the video player). If '[VERIFIED: major screen/page transition]' appears for your target click and the goal is now satisfied, emit action='done' immediately - do NOT scroll back to re-click it.\n"
@@ -78,7 +79,7 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "- For 'scroll slowly' / reading comments, use action='slow_scroll', direction='down', amount=12.\n"
     "- To inspect copied text (e.g. a video description), copy with action='press' (cmd+c on macOS, ctrl+c on Windows/Linux), then action='read_clipboard'.\n"
     "- To search the web or open a site in a new tab (single-step goal ONLY), emit [open_url_step, {\"action\": \"done\", \"text\": \"Opened ...\"}] with a full https:// URL.\n"
-    "- MULTI-STEP PLANS: When history contains '[MULTI-STEP PLAN (...)]', follow EVERY sub-step in order and NEVER append action='done' after open_url or an intermediate click - wait for the next screenshot to complete all remaining steps. Collapse sequential web steps into one direct URL when obvious (e.g. 'open YouTube, open history' -> open_url 'https://www.youtube.com/feed/history'), then finish the remaining steps (e.g. clicking the latest video) on the next screenshot.\n"
+    "- MULTI-STEP PLANS & WORKING MEMORY: For multi-step or cross-app goals, emit \"plan\": [\"Step 1\", \"Step 2\", ...] (2-6 concrete steps) on step 1 and update \"plan_step\" (1-indexed) as you progress; NEVER append action='done' after open_url, open_app, focus_app, or any intermediate step — wait for the next screenshot until EVERY plan step is visibly complete. Collapse sequential web steps into one direct URL when obvious (e.g. 'open YouTube, open history' -> open_url 'https://www.youtube.com/feed/history'). When gathering lists/items/facts across scrolls or before switching apps, record visible findings in \"memo\" on ANY action (zero extra turns) or emit action='remember' with text; everything saved stays in '[WORKING MEMORY ...]' on all future steps. For multi-line text in Notes/Notepad/editors, separate lines with '\\n' inside action='type'.\n"
     "- FAST SINGLE-CLICK COMPLETION: For single-step navigation/open goals ONLY (open History, Watch Later, Home, a tab, a video, or a visible timestamp), emit a 2-step JSON array [click_step, {\"action\": \"done\", \"text\": \"Opened ...\"}] so OpenDive finishes immediately once the click visually changes the screen (OpenDive automatically drops done and retries if the click misses). For closing a window or multi-step goals, emit one step and verify on the next screenshot.\n"
     "- For 'move the pointer/cursor to ...' without clicking, use action='move' with (x, y) and emit a 2-step batch [{\"action\": \"move\", \"x\": ..., \"y\": ..., \"label\": \"...\"}, {\"action\": \"done\", \"text\": \"Moved pointer ...\"}] so it finishes immediately.\n"
     "- For clicking and dragging (selecting text, dragging sliders/scrubbers, moving files/cards, resizing), use action='drag' with start (x, y) and destination (end_x, end_y) in [0, 1000].\n"
@@ -107,6 +108,9 @@ class VisualPlanStep(StrictProtocolModel):
     reasoning: str = ""
     is_destructive_ui: bool = False
     options: list[str] = Field(default_factory=list)
+    memo: str = ""
+    plan: list[str] = Field(default_factory=list)
+    plan_step: int | None = Field(default=None, ge=1, le=20)
 
 
 @dataclass(frozen=True, slots=True)

@@ -67,7 +67,21 @@ def execute_visual_action(
             return (False, click_res.message)
         if adapter is None:
             return (False, "No OSAdapter available to type text")
-        text, res = step.text or "", adapter.inject_text(step.text or "")
+        text = step.text or ""
+        if "\n" in text:
+            lines = text.replace("\r\n", "\n").split("\n")
+            for idx, line in enumerate(lines):
+                if line:
+                    res = adapter.inject_text(line)
+                    if not res.ok:
+                        return (False, res.message)
+                if idx + 1 < len(lines):
+                    _ve_fn("press_hotkey", press_hotkey)("enter")
+            if step.submit:
+                _ve_fn("press_hotkey", press_hotkey)("enter")
+            preview = text.replace("\n", " / ")[:48]
+            return (True, f"Typed {len(lines)} lines: '{preview}'")
+        res = adapter.inject_text(text)
         if res.ok and step.submit:
             _ve_fn("press_hotkey", press_hotkey)("enter")
         return (res.ok, f"Typed '{text[:40]}'" if res.ok else res.message)
@@ -105,6 +119,9 @@ def execute_visual_action(
             return (False, "No OSAdapter available to read clipboard")
         r = adapter.clipboard_read()
         return (r.ok, f"Clipboard content: {(r.message or '').strip()[:800]}" if r.ok else r.message)
+    if act == "remember":
+        note = (step.text or step.memo or step.label or "").strip()
+        return (True, f"Remembered: {note[:120]}" if note else "Remembered note")
     return (True, step.reasoning or act)
 
 

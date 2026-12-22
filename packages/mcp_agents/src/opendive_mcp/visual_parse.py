@@ -38,9 +38,19 @@ def _normalize_step_payload(item: dict[str, Any]) -> dict[str, Any]:
         out["submit"] = False
     if "is_destructive_ui" in out and out["is_destructive_ui"] is None:
         out["is_destructive_ui"] = False
+    if "memo" in out and out["memo"] is None:
+        out["memo"] = ""
+    if "plan" in out:
+        if out["plan"] is None:
+            out["plan"] = []
+        elif isinstance(out["plan"], list):
+            out["plan"] = [str(s).strip() for s in out["plan"] if s is not None and str(s).strip()]
     amt = out.get("amount")
     if isinstance(amt, float) and not isinstance(amt, bool) and amt.is_integer():
         out["amount"] = int(amt)
+    pstep = out.get("plan_step")
+    if isinstance(pstep, float) and not isinstance(pstep, bool) and pstep.is_integer():
+        out["plan_step"] = int(pstep)
     return out
 
 
