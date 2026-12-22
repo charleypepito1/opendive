@@ -47,11 +47,11 @@ _QA_LEAD_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _QA_IMPERATIVE_ACTION_RE = re.compile(
-    r"\b(?:click|scroll|open|close|type|press|copy|select|drag|switch)\b",
+    r"\b(?:click|scroll|open|close|type|press|copy|select|drag|switch|answer|reply|respond|send|write|compose|put|save|export|list|post|submit|delete|repond(?:s|re)?|ecris|envoie)\b",
     flags=re.IGNORECASE,
 )
 _QA_READ_EXPAND_RE = re.compile(
-    r"\bread\b.+\b(?:description|comments?)\b",
+    r"\bread\b.+\b(?:description|comments?|(?:messages?|dms?|emails?|chats?|threads?)\s+from)\b",
     flags=re.IGNORECASE,
 )
 _MULTI_STEP_ACTION_VERB_RE = re.compile(
@@ -59,10 +59,11 @@ _MULTI_STEP_ACTION_VERB_RE = re.compile(
     r"(?:open|go\s+(?:to|into)|navigate(?:\s+to)?|visit|click(?:\s+on)?|double[\s-]?click|right[\s-]?click|"
     r"tap(?:\s+on)?|press|hit|type|enter|write|search(?:\s+for)?|look\s+(?:up|at)|find|play|watch|pause|resume|"
     r"scroll|close|switch(?:\s+to)?|focus|select|choose|pick|copy|paste|download|launch|start|minimize|"
-    r"maximize|tile|snap|drag|move|check|show|see|get|grab|take|make|view|browse|inspect|scan|fill|reply|"
-    r"compose|message|email|give|list|put|save|send|export|summarize|compare|extract|collect|gather|add|"
-    r"create|tell|read|ouvre|ouvrir|va\s+sur|aller\s+sur|clique|cliquer|tape|cherche|chercher|lance|lancer|"
-    r"ferme|fermer|regarde|regarder|joue|jouer|copie|colle|donne|liste|mets|sauvegarde|[eé]cris)\b",
+    r"maximize|tile|snap|drag|move|check|show|see|get|grab|take|make|view|browse|inspect|scan|fill|answer|"
+    r"reply(?:\s+to)?|respond(?:\s+to)?|compose|message|email|give|list|put|save|send|export|summarize|compare|"
+    r"extract|collect|gather|add|create|tell|read|ouvre|ouvrir|va\s+sur|aller\s+sur|clique|cliquer|tape|cherche|"
+    r"chercher|lance|lancer|ferme|fermer|regarde|regarder|joue|jouer|copie|colle|donne|liste|mets|sauvegarde|"
+    r"repond(?:s|re)?|[eé]cris)\b",
     flags=re.IGNORECASE,
 )
 _MULTI_STEP_SPLIT_RE = re.compile(
@@ -97,7 +98,7 @@ def decompose_multi_step_plan(utterance: str) -> tuple[str, ...]:
     if not raw or raw.lower().startswith(("dictate ", "type ")):
         return ()
     body = _TRAILING_POLITE_RE.sub("", _POLITE_ACTION_RE.sub("", _CONVO_LEAD_RE.sub("", raw).strip()).strip()).strip()
-    if not body or _QA_LEAD_RE.match(body.lower()):
+    if not body or is_screen_qa_utterance(raw):
         return ()
     parts = [p.strip(" ,;.") for p in _MULTI_STEP_SPLIT_RE.split(body) if p and p.strip(" ,;.")]
     if len(parts) < 2 and _MULTI_STEP_ACTION_VERB_RE.match(body) is not None:

@@ -142,13 +142,26 @@
     // without stealing foreground focus from Chrome or the active desktop app.
     let armedByThisPress = false;
     let bargeInPress = false;
+    let pttHoldTimer = null;
+    function clearPttHoldTimer() {
+      if (pttHoldTimer !== null) { clearTimeout(pttHoldTimer); pttHoldTimer = null; }
+    }
+    function schedulePttHold() {
+      clearPttHoldTimer();
+      pttHoldTimer = setTimeout(() => {
+        pttHoldTimer = null;
+        if (armedByThisPress) client.sendVoiceTrigger("ptt_hold");
+      }, 220);
+    }
     tauriEvent?.listen("hotkey-ctrl-space", () => {
       const current = hud.getState();
       if (current.daemonState === "IDLE") {
         armedByThisPress = true;
         bargeInPress = false;
         client.sendVoiceTrigger("arm");
+        schedulePttHold();
       } else if (current.daemonState === "ARMED") {
+        clearPttHoldTimer();
         armedByThisPress = false;
         bargeInPress = false;
         client.sendVoiceTrigger("toggle");
@@ -157,13 +170,16 @@
         armedByThisPress = true;
         bargeInPress = true;
         client.sendVoiceTrigger("arm");
+        schedulePttHold();
       } else {
+        clearPttHoldTimer();
         armedByThisPress = false;
         bargeInPress = false;
         client.sendAbortRequest("hotkey");
       }
     });
     tauriEvent?.listen("hotkey-ctrl-space-release", ({ payload }) => {
+      clearPttHoldTimer();
       if (payload === "ptt_release" && armedByThisPress) {
         client.sendVoiceTrigger("ptt_release");
       } else if (payload === "tap" && bargeInPress) {

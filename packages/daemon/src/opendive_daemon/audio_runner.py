@@ -201,6 +201,11 @@ class AudioPipelineRunner:
 
     def handle_voice_trigger(self, action: str) -> None:
         """Handle explicit tap-toggle or push-to-talk hotkey lifecycle without focus theft."""
+        if action == "ptt_hold":
+            if self.daemon.fsm.state in {DaemonState.ARMED, DaemonState.DICTATING} and hasattr(self.speech_branch, "set_ptt_held"):
+                self.speech_branch.set_ptt_held(True)  # type: ignore[union-attr]
+                self._last_speech_monotonic = time.monotonic()
+            return
         if action == "cancel":
             self._armed_since_monotonic = None
             if self.finalizer_worker is not None:
@@ -243,6 +248,8 @@ class AudioPipelineRunner:
                     self.close_mic_if_trigger_only("toggle_cancel")
             return
         if action == "ptt_release" and self.daemon.fsm.state in {DaemonState.ARMED, DaemonState.DICTATING}:
+            if hasattr(self.speech_branch, "set_ptt_held"):
+                self.speech_branch.set_ptt_held(False)  # type: ignore[union-attr]
             if self.speech_branch is None:
                 if self.daemon.fsm.state == DaemonState.ARMED:
                     self.close_mic_if_trigger_only("ptt_release_no_branch")
@@ -356,7 +363,7 @@ class AudioPipelineRunner:
                     now = time.monotonic()
                     if self._armed_since_monotonic is None:
                         self._armed_since_monotonic = self._last_speech_monotonic = now
-                    if getattr(self.speech_branch, "_speech_active", False) or (self.finalizer_worker is not None and self.finalizer_worker.in_flight):
+                    if getattr(self.speech_branch, "_speech_active", False) or getattr(self.speech_branch, "_ptt_held", False) or (self.finalizer_worker is not None and self.finalizer_worker.in_flight):
                         self._last_speech_monotonic = now
                     elif (now - self._last_speech_monotonic) >= float(self.daemon.config.audio.armed_silence_timeout_s):
                         log_diag("audio: armed_silence_timeout -> aborting ARMED")

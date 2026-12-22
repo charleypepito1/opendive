@@ -161,6 +161,7 @@ class SpeechBranch:
         self.on_utterance = on_utterance
         self.on_wakeword = on_wakeword
         self._speech_active = False
+        self._ptt_held = False
         self._speech_chunks: list[np.ndarray] = []
         self._ptt_raw_chunks: list[np.ndarray] = []
         self._preroll: deque[np.ndarray] = deque(maxlen=max(0, int(preroll_chunks)))
@@ -176,11 +177,17 @@ class SpeechBranch:
             if self.transcriber is not None:
                 self.transcriber.set_keyterms(terms)
 
+    def set_ptt_held(self, held: bool) -> None:
+        """Suppress auto-endpointing while the user is actively holding Push-to-Talk."""
+        with self._lock:
+            self._ptt_held = bool(held)
+
     def reset(self) -> None:
         with self._lock:
             self.rechunker.reset()
             self._raw_rechunker.reset()
             self._speech_active = False
+            self._ptt_held = False
             self._speech_chunks.clear()
             self._ptt_raw_chunks.clear()
             self._preroll.clear()
@@ -196,6 +203,7 @@ class SpeechBranch:
     def force_finalize(self, *, is_dictation: bool = False, async_finalize: bool = False) -> UtteranceResult | None:
         """Immediately finalize buffered speech (PTT release), bypassing NS/VAD suppression when needed."""
         with self._lock:
+            self._ptt_held = False
             preserve_live_stream = bool(
                 self._speech_active
                 and self._speech_chunks
@@ -333,7 +341,7 @@ class SpeechBranch:
                     goodbye_hit = False
                     if self._active_chunks % self.partial_interval_chunks == 0:
                         _, goodbye_hit = self._poll_streaming_partial()
-                    if (goodbye_hit or noise_escaped) and (
+                    if (not self._ptt_held) and (goodbye_hit or noise_escaped) and (
                         res := self._finalize(is_dictation=is_dictation, turn_prob=1.0, turn_ms=0.0)
                     ):
                         emitted.append(res)
@@ -351,11 +359,13 @@ class SpeechBranch:
                     self.transcriber.add_audio(stt_f32, self.audio_cfg.sample_rate)
                 if self._active_chunks % self.partial_interval_chunks == 0:
                     _, goodbye_hit = self._poll_streaming_partial()
-                    if goodbye_hit and (
+                    if (not self._ptt_held) and goodbye_hit and (
                         res := self._finalize(is_dictation=is_dictation, turn_prob=1.0, turn_ms=0.0)
                     ):
                         emitted.append(res)
                         continue
+                if self._ptt_held:
+                    continue
                 if self._silence_chunks < self.silence_chunks_for_turn_check:
                     continue
 

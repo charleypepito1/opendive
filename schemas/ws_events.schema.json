@@ -1689,6 +1689,7 @@
         "action": {
           "enum": [
             "arm",
+            "ptt_hold",
             "ptt_release",
             "toggle",
             "cancel"

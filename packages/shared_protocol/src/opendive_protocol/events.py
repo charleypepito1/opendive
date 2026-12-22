@@ -370,7 +370,7 @@ class VoiceTriggerEvent(StrictProtocolModel):
     """Explicit voice trigger lifecycle from hotkey (supports tap-toggle and push-to-talk)."""
 
     type: Literal["voice_trigger"] = "voice_trigger"
-    action: Literal["arm", "ptt_release", "toggle", "cancel"]
+    action: Literal["arm", "ptt_hold", "ptt_release", "toggle", "cancel"]
 
 
 class ResumeHoldEvent(StrictProtocolModel):
