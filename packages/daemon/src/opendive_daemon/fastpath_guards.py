@@ -67,6 +67,12 @@ _MULTI_STEP_SPLIT_RE = re.compile(
     r"(?:\s*,\s*(?:and\s+then|and|then|et|puis|ensuite)\s+|\s*,\s+|\s+(?:and\s+then|then|and|puis|ensuite|et)\s+)",
     flags=re.IGNORECASE,
 )
+_EXPLICIT_SEQ_RE = re.compile(r"\b(?:and\s+then|then|puis|ensuite)\b", flags=re.IGNORECASE)
+_WEB_NAV_SYS1_SKIP_RE = re.compile(
+    r"\b(?:youtube|github|gmail|reddit|netflix|twitch|spotify\.com|x\.com|twitter|watch\s+history|"
+    r"my\s+history|latest\s+video|first\s+video|website|https?://|[a-z0-9-]+\.(?:com|org|net|io|ai|dev|tv|ca|fr))\b",
+    flags=re.IGNORECASE,
+)
 
 
 def decompose_multi_step_plan(utterance: str) -> tuple[str, ...]:
@@ -78,10 +84,11 @@ def decompose_multi_step_plan(utterance: str) -> tuple[str, ...]:
     if not body or _QA_LEAD_RE.match(body.lower()):
         return ()
     parts = [p.strip(" ,;.") for p in _MULTI_STEP_SPLIT_RE.split(body) if p and p.strip(" ,;.")]
-    if len(parts) < 2:
+    if len(parts) < 2 or _MULTI_STEP_ACTION_VERB_RE.match(parts[0]) is None:
         return ()
-    # Every clause must begin with a real action verb (prevents false positives like 'search cats and dogs').
-    if all(_MULTI_STEP_ACTION_VERB_RE.match(part) is not None for part in parts):
+    verb_clauses = sum(1 for part in parts if _MULTI_STEP_ACTION_VERB_RE.match(part) is not None)
+    # Match when >=2 clauses start with action verbs, OR explicit 'then/puis' sequence, OR 3+ chained clauses.
+    if verb_clauses >= 2 or _EXPLICIT_SEQ_RE.search(body) is not None or len(parts) >= 3:
         return tuple(parts[:6])
     return ()
 
@@ -92,9 +99,11 @@ def is_multi_step_goal(utterance: str) -> bool:
 
 
 def should_skip_system1(utterance: str, *, ax_coverage_ratio: float, element_count: int) -> bool:
-    """Skip 0-image single-step System-1 planning for multi-step goals, visual verbs, or sparse canvases."""
+    """Skip 0-image single-step System-1 planning for multi-step, web-nav, visual, or sparse goals."""
     text = (utterance or "").strip()
     if is_multi_step_goal(text) or _VISUAL_MANIP_VERB_RE.match(text):
+        return True
+    if _WEB_NAV_SYS1_SKIP_RE.search(text) and not _NON_VISUAL_SYS1_RE.search(text):
         return True
     if ax_coverage_ratio < 0.15:
         if element_count == 0:

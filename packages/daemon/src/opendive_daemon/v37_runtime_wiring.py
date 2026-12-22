@@ -354,6 +354,11 @@ async def try_system1_grounded_stage(
             capture_fn=capture_fn, click_fn=click_fn, t0=started, score=1.0,
         )
     if dec.decision in {"focus_app", "open_app"}:
+        # Reject blind System-1 guessing an unrequested app (e.g. opening Safari for a YouTube goal).
+        arg_tokens = [t for t in dec.action_arg.lower().split() if len(t) >= 3 and t != "app"]
+        utt_low = utterance.lower()
+        if arg_tokens and not any(tok in utt_low for tok in arg_tokens):
+            return (None, None)
         _v38.emit_action_animation(emit, dec.decision, label=dec.action_arg, target_id="sys1-focus")
         ok, desc = await asyncio.to_thread(_v36.execute_app_switch_action, dec.decision, dec.action_arg, adapter)
     elif dec.decision == "window_manage":
