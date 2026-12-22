@@ -40,10 +40,12 @@ SELF_EVIDENT_ACTIONS: frozenset[str] = frozenset(
 
 
 def action_signature(step: Any, logical_xy: tuple[float, float] | None = None) -> str:
-    """Build a canonical signature for stuck-loop detection (buckets nearby clicks by 40 px)."""
+    """Build a canonical signature for stuck-loop detection (buckets nearby clicks/types by 40 px)."""
     act = str(getattr(step, "action", "") or "").strip().lower()
     if act in {"click", "double_click", "right_click"} and logical_xy is not None:
         return f"{act}@{round(logical_xy[0] / 40.0)}:{round(logical_xy[1] / 40.0)}"
+    if act == "type":
+        return f"type@{round(logical_xy[0] / 80.0)}:{round(logical_xy[1] / 80.0)}" if logical_xy is not None else "type:focused"
     if act in {"scroll", "slow_scroll"}:
         return f"{act}:{str(getattr(step, 'direction', '') or 'down').strip().lower()}"
     target = " ".join(str(getattr(step, "text", None) or getattr(step, "label", None) or "").strip().lower().split())
@@ -54,6 +56,8 @@ def _pivot_guidance(action: str, label: str) -> str:
     act, desc = action.strip().lower(), (f"{action.strip().lower()} '{label}'" if label else action.strip().lower())
     if act == "open_url":
         return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without bringing the page to screen. Do NOT emit open_url again! Switch strategy now: focus_app('Brave Browser'/'Chrome'/'Safari'), press cmd+l (or ctrl+l on Windows) and type the URL with submit=true, focus_tab, or ask_user.]"
+    if act == "type":
+        return f"[STRATEGY PIVOT: typing at this field already ran {MAX_IDENTICAL_REPEATS} times with zero text appearing on screen. Do NOT emit type at the same spot again! Focus the target app first, click directly inside an editable text area (or press cmd+n / cmd+l / tab to create/focus an editor), or ask_user.]"
     if act in {"click", "double_click", "right_click"}:
         return f"[STRATEGY PIVOT: {desc} at the same spot already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT click the same spot again! Try zoom to inspect exact pixels, a keyboard shortcut, scroll, focus_app, or a different element.]"
     if act in {"open_app", "focus_app", "focus_tab"}:
@@ -277,7 +281,6 @@ class CompactStepLedger:
         """Veto premature ``done`` once if the last mutating action had zero verified visual change."""
         if (
             self._has_unverified_mutating_step
-            and not self._has_verified_effect
             and self._evidence_vetoes < 1
             and step_index < max_steps
         ):

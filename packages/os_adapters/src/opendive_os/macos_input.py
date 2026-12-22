@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import os
 import sys
 import time
 from collections.abc import Sequence
@@ -29,6 +30,7 @@ CG_EVENT_SOURCE_USER_DATA_FIELD: int = 42
 CG_HID_EVENT_TAP: int = 0
 MAX_MACOS_UTF16_UNITS: int = 16
 DEFAULT_CHUNK_DELAY_S: float = 0.0025
+AX_MESSAGING_TIMEOUT_S: float = 0.25
 
 _CORE_GRAPHICS_PATH = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 _CORE_FOUNDATION_PATH = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
@@ -232,6 +234,12 @@ class _LiveMacOSAXBackend:
         bind_c_func(ax, "AXUIElementCopyAttributeValue", [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)], ctypes.c_int32)
         bind_c_func(ax, "AXUIElementIsAttributeSettable", [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_bool)], ctypes.c_int32)
         bind_c_func(ax, "AXUIElementSetAttributeValue", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int32)
+        bind_c_func(ax, "AXUIElementSetMessagingTimeout", [ctypes.c_void_p, ctypes.c_float], ctypes.c_int32)
+
+    def _set_timeout(self, element: Any, timeout_s: float = AX_MESSAGING_TIMEOUT_S) -> None:
+        if element:
+            with contextlib.suppress(Exception):
+                self._ax.AXUIElementSetMessagingTimeout(element, ctypes.c_float(timeout_s))
 
     def _cfstr(self, value: str) -> Any:
         raw = value.encode("utf-8")
@@ -278,11 +286,13 @@ class _LiveMacOSAXBackend:
         sys_wide = self._ax.AXUIElementCreateSystemWide()
         if not sys_wide:
             return None
+        self._set_timeout(sys_wide)
         app_el, focused = ctypes.c_void_p(0), ctypes.c_void_p(0)
         attr_app, attr_el = self._cfstr("AXFocusedApplication"), self._cfstr("AXFocusedUIElement")
         try:
             pid, electron_enabled = 0, False
             if self._ax.AXUIElementCopyAttributeValue(sys_wide, attr_app, ctypes.byref(app_el)) == 0 and app_el.value:
+                self._set_timeout(app_el.value)
                 c_pid = ctypes.c_int32(0)
                 if self._ax.AXUIElementGetPid(app_el, ctypes.byref(c_pid)) == 0:
                     pid = int(c_pid.value)
@@ -293,6 +303,7 @@ class _LiveMacOSAXBackend:
                 self._ax.AXUIElementCopyAttributeValue(sys_wide, attr_el, ctypes.byref(focused)) != 0 or not focused.value
             ):
                 return None
+            self._set_timeout(focused.value)
             role = self.get_string_attribute(focused, "AXRole") or ""
             subrole = self.get_string_attribute(focused, "AXSubrole") or ""
             return FocusedAXContext(
@@ -391,6 +402,19 @@ class _LiveMacOSCGEventBackend:
             release(src)
 
 
+def _is_opendive_pid(pid: int) -> bool:
+    if not pid:
+        return False
+    if pid == os.getpid():
+        return True
+    with contextlib.suppress(Exception):
+        import psutil
+
+        name = psutil.Process(pid).name().lower()
+        return "opendive" in name
+    return False
+
+
 def inject_text_macos(
     text: str,
     *,
@@ -398,6 +422,7 @@ def inject_text_macos(
     ax_backend: MacOSAXBackend | None = None,
     cgevent_backend: MacOSCGEventBackend | None = None,
     chunk_delay_s: float = DEFAULT_CHUNK_DELAY_S,
+    skip_ax: bool = False,
 ) -> AdapterResult:
     """Inject text on macOS via Tier 3A (AX direct) -> Tier 3B (CGEvent Unicode), never clobbering clipboard."""
     if not text:
@@ -410,7 +435,15 @@ def inject_text_macos(
     if not ax.is_trusted():
         return AdapterResult(ok=False, code="permission_denied", message="Accessibility permission required for macOS text injection", data={"reason_code": "no_permission"})
 
-    focused = ax.get_focused_context()
+    focused = None if skip_ax else ax.get_focused_context()
+    if focused is not None and ax_backend is None and _is_opendive_pid(focused.pid):
+        ax.release_element(focused.element)
+        focused = None
+        with contextlib.suppress(Exception):
+            from opendive_os.native_actions import restore_non_hud_focus
+
+            if restore_non_hud_focus():
+                focused = ax.get_focused_context()
     is_secure = focused.is_secure if focused is not None else False
     before_val: str | None = None
     try:

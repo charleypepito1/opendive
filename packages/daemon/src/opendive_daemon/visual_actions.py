@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -63,20 +64,31 @@ def execute_visual_action(
         r = _ve_fn("move_pointer", move_pointer)(logical_xy[0], logical_xy[1])
         return (r.ok, f"move {step.label or r.message}".strip() if r.ok else r.message)
     if act == "type":
-        if logical_xy is not None and not (click_res := _ve_fn("click_point", click_point)(logical_xy[0], logical_xy[1])).ok:
-            return (False, click_res.message)
+        if logical_xy is not None:
+            if not (click_res := _ve_fn("click_point", click_point)(logical_xy[0], logical_xy[1])).ok:
+                return (False, click_res.message)
+            time.sleep(0.08)
         if adapter is None:
             return (False, "No OSAdapter available to type text")
         text = step.text or ""
         if "\n" in text:
             lines = text.replace("\r\n", "\n").split("\n")
+            fast_cgevent = False
             for idx, line in enumerate(lines):
                 if line:
-                    res = adapter.inject_text(line)
+                    if fast_cgevent and sys.platform == "darwin" and getattr(adapter, "_text_injector", "stub") is None:
+                        from opendive_os.macos_input import inject_text_macos
+
+                        res = inject_text_macos(line, skip_ax=True)
+                    else:
+                        res = adapter.inject_text(line)
+                        if res.ok and res.data.get("tier") == "3b_cgevent":
+                            fast_cgevent = True
                     if not res.ok:
                         return (False, res.message)
                 if idx + 1 < len(lines):
                     _ve_fn("press_hotkey", press_hotkey)("enter")
+                    time.sleep(0.015)
             if step.submit:
                 _ve_fn("press_hotkey", press_hotkey)("enter")
             preview = text.replace("\n", " / ")[:48]

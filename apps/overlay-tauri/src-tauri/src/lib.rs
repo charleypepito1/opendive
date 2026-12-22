@@ -86,7 +86,8 @@ pub mod commands {
 
     use crate::native_rpc_win::{NativeRpcHandshake, NativeRpcState};
     use crate::panel_macos::{
-        hide_hud_panel, set_hud_panel_focus, show_hud_panel, HUD_PILL_LABEL, OVERLAY_CANVAS_LABEL,
+        hide_hud_panel, set_hud_panel_clickthrough, set_hud_panel_focus, show_hud_panel,
+        HUD_PILL_LABEL, OVERLAY_CANVAS_LABEL,
     };
     use crate::setup::{
         open_setup_window, run_mic_test, run_pc_scan, start_setup_install as spawn_setup_install,
@@ -141,6 +142,8 @@ pub mod commands {
     pub fn hide_hud_pill(app: AppHandle) -> Result<(), String> { hide_hud_panel(&app) }
     #[tauri::command]
     pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> { set_hud_panel_focus(&app, focused) }
+    #[tauri::command]
+    pub fn set_hud_clickthrough(app: AppHandle, enabled: bool) -> Result<(), String> { set_hud_panel_clickthrough(&app, enabled) }
     #[tauri::command]
     pub fn resize_hud_pill(app: AppHandle, width: f64, height: f64) -> Result<(), String> { crate::position_hud_pill(&app, width, height) }
     #[tauri::command]
@@ -385,7 +388,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_ws_handshake, commands::get_native_rpc_handshake, commands::get_hotkey_conflict,
             commands::get_browser_pairing_token, commands::show_hud_pill, commands::hide_hud_pill,
-            commands::set_hud_focus, commands::resize_hud_pill, commands::set_hud_anchor, commands::set_escape_dismiss, commands::set_overlay_visible,
+            commands::set_hud_focus, commands::set_hud_clickthrough, commands::resize_hud_pill, commands::set_hud_anchor, commands::set_escape_dismiss, commands::set_overlay_visible,
             commands::scan_pc_setup, commands::test_microphone, commands::start_setup_install,
             commands::open_setup_wizard, commands::open_setup_link, commands::finish_setup_and_launch
         ])
