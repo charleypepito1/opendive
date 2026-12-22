@@ -204,3 +204,30 @@ def test_mid_task_red_confirm_binds_live_app_restores_hud_focus_and_rejects_real
     hijacked = daemon.confirm_red(paused2.action_id, approved=True)
     assert hijacked.status == "rejected"
     assert hijacked.message == "approval_target_changed"
+
+
+def test_macos_restore_non_hud_focus_prefers_live_app_over_stale_and_uses_fast_appkit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from opendive_os import tab_switcher as _ts
+
+    activated: list[str | None] = []
+    monkeypatch.setattr(_na.sys, "platform", "darwin")
+    monkeypatch.setattr(_na, "_LAST_NON_HUD_APP", "StaleOldApp")
+    monkeypatch.setattr(_ts, "frontmost_macos_app_name", lambda: "Discord")
+    monkeypatch.setattr(
+        _ts,
+        "activate_macos_running_app",
+        lambda *, bundle_id=None, app_name=None: (activated.append(app_name), "com.hnc.Discord")[1],
+    )
+    monkeypatch.setattr(
+        _ts,
+        "surface_macos_app",
+        lambda *_a, **_kw: pytest.fail("Should use fast activate_macos_running_app, not open -b"),
+    )
+    monkeypatch.setattr(_na.time, "sleep", lambda _s: None)
+
+    assert _na.restore_non_hud_focus() is True
+    assert activated == ["Discord"]
+    assert _na.last_remembered_window_title() == "Discord"
+

@@ -178,25 +178,32 @@ def remember_foreground_window() -> None:
 
 def restore_non_hud_focus(preferred_app: str | None = None) -> bool:
     """If OpenDive's HUD pill owns focus, restore focus to the user's real window."""
+    global _LAST_NON_HUD_APP
     if sys.platform == "darwin":
         with contextlib.suppress(Exception):
-            from opendive_os.tab_switcher import frontmost_macos_app_name, surface_macos_app
+            from opendive_os.tab_switcher import (
+                activate_macos_running_app,
+                frontmost_macos_app_name,
+            )
 
             pref = (preferred_app or "").strip()
+            cur = frontmost_macos_app_name()
+            cur_valid = cur if (cur and not any(tok in cur.lower() for tok in _HUD_TITLE_MARKERS)) else ""
+            if cur_valid:
+                with _LOCK:
+                    _LAST_NON_HUD_APP = cur_valid
             with _LOCK:
                 remembered = _LAST_NON_HUD_APP
-            target = (
-                pref
-                if (pref and not any(tok in pref.lower() for tok in _HUD_TITLE_MARKERS))
-                else remembered
-            )
-            if not target:
-                cur = frontmost_macos_app_name()
-                if cur and not any(tok in cur.lower() for tok in _HUD_TITLE_MARKERS):
-                    target = cur
+            if pref and not any(tok in pref.lower() for tok in _HUD_TITLE_MARKERS):
+                target = pref
+                with _LOCK:
+                    _LAST_NON_HUD_APP = pref
+            else:
+                target = cur_valid or remembered
             if target:
-                surface_macos_app(target)
-                time.sleep(0.08)
+                # Use zero-subprocess AppKit activation (never `open -b`, which defocuses Electron chat inputs).
+                activate_macos_running_app(app_name=target)
+                time.sleep(0.04)
                 return True
         return False
     if sys.platform != "win32":
