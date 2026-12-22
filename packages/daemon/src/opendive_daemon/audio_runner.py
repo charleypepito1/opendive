@@ -422,6 +422,8 @@ class AudioPipelineRunner:
         else:
             self._mic_hardware_open = False
             self._mic_open_event.clear()
+            if callable(pw := getattr(self.stream, "prewarm_devices", None)):
+                self._executor.submit(pw, ignore_errors=True)
             log_diag(f"audio: standby_idle privacy_mode={self.mic_privacy_mode} mic_open=False")
 
     def stop(self) -> None:

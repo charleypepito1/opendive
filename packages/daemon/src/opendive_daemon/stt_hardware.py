@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import os
 import platform as _platform
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -259,6 +262,48 @@ def format_doctor_whisper_status(
     return {"ok": False, "summary": f"{rec.short_label} not installed yet ({rec.size_mb} MB, {rec.expected_ms_label} for this hardware)", "fix": fix_cmd, "ready": False, "model_name": None, "recommended_model_name": rec.filename, "binary_path": None}
 
 
+def probe_apple_speech_doctor_status(
+    *, platform: str | None = None, timeout_s: float = 1.5
+) -> dict[str, Any] | None:
+    """Return a ready Voice (STT) row on macOS when Apple Neural Engine SpeechAnalyzer is ready."""
+    if (sys.platform if platform is None else platform) != "darwin":
+        return None
+    from opendive_audio.apple_speech_stt import find_apple_speech_binary
+
+    if (apple_bin := find_apple_speech_binary()) is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [str(apple_bin)],
+            input="",
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            env={**os.environ, "OPENDIVE_APPLE_SPEECH_NO_PROMPT": "1"},
+            check=False,
+        )
+        first_line = (proc.stdout or "").splitlines()[0].strip() if proc.stdout else ""
+        msg = json.loads(first_line) if first_line else {}
+    except Exception:
+        return None
+    if not (isinstance(msg, dict) and msg.get("type") == "ready" and bool(msg.get("authorized"))):
+        return None
+    engine = str(msg.get("engine") or "sf_speech_recognizer")
+    locale = str(msg.get("locale") or "en-US")
+    if engine == "speech_analyzer":
+        return {
+            "ok": True,
+            "summary": f"Apple SpeechAnalyzer ({locale}, on-device Neural Engine, ~80-220 ms, live streaming)",
+            "fix": "",
+            "ready": True,
+            "engine": engine,
+            "model_name": f"apple-speech-analyzer-{locale}",
+            "recommended_model_name": f"apple-speech-analyzer-{locale}",
+            "binary_path": str(apple_bin),
+        }
+    return None
+
+
 __all__ = [
     "MODEL_BASE_Q5",
     "MODEL_LARGE_V3_TURBO",
@@ -270,5 +315,6 @@ __all__ = [
     "format_doctor_whisper_status",
     "is_model_oversized_for_hardware",
     "preferred_whisper_model_order",
+    "probe_apple_speech_doctor_status",
     "recommend_whisper_model",
 ]

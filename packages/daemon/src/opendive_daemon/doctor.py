@@ -333,8 +333,9 @@ def describe_whisper_voice_status(
 
     rec = _stt_hw.recommend_whisper_model() if recommended_model is None else recommended_model
     if whisper_info is None:
+        if (apple_row := _stt_hw.probe_apple_speech_doctor_status()) is not None:
+            return apple_row
         from opendive_audio.whisper_stt import detect_whisper_installation
-
         base_info = dict(detect_whisper_installation())
         if (best_model := find_existing_whisper_model(preferred_models=_stt_hw.preferred_whisper_model_order(rec))) is not None:
             base_info["model_path"], base_info["model_name"] = best_model, best_model.name
@@ -343,9 +344,7 @@ def describe_whisper_voice_status(
         info = whisper_info
     model_path = info.get("model_path")
     model_name = info.get("model_name") or (Path(str(model_path)).name if model_path else None)
-    return _stt_hw.format_doctor_whisper_status(
-        rec=rec, srv_bin=info.get("server_binary"), cli_bin=info.get("cli_binary"), model_path=model_path, model_name=model_name,
-    )
+    return _stt_hw.format_doctor_whisper_status(rec=rec, srv_bin=info.get("server_binary"), cli_bin=info.get("cli_binary"), model_path=model_path, model_name=model_name)
 
 
 def build_recommended_setup_summary(snap: Mapping[str, Any], report: DoctorReport) -> dict[str, Any]:

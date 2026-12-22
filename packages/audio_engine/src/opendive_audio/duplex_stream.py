@@ -141,18 +141,11 @@ class DuplexAudioStream:
     """Full-duplex 16 kHz mono int16 audio stream with sample-locked near/far delivery."""
 
     def __init__(
-        self,
-        cfg: AudioConfig | None = None,
-        *,
-        on_frame: FrameConsumer | None = None,
-        preferred_input: str | None = None,
-        preferred_output: str | None = None,
-        watchdog_timeout_s: float | None = None,
-        stream_factory: StreamFactory | None = None,
-        device_query: DeviceQuery | None = None,
-        clock: Callable[[], float] | None = None,
-        rate_watcher: CoreAudioRateWatcher | None = None,
-        auto_watchdog_thread: bool = True,
+        self, cfg: AudioConfig | None = None, *, on_frame: FrameConsumer | None = None,
+        preferred_input: str | None = None, preferred_output: str | None = None,
+        watchdog_timeout_s: float | None = None, stream_factory: StreamFactory | None = None,
+        device_query: DeviceQuery | None = None, clock: Callable[[], float] | None = None,
+        rate_watcher: CoreAudioRateWatcher | None = None, auto_watchdog_thread: bool = True,
         watchdog_poll_s: float = 0.25,
     ) -> None:
         self._cfg = cfg or AudioConfig()
@@ -176,6 +169,7 @@ class DuplexAudioStream:
         self._running = False
         now = self._clock()
         self.selected_devices: tuple[AudioDeviceInfo, AudioDeviceInfo] | None = None
+        self._cached_devices: tuple[AudioDeviceInfo, AudioDeviceInfo] | None = None
         self.xrun_count = self.callback_count = self.reopen_count = 0
         self.last_nonzero_monotonic = self.last_callback_monotonic = now
 
@@ -251,17 +245,39 @@ class DuplexAudioStream:
         else:
             self._frame_queue.put((near_1d, far_1d))
 
-    def _open_stream_locked(self) -> tuple[AudioDeviceInfo, AudioDeviceInfo]:
-        in_dev, out_dev = select_pinned_devices(
-            self._device_query(),
-            preferred_input=self._preferred_input,
-            preferred_output=self._preferred_output,
-            reject_bluetooth_hfp=self._cfg.reject_bluetooth_hfp,
+    def _resolve_devices_locked(self) -> tuple[AudioDeviceInfo, AudioDeviceInfo]:
+        pair = select_pinned_devices(
+            self._device_query(), preferred_input=self._preferred_input,
+            preferred_output=self._preferred_output, reject_bluetooth_hfp=self._cfg.reject_bluetooth_hfp,
         )
-        stream = self._stream_factory(
-            self.sample_rate, self.channels, self.blocksize, (in_dev.index, out_dev.index), self._audio_callback
-        )
-        stream.start()
+        self._cached_devices = pair
+        return pair
+
+    def prewarm_devices(self, *, ignore_errors: bool = False) -> tuple[AudioDeviceInfo, AudioDeviceInfo] | None:
+        """Resolve and cache pinned devices ahead of first PTT trigger to cut cold-open latency."""
+        try:
+            with self._lock:
+                return self._resolve_devices_locked()
+        except Exception:
+            if ignore_errors:
+                return None
+            raise
+
+    def _open_stream_locked(self, *, force_requery: bool = False) -> tuple[AudioDeviceInfo, AudioDeviceInfo]:
+        if self._cached_devices is None or force_requery or self._rate_watcher.changed_event.is_set():
+            in_dev, out_dev = self._resolve_devices_locked()
+        else:
+            in_dev, out_dev = self._cached_devices
+        try:
+            stream = self._stream_factory(self.sample_rate, self.channels, self.blocksize, (in_dev.index, out_dev.index), self._audio_callback)
+            stream.start()
+        except Exception:
+            if force_requery:
+                self._cached_devices = None
+                raise
+            in_dev, out_dev = self._resolve_devices_locked()
+            stream = self._stream_factory(self.sample_rate, self.channels, self.blocksize, (in_dev.index, out_dev.index), self._audio_callback)
+            stream.start()
         now = self._clock()
         self._stream, self.selected_devices = stream, (in_dev, out_dev)
         self.last_nonzero_monotonic = self.last_callback_monotonic = now
@@ -308,7 +324,7 @@ class DuplexAudioStream:
         """Cleanly close and reopen the audio stream (invoked by the watchdog)."""
         with self._lock:
             self._close_stream_locked()
-            pair = self._open_stream_locked()
+            pair = self._open_stream_locked(force_requery=True)
             self.reopen_count += 1
             return pair
 

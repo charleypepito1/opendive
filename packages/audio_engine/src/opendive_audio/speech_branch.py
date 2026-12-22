@@ -196,7 +196,12 @@ class SpeechBranch:
     def force_finalize(self, *, is_dictation: bool = False, async_finalize: bool = False) -> UtteranceResult | None:
         """Immediately finalize buffered speech (PTT release), bypassing NS/VAD suppression when needed."""
         with self._lock:
-            if len(self._ptt_raw_chunks) > len(self._speech_chunks):
+            preserve_live_stream = bool(
+                self._speech_active
+                and self._speech_chunks
+                and getattr(self.transcriber, "prefer_stream_finalize", False)
+            )
+            if not preserve_live_stream and len(self._ptt_raw_chunks) > len(self._speech_chunks):
                 self._speech_chunks = list(self._ptt_raw_chunks)
                 if self.transcriber is not None:
                     self.transcriber.stop()

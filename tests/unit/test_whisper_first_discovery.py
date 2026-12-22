@@ -172,6 +172,7 @@ def test_audio_bootstrap_prefers_whisper_first_over_moonshine_in_auto_mode(
         def close(self) -> None: pass
 
     monkeypatch.setenv("OPENDIVE_CACHE_DIR", str(cache_dir))
+    monkeypatch.setattr(audio_bootstrap, "find_apple_speech_binary", lambda: None)
     monkeypatch.setattr(audio_bootstrap, "MoonshineTranscriberWrapper", _FakeMoonshine)
     monkeypatch.setattr(audio_bootstrap, "default_moonshine_model_dir", lambda _arch: moonshine_dir)
     monkeypatch.setattr(audio_bootstrap, "default_silero_vad_path", lambda: tmp_path / "missing_vad.onnx")

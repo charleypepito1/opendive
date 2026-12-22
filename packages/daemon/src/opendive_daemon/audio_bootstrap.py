@@ -118,6 +118,9 @@ def build_local_audio_components(
             if apple.ensure_started(wait_s=2.5) and apple.authorized:
                 apple.fallback = warm_whisper
                 transcriber = apple
+                log_diag(
+                    f"stt_apple_speech engine={apple.engine} locale={apple.locale} on_device={apple.on_device}"
+                )
             else:
                 apple.close()
     if transcriber is not None:
