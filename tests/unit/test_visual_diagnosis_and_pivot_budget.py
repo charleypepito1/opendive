@@ -152,3 +152,51 @@ async def test_blocked_strategy_pivot_does_not_burn_max_steps_budget() -> None:
     ).run("open youtube", ContextProbe(utterance="open youtube", active_app="Finder"), max_steps=4)
 
     assert res.status == "ok" and res.message == "Recovered within step budget"
+
+
+def test_surface_macos_browser_uses_zero_tcc_appkit_and_resolved_mixed_case_bundle_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    import sys
+
+    from opendive_os import tab_switcher as ts
+
+    activated: list[tuple[str | None, str | None]] = []
+    spawned: list[list[str]] = []
+
+    def _fake_activate(*, bundle_id: str | None = None, app_name: str | None = None) -> str | None:
+        activated.append((bundle_id, app_name))
+        return "com.brave.Browser"
+
+    def _fake_run(argv: list[str], **_kw: Any) -> Any:
+        spawned.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(ts, "activate_macos_running_app", _fake_activate)
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
+    ts.surface_macos_browser("com.brave.browser")
+    assert activated[0] == ("com.brave.browser", None)
+    assert spawned == [["open", "-b", "com.brave.Browser"]]
+    assert not any(cmd[0] == "osascript" for cmd in spawned)
+
+
+def test_macos_get_active_window_falls_back_to_zero_tcc_frontmost_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    from opendive_os import macos as mac_mod
+
+    adapter = mac_mod.MacOSAdapter()
+    monkeypatch.setattr(
+        adapter,
+        "_run",
+        lambda _argv, timeout=1.0: (subprocess.CompletedProcess(["osascript"], 1, "", "denied"), None),
+    )
+    monkeypatch.setattr(mac_mod, "frontmost_macos_app_name", lambda: "Brave Browser")
+
+    info = adapter.get_active_window()
+    assert info.app_name == "Brave Browser"

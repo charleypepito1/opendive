@@ -20,7 +20,11 @@ from opendive_os.base import (
     WindowCommand,
 )
 from opendive_os.macos_input import inject_text_macos
-from opendive_os.tab_switcher import surface_macos_app, surface_macos_browser
+from opendive_os.tab_switcher import (
+    frontmost_macos_app_name,
+    surface_macos_app,
+    surface_macos_browser,
+)
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 StdinCommandRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
@@ -264,17 +268,15 @@ class MacOSAdapter:
         return "aqua"
 
     def get_active_window(self) -> ActiveWindowInfo:
-        """Query frontmost app, window title, and optional browser URL with a 1.0s timeout."""
+        """Query frontmost app, window title, and optional browser URL with zero-TCC AppKit fallback."""
         session = self.detect_session_type()
-        proc, err = self._run(["osascript", "-e", _ACTIVE_WINDOW_SCRIPT], timeout=1.0)
+        proc, err = self._run(["osascript", "-e", _ACTIVE_WINDOW_SCRIPT], timeout=1.0 if self._runner is not None else 0.35)
         if err is not None or proc is None or proc.returncode != 0:
-            return ActiveWindowInfo(os_name=self.os_name, session_type=session)
-
+            return ActiveWindowInfo(os_name=self.os_name, session_type=session, app_name=frontmost_macos_app_name() if self._runner is None else "")
         parts = proc.stdout.rstrip("\r\n").split(_FIELD_SEP)
+        app_name = (parts[0].strip() if len(parts) >= 1 else "") or (frontmost_macos_app_name() if self._runner is None else "")
         return ActiveWindowInfo(
-            os_name=self.os_name,
-            session_type=session,
-            app_name=parts[0].strip() if len(parts) >= 1 else "",
+            os_name=self.os_name, session_type=session, app_name=app_name,
             window_title=parts[1].strip() if len(parts) >= 2 else "",
             url=(parts[2].strip() or None) if len(parts) >= 3 else None,
         )

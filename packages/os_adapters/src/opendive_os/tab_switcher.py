@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import ctypes.util
 import os
 import plistlib
 import shutil
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 from xml.parsers.expat import ExpatError
 
 from opendive_os.base import AdapterResult
@@ -291,52 +293,132 @@ def resolve_default_browser_bundle_id(home: Path | None = None) -> str:
     return "com.apple.Safari"
 
 
+def _load_objc_runtime() -> tuple[Any, Any, Any] | None:
+    if sys.platform != "darwin":
+        return None
+    try:
+        lib_path = ctypes.util.find_library("objc")
+        if not lib_path:
+            return None
+        objc = ctypes.cdll.LoadLibrary(lib_path)
+        ctypes.cdll.LoadLibrary("/System/Library/Frameworks/AppKit.framework/AppKit")
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.sel_registerName.restype = ctypes.c_void_p
+        return (objc, lambda s: objc.objc_getClass(s.encode()), lambda s: objc.sel_registerName(s.encode()))
+    except OSError:
+        return None
+
+
+def frontmost_macos_app_name() -> str:
+    """Return the live frontmost macOS app name via zero-TCC AppKit ``NSWorkspace``."""
+    rt = _load_objc_runtime()
+    if rt is None:
+        return ""
+    objc, cls, sel = rt
+    try:
+        msg_id = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_cstr = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        ws = msg_id(cls("NSWorkspace"), sel("sharedWorkspace"))
+        front = msg_id(ws, sel("frontmostApplication")) if ws else None
+        ns_name = msg_id(front, sel("localizedName")) if front else None
+        raw = msg_cstr(ns_name, sel("UTF8String")) if ns_name else None
+        return raw.decode("utf-8", "ignore").strip() if raw else ""
+    except Exception:
+        return ""
+
+
+def activate_macos_running_app(*, bundle_id: str | None = None, app_name: str | None = None) -> str | None:
+    """Case-insensitively unhide and activate a regular GUI macOS app via zero-TCC AppKit."""
+    rt = _load_objc_runtime()
+    if rt is None:
+        return None
+    want_bid = (bundle_id or "").strip().lower()
+    want_name = (app_name or "").strip()
+    if want_name.lower().endswith(".app"):
+        want_name = Path(want_name).stem
+    want_name_l = want_name.lower()
+    if not want_bid and not want_name_l:
+        return None
+    objc, cls, sel = rt
+    try:
+        msg_id = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_ulong = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_idx = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
+        msg_cstr = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_bool = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_act = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
+
+        ws = msg_id(cls("NSWorkspace"), sel("sharedWorkspace"))
+        apps = msg_id(ws, sel("runningApplications")) if ws else None
+        if not apps:
+            return None
+        best: tuple[int, Any, str] | None = None
+        for i in range(int(msg_ulong(apps, sel("count")))):
+            app = msg_idx(apps, sel("objectAtIndex:"), i)
+            if not app or int(msg_long(app, sel("activationPolicy"))) != 0:
+                continue
+            ns_bid, ns_name = msg_id(app, sel("bundleIdentifier")), msg_id(app, sel("localizedName"))
+            bid = (msg_cstr(ns_bid, sel("UTF8String")) or b"").decode("utf-8", "ignore").strip() if ns_bid else ""
+            name = (msg_cstr(ns_name, sel("UTF8String")) or b"").decode("utf-8", "ignore").strip() if ns_name else ""
+            rank = 0
+            if want_bid and bid.lower() == want_bid:
+                rank = 4
+            elif want_name_l and name.lower() == want_name_l:
+                rank = 3
+            elif want_name_l and (want_name_l in name.lower() or name.lower() in want_name_l):
+                rank = 2
+            elif want_name_l and bid and want_name_l in bid.lower():
+                rank = 1
+            if rank > 0 and (best is None or rank > best[0]):
+                best = (rank, app, bid or name)
+        if best is None:
+            return None
+        _, target_app, resolved = best
+        msg_bool(target_app, sel("unhide"))
+        # NSApplicationActivateAllWindows (1) | NSApplicationActivateIgnoringOtherApps (2) = 3
+        msg_act(target_app, sel("activateWithOptions:"), 3)
+        return resolved
+    except Exception:
+        return None
+
+
 def surface_macos_browser(bundle_id: str | None = None) -> None:
-    """Bring the default macOS browser to the front and unminimize any minimized window."""
+    """Bring the default macOS browser to the front and unminimize any minimized window (zero osascript hang)."""
     if sys.platform != "darwin":
         return
     bid = (bundle_id or resolve_default_browser_bundle_id()).strip()
     if not bid or any(ch in bid for ch in ('"', "\\", "\n", "\r", "\x00")):
         return
+    real_bid = activate_macos_running_app(bundle_id=bid) or bid
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        subprocess.run(["open", "-b", bid], capture_output=True, text=True, check=False, timeout=3.0)
-    script = (
-        f'tell application id "{bid}"\n'
-        "  activate\n"
-        "  try\n"
-        "    repeat with w in windows\n"
-        "      if minimized of w is true then set minimized of w to false\n"
-        "    end repeat\n"
-        "  end try\n"
-        "end tell"
-    )
-    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        subprocess.run(["osascript", "-e", script], capture_output=True, text=True, check=False, timeout=2.0)
+        subprocess.run(["open", "-b", real_bid], capture_output=True, text=True, check=False, timeout=2.0)
+    activate_macos_running_app(bundle_id=real_bid)
 
 
 def surface_macos_app(app_name: str) -> None:
-    """Activate and unminimize a macOS app by name after ``open -a``."""
+    """Activate and unminimize a macOS app via zero-TCC AppKit + ``open -b/-a``."""
     if sys.platform != "darwin":
         return
     cleaned = app_name.strip()
-    if not cleaned or "/" in cleaned or cleaned.startswith("~") or any(ch in cleaned for ch in ('"', "\\", "\n", "\r", "\x00")):
+    if not cleaned or any(ch in cleaned for ch in ('"', "\\", "\n", "\r", "\x00")):
         return
-    script = (
-        f'tell application "{cleaned}"\n'
-        "  activate\n"
-        "  try\n"
-        "    repeat with w in windows\n"
-        "      if minimized of w is true then set minimized of w to false\n"
-        "    end repeat\n"
-        "  end try\n"
-        "end tell"
-    )
-    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        subprocess.run(["osascript", "-e", script], capture_output=True, text=True, check=False, timeout=2.0)
+    stem = Path(cleaned).stem if cleaned.lower().endswith(".app") else cleaned
+    real_id = activate_macos_running_app(app_name=stem)
+    if real_id and "." in real_id:
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(["open", "-b", real_id], capture_output=True, text=True, check=False, timeout=2.0)
+        activate_macos_running_app(bundle_id=real_id)
+    elif not cleaned.startswith("~") and "/" not in cleaned:
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(["open", "-a", cleaned], capture_output=True, text=True, check=False, timeout=2.0)
+        activate_macos_running_app(app_name=stem)
 
 
 __all__ = [
+    "activate_macos_running_app",
     "focus_browser_tab",
+    "frontmost_macos_app_name",
     "resolve_default_browser_bundle_id",
     "scroll_viewport",
     "send_viewport_shortcut",

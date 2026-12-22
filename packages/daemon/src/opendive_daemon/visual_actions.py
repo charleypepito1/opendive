@@ -117,10 +117,20 @@ async def fetch_live_browser_tab(browser_bridge: Any | None, *, safety: Any, pro
     return ("", "")
 
 
+def _focus_opened_browser(adapter: OSAdapter | None) -> None:
+    if sys.platform == "darwin":
+        surface_macos_browser()
+    elif sys.platform == "win32" and adapter is not None:
+        for browser in ("Brave", "Chrome", "Edge", "Firefox"):
+            with contextlib.suppress(Exception):
+                if adapter.focus_app(browser).ok:
+                    return
+
+
 async def execute_open_url_turbo(
     raw_url: str, *, browser_bridge: Any | None, adapter: OSAdapter | None, safety: Any, probe: Any
 ) -> tuple[bool, str]:
-    """Open URL directly via live Browser Bridge + surface browser; fall back to OSAdapter."""
+    """Open URL directly via live Browser Bridge and always focus the opened browser window."""
     cleaned = (raw_url or "").strip()
     if not cleaned:
         return (False, "Missing URL")
@@ -129,13 +139,14 @@ async def execute_open_url_turbo(
         with contextlib.suppress(Exception):
             res = await browser_bridge.call("open_url", {"url": target_url}, timeout_s=2.0, safety=safety, probe=probe)
             if isinstance(res, dict) and res.get("ok") is not False:
-                if sys.platform == "darwin":
-                    await asyncio.to_thread(surface_macos_browser)
+                await asyncio.to_thread(_focus_opened_browser, adapter)
                 _ve_fn("log_diag", log_diag)("visual_open_url: ok=True via=browser_bridge")
                 return (True, f"Opened {target_url}")
     if adapter is None:
         return (False, "Missing OSAdapter")
     r = await asyncio.to_thread(adapter.open_url, target_url)
+    if r.ok:
+        await asyncio.to_thread(_focus_opened_browser, adapter)
     _ve_fn("log_diag", log_diag)(f"visual_open_url: ok={r.ok}")
     return (r.ok, f"Opened {target_url}" if r.ok else r.message)
 
