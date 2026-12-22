@@ -345,7 +345,7 @@ async def run_ws_server_loop(
             else:
                 daemon.on_abort(event.reason)
                 if audio_runner_ref[0] is not None:
-                    audio_runner_ref[0].close_mic_if_trigger_only(event.reason)
+                    await asyncio.to_thread(audio_runner_ref[0].close_mic_if_trigger_only, event.reason)
             broadcast_runtime_settings()
         elif isinstance(event, ev.ResumeHoldEvent):
             await asyncio.to_thread(daemon.resume_from_hold, event.task_id, event.epoch, event.action)

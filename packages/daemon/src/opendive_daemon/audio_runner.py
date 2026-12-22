@@ -228,24 +228,26 @@ class AudioPipelineRunner:
             if self.daemon.on_event is not None:
                 self.daemon.on_event(StatusUpdateEvent(phase="transcribing", detail="Finishing transcript…"))
             if self.finalizer_worker is not None and isinstance(self.speech_branch, _oa.SpeechBranch):
+                close_reason: str | None = None
                 with self._frame_lock:
                     self._drain_stream_frames()
                     if self.finalizer_worker.in_flight and not self.speech_branch._speech_active:
                         log_diag("audio: ptt_release_skip_double_finalize reason=finalizer_in_flight")
-                        if not is_dict:
-                            self.close_mic_if_trigger_only("ptt_release")
-                        return
-                    sb = self.speech_branch
-                    if sb._speech_active or sb._speech_chunks or sb._ptt_raw_chunks or sb._preroll:
-                        if self.daemon._armed_trigger is None:
-                            self.daemon._armed_trigger = TriggerSource.HOTKEY
-                        sb.force_finalize(is_dictation=is_dict, async_finalize=True)
-                        if not is_dict:
-                            self.close_mic_if_trigger_only("ptt_release")
-                    elif not self.finalizer_worker.in_flight and self.daemon.fsm.state == DaemonState.ARMED:
-                        self._armed_since_monotonic = None
-                        self.daemon.on_abort("ptt_empty")
-                        self.close_mic_if_trigger_only("ptt_empty")
+                        close_reason = None if is_dict else "ptt_release"
+                    else:
+                        sb = self.speech_branch
+                        if sb._speech_active or sb._speech_chunks or sb._ptt_raw_chunks or sb._preroll:
+                            if self.daemon._armed_trigger is None:
+                                self.daemon._armed_trigger = TriggerSource.HOTKEY
+                            sb.force_finalize(is_dictation=is_dict, async_finalize=True)
+                            close_reason = None if is_dict else "ptt_release"
+                        elif not self.finalizer_worker.in_flight and self.daemon.fsm.state == DaemonState.ARMED:
+                            self._armed_since_monotonic = None
+                            self.daemon.on_abort("ptt_empty")
+                            close_reason = "ptt_empty"
+                # Release _frame_lock BEFORE closing mic hardware to prevent _frame_lock <-> _mic_lock inversion.
+                if close_reason is not None:
+                    self.close_mic_if_trigger_only(close_reason)
                 return
 
             def _finalize_ptt() -> None:
@@ -265,14 +267,19 @@ class AudioPipelineRunner:
     def _prepare_final_utterance(self, utt: Any, *, prefix: str) -> None:
         log_diag(f"audio: {prefix}={utt.text!r} stt_ms={utt.stt_ms:.1f}")
         self._armed_since_monotonic = None
-        if self.daemon.fsm.state != DaemonState.DICTATING:
-            self.close_mic_if_trigger_only("utterance_finalized")
         if self.daemon.on_event is not None:
             self.daemon.on_event(TranscriptUpdateEvent(text=utt.text, is_final=True, source=utt.trigger_source, latency_ms=max(0.0, float(utt.stt_ms))))
+        if self.daemon.fsm.state != DaemonState.DICTATING:
+            self.close_mic_if_trigger_only("utterance_finalized")
 
     def _on_async_utterance(self, utt: _fw.UtteranceResult) -> None:
-        self._prepare_final_utterance(utt, prefix="async_utterance")
+        log_diag(f"audio: async_utterance={utt.text!r} stt_ms={utt.stt_ms:.1f}")
+        self._armed_since_monotonic = None
+        if self.daemon.on_event is not None:
+            self.daemon.on_event(TranscriptUpdateEvent(text=utt.text, is_final=True, source=utt.trigger_source, latency_ms=max(0.0, float(utt.stt_ms))))
         self._dispatch_executor.submit(self._dispatch_utterance, utt)
+        if self.daemon.fsm.state != DaemonState.DICTATING and self._mic_hardware_open:
+            self.close_mic_if_trigger_only("utterance_finalized")
 
     def _on_async_empty(self, _outcome: _fw.FinalizationOutcome) -> None:
         if self.daemon.fsm.state != DaemonState.ARMED:

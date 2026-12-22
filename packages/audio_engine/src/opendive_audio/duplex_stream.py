@@ -286,8 +286,9 @@ class DuplexAudioStream:
     def _close_stream_locked(self) -> None:
         stream, self._stream = self._stream, None
         if stream is not None:
+            # Prefer Pa_AbortStream on real sounddevice streams so CoreAudio never hangs draining playback.
             with contextlib.suppress(Exception):
-                stream.stop()
+                (abort_fn() if callable(abort_fn := getattr(stream, "abort", None)) else stream.stop())
             with contextlib.suppress(Exception):
                 stream.close()
         self.clear_frames()

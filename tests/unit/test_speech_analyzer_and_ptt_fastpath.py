@@ -116,3 +116,33 @@ def test_duplex_stream_prewarm_caches_devices_and_requeries_on_reopen() -> None:
     stream.reopen()
     assert queries == 2, "reopen() must invalidate cache and re-query devices"
     stream.stop()
+
+
+def test_duplex_stream_prefers_abort_over_blocking_stop() -> None:
+    devs = [
+        AudioDeviceInfo(0, "MacBook Pro Microphone", 1, 0, 16000.0, transport="bltn"),
+        AudioDeviceInfo(1, "MacBook Pro Speakers", 0, 2, 48000.0, transport="bltn"),
+    ]
+    calls: list[str] = []
+
+    class _SoundDeviceLikeHandle:
+        def start(self) -> None:
+            calls.append("start")
+
+        def abort(self) -> None:
+            calls.append("abort")
+
+        def stop(self) -> None:
+            calls.append("stop")
+
+        def close(self) -> None:
+            calls.append("close")
+
+    stream = DuplexAudioStream(
+        device_query=lambda: devs,
+        stream_factory=lambda *_a: _SoundDeviceLikeHandle(),
+        auto_watchdog_thread=False,
+    )
+    stream.start()
+    stream.stop()
+    assert calls == ["start", "abort", "close"]
