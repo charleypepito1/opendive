@@ -326,6 +326,7 @@ async def run_ws_server_loop(
     daemon.refresh_keyterms()
     live_guard.start(require_attached=False)
     last_activity = [time.monotonic()]
+    bg_tasks: set[asyncio.Task[Any]] = set()
 
     def _on_ws_connect() -> None:
         broadcast_runtime_settings()
@@ -341,11 +342,19 @@ async def run_ws_server_loop(
                 audio_runner_ref[0].close_mic_if_trigger_only("typed_command")
             src = ev.TriggerSource.TYPED if event.source == "hud_pill" else ev.TriggerSource.CLI
             daemon.capture_trigger_context(src)
-            try:
-                await asyncio.to_thread(daemon.on_utterance, event.text, src)
-            except Exception as exc:
-                _on_daemon_event(daemon.fsm.abort("command_error"))
-                _on_daemon_event(ev.ActionResultEvent(action_id="err-typed", status="error", message=f"Command error: {exc}", tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
+            cmd_text = event.text
+
+            async def _run_typed_command() -> None:
+                try:
+                    await asyncio.to_thread(daemon.on_utterance, cmd_text, src)
+                except Exception as exc:
+                    _on_daemon_event(daemon.fsm.abort("command_error"))
+                    _on_daemon_event(ev.ActionResultEvent(action_id="err-typed", status="error", message=f"Command error: {exc}", tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
+
+            # Run off the WS receive coroutine so double_esc / user_click AbortRequestEvent is never blocked.
+            t_cmd = asyncio.create_task(_run_typed_command())
+            bg_tasks.add(t_cmd)
+            t_cmd.add_done_callback(bg_tasks.discard)
         elif isinstance(event, ev.ConfirmDecisionEvent):
             if audio_runner_ref[0] is not None:
                 await asyncio.to_thread(audio_runner_ref[0].sync_confirm_mic, False)

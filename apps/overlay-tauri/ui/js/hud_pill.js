@@ -81,7 +81,7 @@ function createHud(stage, client, timers = window) {
   let execMode = "background", scopedApp = null, allowDrive = false;
   let rt = { mic_privacy_mode: "mic_only_on_trigger", mic_hardware_open: false, live_mode_enabled: false, active_brain: "", browser_bridge_connected: false, global_hotkey: "" };
   const modeLabels = { dry_run: "DRY-RUN", background: "BG", drive: "DRIVE", guide: "GUIDE" };
-  let focused = document.hasFocus(), lastEscHook = false, lastClickthrough = false, lastWinW = 0, lastWinH = 0;
+  let focused = document.hasFocus(), lastEscHook = false, clickthroughTimer = null, lastWinW = 0, lastWinH = 0;
   const planCtrl = planMod ? planMod.createPlanAndHoldController(stage, client, timers, () => render()) : null;
   const surfaceCtrl = a2uiMod ? a2uiMod.createSurfaceCardController(stage, () => render()) : null;
   const v34Ctrl = v34Mod ? v34Mod.createV34SurfacesController(stage, client, timers, () => render()) : null;
@@ -157,14 +157,20 @@ function createHud(stage, client, timers = window) {
     else if (active) syncWindowSize(barW, barH);
     else if (v34H || feedbackError) syncWindowSize(540, v34H + (feedback ? feedbackError ? 132 : 52 : 0));
     else syncWindowSize(prefs?.isCompact() ? 360 : 524, 52);
-    const needEsc = Boolean(answer || pending || hasPlan || hasSurface || state === "ARMED");
+    const needEsc = Boolean(answer || pending || hasPlan || hasSurface || state === "ARMED" || state === "EXECUTING" || state === "ROUTING");
     if (needEsc !== lastEscHook) { lastEscHook = needEsc; callTauri("set_escape_dismiss", { active: needEsc }); }
-    const needClickthrough = Boolean(state === "EXECUTING" && !command && !pending && !hasPlan && !hasHold && !hasSurface && !answer);
-    if (needClickthrough !== lastClickthrough) {
-      lastClickthrough = needClickthrough;
-      if (needClickthrough) callTauri("set_hud_focus", { focused: false });
-      callTauri("set_hud_clickthrough", { enabled: needClickthrough });
-    }
+    if (state !== "EXECUTING") clearTopClickthrough();
+  }
+
+  function clearTopClickthrough() {
+    if (clickthroughTimer != null) { timers.clearTimeout(clickthroughTimer); clickthroughTimer = null; }
+    callTauri("set_hud_clickthrough", { enabled: false });
+  }
+  function pulseTopClickthrough(event) {
+    if (state !== "EXECUTING" || Number(event?.bounds?.y ?? 9999) >= 140 || !["click", "ring", "box", "drag", "type"].includes(String(event?.style || "").toLowerCase())) return;
+    if (clickthroughTimer != null) timers.clearTimeout(clickthroughTimer);
+    callTauri("set_hud_focus", { focused: false }); callTauri("set_hud_clickthrough", { enabled: true });
+    clickthroughTimer = timers.setTimeout(() => { clickthroughTimer = null; callTauri("set_hud_clickthrough", { enabled: false }); }, 450);
   }
 
   function clearConfirm() { timers.clearTimeout(countdownTimer); pending = null; }
@@ -299,10 +305,12 @@ function createHud(stage, client, timers = window) {
       case "transcript_update": text = event.text; partial = !event.is_final; break;
       case "overlay_highlight":
         highlight = event; timers.clearTimeout(stepTimer);
+        pulseTopClickthrough(event);
         if (event.ttl_ms !== 0) stepTimer = timers.setTimeout(() => { highlight = null; render(); }, event.ttl_ms ?? 3000);
         break;
       case "overlay_clear":
         if (event.target_id == null || event.target_id === highlight?.target_id) highlight = null;
+        clearTopClickthrough();
         break;
       case "confirm_request":
         confirm(event); render();
@@ -388,7 +396,7 @@ function createHud(stage, client, timers = window) {
     else if (state === "ARMED") client.sendAbortRequest("hotkey");
     else if (state !== "IDLE" && !finished) {
       const now = performance.now();
-      if (now - lastEsc <= 450) { lastEsc = -Infinity; client.sendAbortRequest("double_esc"); }
+      if (now - lastEsc <= 650) { lastEsc = -Infinity; client.sendAbortRequest("double_esc"); }
       else lastEsc = now;
     }
   }

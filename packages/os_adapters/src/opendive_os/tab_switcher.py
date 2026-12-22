@@ -361,7 +361,50 @@ def list_running_macos_apps() -> list[str]:
         return []
 
 
-def activate_macos_running_app(*, bundle_id: str | None = None, app_name: str | None = None) -> str | None:
+def macos_visible_window_pids() -> set[int]:
+    """Return PIDs owning at least one visible layer-0 desktop window (zero TCC)."""
+    if sys.platform != "darwin":
+        return set()
+    try:
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+        cg.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
+        cf.CFArrayGetCount.argtypes = [ctypes.c_void_p]
+        cf.CFArrayGetCount.restype = ctypes.c_long
+        cf.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
+        cf.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
+        cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+        cf.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+        cf.CFNumberGetValue.restype = ctypes.c_bool
+        cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        k_pid = cf.CFStringCreateWithCString(None, b"kCGWindowOwnerPID", 0x08000100)
+        k_layer = cf.CFStringCreateWithCString(None, b"kCGWindowLayer", 0x08000100)
+        arr = cg.CGWindowListCopyWindowInfo(17, 0)  # OnScreenOnly | ExcludeDesktopElements
+        pids: set[int] = set()
+        if arr:
+            for i in range(int(cf.CFArrayGetCount(arr))):
+                d = cf.CFArrayGetValueAtIndex(arr, i)
+                p_ref, l_ref = cf.CFDictionaryGetValue(d, k_pid), cf.CFDictionaryGetValue(d, k_layer)
+                pv, lv = ctypes.c_int32(0), ctypes.c_int32(0)
+                if p_ref and l_ref and cf.CFNumberGetValue(p_ref, 3, ctypes.byref(pv)) and cf.CFNumberGetValue(l_ref, 3, ctypes.byref(lv)) and lv.value == 0:
+                    pids.add(int(pv.value))
+            cf.CFRelease(arr)
+        if k_pid:
+            cf.CFRelease(k_pid)
+        if k_layer:
+            cf.CFRelease(k_layer)
+        return pids
+    except Exception:
+        return set()
+
+
+def activate_macos_running_app(
+    *, bundle_id: str | None = None, app_name: str | None = None, require_visible_window: bool = False
+) -> str | None:
     """Case-insensitively unhide and activate a regular GUI macOS app via zero-TCC AppKit."""
     rt = _load_objc_runtime()
     if rt is None:
@@ -378,6 +421,7 @@ def activate_macos_running_app(*, bundle_id: str | None = None, app_name: str | 
         msg_id = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
         msg_ulong = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
         msg_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_int = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
         msg_idx = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
         msg_cstr = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
         msg_bool = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
@@ -387,7 +431,7 @@ def activate_macos_running_app(*, bundle_id: str | None = None, app_name: str | 
         apps = msg_id(ws, sel("runningApplications")) if ws else None
         if not apps:
             return None
-        best: tuple[int, Any, str] | None = None
+        best: tuple[int, Any, str, int, str] | None = None
         for i in range(int(msg_ulong(apps, sel("count")))):
             app = msg_idx(apps, sel("objectAtIndex:"), i)
             if not app or int(msg_long(app, sel("activationPolicy"))) != 0:
@@ -405,10 +449,18 @@ def activate_macos_running_app(*, bundle_id: str | None = None, app_name: str | 
             elif want_name_l and bid and want_name_l in bid.lower():
                 rank = 1
             if rank > 0 and (best is None or rank > best[0]):
-                best = (rank, app, bid or name)
+                pid = int(msg_int(app, sel("processIdentifier")))
+                ns_url = msg_id(app, sel("bundleURL"))
+                ns_path = msg_id(ns_url, sel("path")) if ns_url else None
+                bpath = (msg_cstr(ns_path, sel("UTF8String")) or b"").decode("utf-8", "ignore").strip() if ns_path else ""
+                best = (rank, app, bid or name, pid, bpath)
         if best is None:
             return None
-        _, target_app, resolved = best
+        _, target_app, resolved, pid, bpath = best
+        if require_visible_window and "steamapps" not in bpath.lower():
+            vis_pids = macos_visible_window_pids()
+            if vis_pids and pid not in vis_pids:
+                return None
         msg_bool(target_app, sel("unhide"))
         # NSApplicationActivateAllWindows (1) | NSApplicationActivateIgnoringOtherApps (2) = 3
         msg_act(target_app, sel("activateWithOptions:"), 3)
@@ -454,6 +506,7 @@ __all__ = [
     "focus_browser_tab",
     "frontmost_macos_app_name",
     "list_running_macos_apps",
+    "macos_visible_window_pids",
     "resolve_default_browser_bundle_id",
     "scroll_viewport",
     "send_viewport_shortcut",

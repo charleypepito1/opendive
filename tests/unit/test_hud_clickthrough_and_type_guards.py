@@ -72,12 +72,13 @@ def test_inject_text_macos_skip_ax_uses_cgevent_without_ax_ipc() -> None:
     cg.send_unicode_chunks.assert_called_once()
 
 
-def test_hud_pill_toggles_clickthrough_during_executing() -> None:
+def test_hud_pill_registers_escape_during_executing_and_pulses_clickthrough_only_on_top_clicks() -> None:
     js_path = Path(__file__).resolve().parents[2] / "apps" / "overlay-tauri" / "ui" / "js" / "hud_pill.js"
     src = js_path.read_text(encoding="utf-8")
-    assert 'set_hud_clickthrough' in src
-    assert 'state === "EXECUTING"' in src
-    assert 'set_hud_focus", { focused: false }' in src
+    assert 'state === "EXECUTING" || state === "ROUTING"' in src
+    assert 'pulseTopClickthrough(event)' in src
+    assert 'set_hud_clickthrough", { enabled: true }' in src
+    assert 'set_hud_clickthrough", { enabled: false }' in src
     rust_path = Path(__file__).resolve().parents[2] / "apps" / "overlay-tauri" / "src-tauri" / "src" / "panel_macos.rs"
     rust_src = rust_path.read_text(encoding="utf-8")
     assert "pub fn set_hud_panel_clickthrough" in rust_src
@@ -85,15 +86,18 @@ def test_hud_pill_toggles_clickthrough_during_executing() -> None:
 
 
 def test_macos_open_and_focus_app_activate_already_running_before_open_cmd(monkeypatch: pytest.MonkeyPatch) -> None:
-    activated: list[str | None] = []
+    activated: list[tuple[str | None, bool]] = []
     monkeypatch.setattr(
         _macos_mod,
         "activate_macos_running_app",
-        lambda *, bundle_id=None, app_name=None: (activated.append(app_name), "com.example.balatro")[1],
+        lambda *, bundle_id=None, app_name=None, require_visible_window=False: (
+            activated.append((app_name, require_visible_window)),
+            "com.example.balatro",
+        )[1],
     )
     monkeypatch.setattr(_macos_mod, "list_running_macos_apps", lambda: ["Steam", "Balatro", "Notes"])
     adapter = MacOSAdapter()
-    monkeypatch.setattr(adapter, "_exec", lambda *_a, **_kw: pytest.fail("Should not call open -a for already-running app"))
+    monkeypatch.setattr(adapter, "_exec", lambda *_a, **_kw: pytest.fail("Should not call open -a for visible running app"))
 
     assert adapter.list_open_windows() == ["Steam", "Balatro", "Notes"]
     res_open = adapter.open_app("Balatro")
@@ -101,7 +105,51 @@ def test_macos_open_and_focus_app_activate_already_running_before_open_cmd(monke
     assert res_open.data.get("already_running") is True
     res_focus = adapter.focus_app("Balatro")
     assert res_focus.ok is True
-    assert activated == ["Balatro", "Balatro"]
+    assert activated == [("Balatro", True), ("Balatro", True)]
+
+
+def test_macos_open_app_reopens_closed_to_tray_discord_and_falls_back_to_discover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from opendive_os.base import AdapterResult
+
+    exec_calls: list[list[str]] = []
+
+    def fake_activate(*, bundle_id=None, app_name=None, require_visible_window=False):
+        if bundle_id == "com.hnc.Discord":
+            return "com.hnc.Discord"
+        # Visible window check returns None (closed to tray), non-visible check returns bundle ID!
+        return None if require_visible_window else "com.hnc.Discord"
+
+    monkeypatch.setattr(_macos_mod, "activate_macos_running_app", fake_activate)
+    adapter = MacOSAdapter()
+    monkeypatch.setattr(adapter, "_wait_app_visible", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        adapter,
+        "_exec",
+        lambda argv, **_kw: (exec_calls.append(list(argv)), AdapterResult(ok=True, message="ok"))[1],
+    )
+
+    res = adapter.open_app("Discord")
+    assert res.ok is True
+    assert exec_calls == [["open", "-b", "com.hnc.Discord"]]
+
+    # Cold launch where `open -a` fails -> falls back to _discover_app_bundle() (AppIndex / mdfind).
+    exec_calls.clear()
+    monkeypatch.setattr(_macos_mod, "activate_macos_running_app", lambda **_kw: None)
+    monkeypatch.setattr(_macos_mod, "surface_macos_app", lambda *_a: None)
+    monkeypatch.setattr(adapter, "_discover_app_bundle", lambda _q: "/Applications/CustomApp.app")
+    monkeypatch.setattr(
+        adapter,
+        "_exec",
+        lambda argv, **_kw: (
+            exec_calls.append(list(argv)),
+            AdapterResult(ok=(argv == ["open", "/Applications/CustomApp.app"]), message="ok"),
+        )[1],
+    )
+    res2 = adapter.open_app("CustomApp")
+    assert res2.ok is True
+    assert exec_calls == [["open", "-a", "CustomApp"], ["open", "/Applications/CustomApp.app"]]
 
 
 def test_ledger_clears_stale_type_lockout_after_ui_transition() -> None:

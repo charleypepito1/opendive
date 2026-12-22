@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import plistlib
+import re
 import subprocess
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
@@ -336,34 +338,77 @@ class MacOSAdapter:
         """Return currently running GUI macOS apps via zero-TCC AppKit so the planner sees running apps."""
         return list_running_macos_apps() if self._runner is None else []
 
+    def _discover_app_bundle(self, query: str) -> str | None:
+        """Resolve any installed macOS app via AppIndex + Spotlight ``mdfind`` fallback."""
+        from opendive_os.app_index import AppIndex
+
+        if (match := AppIndex(self.list_installed_apps()).match(query, min_score=76.0)) is not None and match.entry.path:
+            return match.entry.path
+        safe = re.sub(r"[^A-Za-z0-9 ._+-]", "", query).strip()
+        if not safe:
+            return None
+        proc, err = self._run(
+            ["mdfind", f"kMDItemContentType == 'com.apple.application-bundle' && kMDItemFSName == '*{safe}*'c"],
+            timeout=1.5,
+        )
+        if err is not None or proc is None or proc.returncode != 0:
+            return None
+        cands = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip().endswith(".app") and "/Trash/" not in ln]
+        if not cands:
+            return None
+        cands.sort(key=lambda p: (0 if p.startswith(("/Applications/", "/System/Applications/")) else 1, len(Path(p).stem)))
+        return cands[0]
+
+    def _wait_app_visible(self, target_name: str, *, timeout_s: float = 1.5) -> None:
+        """Wait briefly for a cold-launched macOS app (e.g. Electron/Discord) to surface."""
+        needle = Path(target_name).stem.lower() if target_name.lower().endswith(".app") else target_name.strip().lower()
+        if not needle:
+            return
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            cur = frontmost_macos_app_name().lower()
+            if cur and (needle in cur or cur in needle):
+                return
+            time.sleep(0.15)
+
+    def _open_or_focus_live(self, resolved: str, *, is_focus: bool) -> AdapterResult:
+        is_path = "/" in resolved or resolved.startswith("~")
+        if not is_path and self._runner is None:
+            # 1. Already running WITH a visible window (or Steam game): instant zero-relaunch AppKit focus.
+            if activate_macos_running_app(app_name=resolved, require_visible_window=True) is not None:
+                msg = f"Focused {resolved}" if is_focus else f"Focused already-running {resolved}"
+                return AdapterResult(ok=True, message=msg, code="ok", data={"app_name": resolved, "target": resolved, "already_running": True})
+            # 2. Running in menu bar / Dock with NO visible window (e.g. Discord closed-to-tray): reopen via bundle ID!
+            if (running_id := activate_macos_running_app(app_name=resolved, require_visible_window=False)) is not None and "." in running_id:
+                reopen_res = self._exec(["open", "-b", running_id], ok_message=f"Reopened {resolved}", data={"app_name": resolved, "target": resolved, "bundle_id": running_id})
+                if reopen_res.ok:
+                    activate_macos_running_app(bundle_id=running_id)
+                    self._wait_app_visible(resolved, timeout_s=1.2)
+                    return reopen_res
+        argv = ["open", resolved] if is_path else ["open", "-a", resolved]
+        res = self._exec(argv, ok_message=f"{'Focused' if is_focus else 'Opened'} {resolved}", data={"app_name": resolved, "target": resolved})
+        if not res.ok and not is_path and self._runner is None and (found_path := self._discover_app_bundle(resolved)) is not None:
+            res = self._exec(["open", found_path], ok_message=f"{'Focused' if is_focus else 'Opened'} {Path(found_path).stem}", data={"app_name": Path(found_path).stem, "target": found_path})
+        if res.ok and self._runner is None:
+            surface_macos_app(resolved)
+            self._wait_app_visible(resolved, timeout_s=1.5)
+        return res
+
     def open_app(self, app_name_or_path: str) -> AdapterResult:
-        """Open a macOS app by name (focusing first if already running) or bundle path."""
+        """Open any macOS app by name, alias, bundle path, AppIndex, or Spotlight ``mdfind``."""
         cleaned, err = _validate_target(app_name_or_path, label="Application target")
         if err is not None or cleaned is None:
             return err or _err("invalid_argument", "Invalid target")
         resolved = _resolve_macos_app_name(cleaned) if self._runner is None else cleaned
-        is_path = "/" in resolved or resolved.startswith("~")
-        if not is_path and self._runner is None and activate_macos_running_app(app_name=resolved) is not None:
-            return AdapterResult(ok=True, message=f"Focused already-running {resolved}", code="ok", data={"target": resolved, "already_running": True})
-        argv = ["open", resolved] if is_path else ["open", "-a", resolved]
-        res = self._exec(argv, ok_message=f"Opened {resolved}", data={"target": resolved})
-        if res.ok and self._runner is None:
-            surface_macos_app(resolved)
-        return res
+        return self._open_or_focus_live(resolved, is_focus=False)
 
     def focus_app(self, app_name: str) -> AdapterResult:
-        """Bring an application to the foreground via zero-TCC AppKit first, falling back to ``open -a``."""
+        """Bring any macOS app to the foreground, reopening closed-to-tray windows when needed."""
         cleaned, err = _validate_target(app_name, label="Application name")
         if err is not None or cleaned is None:
             return err or _err("invalid_argument", "Invalid app name")
         resolved = _resolve_macos_app_name(cleaned) if self._runner is None else cleaned
-        if "/" not in resolved and self._runner is None and activate_macos_running_app(app_name=resolved) is not None:
-            return AdapterResult(ok=True, message=f"Focused {resolved}", code="ok", data={"app_name": resolved})
-        argv = ["open", resolved] if "/" in resolved else ["open", "-a", resolved]
-        res = self._exec(argv, ok_message=f"Focused {resolved}", data={"app_name": resolved})
-        if res.ok and self._runner is None:
-            surface_macos_app(resolved)
-        return res
+        return self._open_or_focus_live(resolved, is_focus=True)
 
     def open_url(self, url: str) -> AdapterResult:
         """Validate ``http``/``https`` URL scheme strictly and open via macOS ``open``."""

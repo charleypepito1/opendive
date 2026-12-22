@@ -150,8 +150,8 @@ def test_f07_global_escape_excludes_routing_executing_held_command_and_toasts() 
     data = _run_node(script)
     assert data == {
         "armed": True,
-        "routing": False,
-        "executing": False,
+        "routing": True,
+        "executing": True,
         "held": False,
         "idle": False,
         "command": False,
