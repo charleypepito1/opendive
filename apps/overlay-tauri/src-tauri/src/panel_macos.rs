@@ -319,61 +319,10 @@ pub fn request_macos_permissions(open_settings: bool) {
     }
 }
 
-/// 100% RAM-only macOS ScreenCaptureKit display capture via the bundled signed helper.
+/// 100% RAM-only macOS ScreenCaptureKit display capture via the persistent signed helper.
 #[cfg(target_os = "macos")]
 pub fn capture_display_macos_ram(max_dim: Option<u32>, jpeg_quality: Option<f32>) -> Result<crate::capture_win::WindowCaptureResponse, String> {
-    use std::time::Instant;
-    use crate::capture_win::{CaptureBounds, WindowCaptureResponse, DEFAULT_JPEG_QUALITY, DEFAULT_MAX_DIM};
-    use crate::native_rpc_win::base64_encode;
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGPreflightScreenCaptureAccess() -> bool;
-        fn CGMainDisplayID() -> u32;
-        fn CGDisplayPixelsWide(display: u32) -> usize;
-        fn CGDisplayPixelsHigh(display: u32) -> usize;
-    }
-    let t0 = Instant::now();
-    let (has_access, w, h) = unsafe {
-        let id = CGMainDisplayID();
-        (CGPreflightScreenCaptureAccess(), CGDisplayPixelsWide(id) as i32, CGDisplayPixelsHigh(id) as i32)
-    };
-    if !has_access {
-        return Ok(WindowCaptureResponse {
-            ok: false, reason_code: Some("macos_screen_recording_permission_off".into()),
-            error: Some("macos_screen_recording_permission_off".into()), dpi_scale: 1.0,
-            elapsed_ms: t0.elapsed().as_millis() as u64, ..Default::default()
-        });
-    }
-    let helper = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("opendive-macos-capture")))
-        .filter(|p| p.is_file());
-    let Some(helper_path) = helper else {
-        return Ok(WindowCaptureResponse {
-            ok: false, reason_code: Some("ram_only_required".into()),
-            error: Some("opendive-macos-capture helper missing from app bundle".into()), dpi_scale: 1.0,
-            elapsed_ms: t0.elapsed().as_millis() as u64, ..Default::default()
-        });
-    };
-    let dim_arg = max_dim.unwrap_or(DEFAULT_MAX_DIM).clamp(256, 2048).to_string();
-    let qual_arg = format!("{:.2}", jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY).clamp(0.2, 1.0));
-    let out = std::process::Command::new(&helper_path).args([&dim_arg, &qual_arg]).output()
-        .map_err(|e| format!("macos_ram_capture_spawn_failed: {e}"))?;
-    if !out.status.success() || out.stdout.is_empty() {
-        let err_msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        if err_msg.contains("macos_screen_recording_permission_off") {
-            return Ok(WindowCaptureResponse {
-                ok: false, reason_code: Some("macos_screen_recording_permission_off".into()),
-                error: Some(err_msg), dpi_scale: 1.0, elapsed_ms: t0.elapsed().as_millis() as u64, ..Default::default()
-            });
-        }
-        return Err(if err_msg.is_empty() { "macos_ram_capture_failed".into() } else { err_msg });
-    }
-    Ok(WindowCaptureResponse {
-        ok: true, jpeg_b64: Some(base64_encode(&out.stdout)), width: w.max(1) as u32, height: h.max(1) as u32,
-        bounds: Some(CaptureBounds { x: 0, y: 0, width: w.max(1), height: h.max(1) }), dpi_scale: 1.0,
-        backend: "macos_sck_ram".to_string(), hdr_tone_mapped: false,
-        elapsed_ms: t0.elapsed().as_millis() as u64, reason_code: None, error: None,
-    })
+    crate::capture_macos::capture_display_macos_ram(max_dim, jpeg_quality)
 }
 
 #[cfg(test)]

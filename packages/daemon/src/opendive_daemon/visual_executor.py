@@ -277,7 +277,7 @@ class VisualActionExecutor:
                     captured, base_img = self._capture_screen()
                 self.change_gate.check(base_img, window_bounds=captured.window_bounds)
                 state_token = _nc.capture_state_token(step_index=step_idx, adapter=self.adapter, fallback_app=probe.active_app or "", desktop_gbuffer=self.desktop_gbuffer, bounds=captured.window_bounds)
-                _v38.emit_action_animation(self._emit, "seeing", window_bounds=captured.window_bounds, label=probe.active_app or "screen", target_id=f"vis-see-{step_idx}", step_index=step_idx, total_steps=max_steps)
+                _v38.emit_action_animation(self._emit, "seeing", window_bounds=captured.window_bounds, label=probe.active_app or "screen", target_id="vis-seeing", step_index=step_idx, total_steps=max_steps)
                 fov = _v37.prepare_foveated_step_frame(base_img, captured, self.config, escalation=self.escalation, encode_fn=self._encode_frame) if total_turns == 1 else None
                 media_res: str | None = "low" if fov is not None else None
                 if fov is not None:
@@ -296,7 +296,7 @@ class VisualActionExecutor:
                 try:
                     live_app = state_token.active_app or probe.active_app
                     rendered_hist = plan_tracker.inject_into_history(step_ledger.render_history(history), working_memory=working_memory)
-                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=rendered_hist, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res, browser_tab=live_tab, prefer_escalation=(consecutive_pivots > 0))
+                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=rendered_hist, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res, browser_tab=live_tab, prefer_escalation=(consecutive_pivots > 0 or brain_state.veto_pending_action))
                 except Exception as exc:
                     return AgentRunResult(status="error", message=format_friendly_error(scrub_secrets(f"Visual planner failed: {exc}")), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 inf_ms = (time.perf_counter() - t_inf0) * 1000.0
@@ -346,7 +346,17 @@ class VisualActionExecutor:
                         )
                         if ev_veto is None:
                             assess_bytes, assess_mime = (self._encode_frame(cur_img) if b_idx > 0 else (frame_bytes, image_mime))
-                            ev_veto = await _br.maybe_assess_done(brain=self.brain, goal=goal, plan_tracker=plan_tracker, working_memory=working_memory, history=history, active_app=self._active_app_name() or probe.active_app or "", frame_bytes=assess_bytes, image_mime=assess_mime, step_index=step_idx, max_steps=max_steps, state=brain_state, emit=self._emit)
+                            assess = await _br.maybe_assess_done(brain=self.brain, goal=goal, plan_tracker=plan_tracker, working_memory=working_memory, history=history, active_app=self._active_app_name() or probe.active_app or "", frame_bytes=assess_bytes, image_mime=assess_mime, step_index=step_idx, max_steps=max_steps, state=brain_state, emit=self._emit)
+                            if assess.unverified_message is not None:
+                                return AgentRunResult(
+                                    status="ask_user",
+                                    message=assess.unverified_message,
+                                    tier=ExecutionTier.TIER3A,
+                                    steps_taken=step_idx,
+                                    history=history,
+                                    question_options=("Try again", "I'll take over", "Cancel"),
+                                )
+                            ev_veto = assess.veto_note
                         if ev_veto is not None:
                             history.append(ev_veto)
                             break
@@ -474,6 +484,8 @@ class VisualActionExecutor:
                     elif b_idx + 1 < len(batch) and self.batch_delay_s > 0:
                         await asyncio.sleep(max(self.batch_delay_s, 0.35) if step.action in {"focus_app", "open_app"} else self.batch_delay_s)
                     app_shifted = bool(step_may_shift and step_pre_app and (now_app := self._active_app_name()) and now_app.lower() != step_pre_app.lower())
+                    if step_changed or app_shifted:
+                        _br.mark_post_veto_progress(brain_state)
                     step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=history[-1], changed=step_changed or app_shifted, major_jump=step_major, sig=step_sig)
                     post_tab = await _va.fetch_live_browser_tab(self.browser_bridge, safety=self.config.safety, probe=probe) if (step.action in {"open_url", "type", "press"} or not (step_changed or app_shifted)) else ("", "")
                     if (diag := _va.build_screen_diagnosis_note(action=step.action, desc=desc, changed=step_changed or app_shifted, goal=goal, live_url=post_tab[1], live_title=post_tab[0])) is not None:

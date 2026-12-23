@@ -361,3 +361,96 @@ def test_discord_electron_ax_blackhole_falls_back_to_cgevent_and_red_batch_prese
     assert run_res.pending_action is not None
     assert run_res.pending_action.logical_xy is not None
 
+
+def test_assessor_veto_escalates_preserves_history_and_never_falsely_returns_ok() -> None:
+    from opendive_daemon.noca_controls import CompactStepLedger
+
+    # Regression: CompactStepLedger.render_history() MUST preserve [ASSESSOR VETO: ...] beyond step 3
+    ledger = CompactStepLedger()
+    hist: list[str] = []
+    for i in range(1, 6):
+        msg = f"Clicked item {i}"
+        hist.append(msg)
+        ledger.record(step_index=i, obs_id=f"obs-{i}-g0", action="click", label=f"item {i}", outcome=msg, changed=True)
+    hist.append("[ASSESSOR VETO: The video is not open yet. Next: Click the video thumbnail]")
+    rendered = ledger.render_history(hist)
+    assert any("[ASSESSOR VETO:" in line for line in rendered)
+
+    # Regression: Repeatedly ignoring Assessor vetoes MUST escalate to Helium and fail honestly (ask_user, NEVER ok)
+    class _AlwaysRejectAssessor:
+        def __init__(self) -> None:
+            self.assess_calls = 0
+
+        async def plan_task(self, _goal: str, **_kw: Any) -> bp.BrainTaskPlan:
+            return bp.BrainTaskPlan(
+                subtasks=("Open YouTube", "Open the latest video"),
+                strategy="Open history and click the first video.",
+                provider="gemini",
+                model="gemini-3.5-flash",
+            )
+
+        async def assess_completion(self, _goal: str, **_kw: Any) -> bp.AssessorVerdict:
+            self.assess_calls += 1
+            return bp.AssessorVerdict(
+                passed=False,
+                missing="Video is still not playing on screen",
+                next_hint="Click the first video thumbnail",
+                provider="gemini",
+                model="gemini-3.5-flash",
+            )
+
+    seen_escalations: list[bool] = []
+    seen_histories: list[list[str]] = []
+
+    class _StubbornDoneHands:
+        async def plan_visual_step(
+            self, _goal: str, *, history: list[str], prefer_escalation: bool = False, **_kw: Any
+        ) -> VisualPlanOutcome:
+            seen_escalations.append(prefer_escalation)
+            seen_histories.append(list(history))
+            step = VisualPlanStep(action="done", text="Done", plan_step=2)
+            return VisualPlanOutcome(step=step, steps=(step,), provider="gemini", model="gemini-3.5-flash-lite", latency_ms=10.0)
+
+    emitted: list[Any] = []
+
+    def _capture(_rect: Any) -> CapturedWindow:
+        return CapturedWindow(
+            image=Image.new("RGB", (640, 480), color=(24, 24, 24)),
+            window_bounds=ScreenRect(x=0, y=0, width=640, height=480),
+            backend="stub",
+        )
+
+    brain = _AlwaysRejectAssessor()
+    ex = VisualActionExecutor(
+        visual_planner=_StubbornDoneHands(),  # type: ignore[arg-type]
+        config=OpenDiveConfig(),
+        brain=brain,
+        capture_fn=_capture,
+        emit=emitted.append,
+        batch_delay_s=0.0,
+        step_delay_s=0.0,
+    )
+    res = asyncio.run(
+        ex.run(
+            "open YouTube and open my latest watched video",
+            ContextProbe(utterance="open YouTube and open my latest watched video", active_app="Brave Browser"),
+            mode=ExecutionMode.BACKGROUND,
+            max_steps=8,
+        )
+    )
+    assert res.status == "ask_user"
+    assert "Video is still not playing" in res.message
+    assert brain.assess_calls == 2
+    assert seen_escalations[0] is False
+    assert seen_escalations[1] is True
+    assert any("Video is still not playing" in line for line in seen_histories[1])
+
+    # Every seeing overlay highlight reuses stable target_id="vis-seeing" (no stacked vis-see-1/2/3 cues)
+    seeing_ids = {
+        e.target_id
+        for e in emitted
+        if isinstance(e, ev.OverlayHighlightEvent) and e.style == "seeing"
+    }
+    assert seeing_ids == {"vis-seeing"}
+
+

@@ -156,6 +156,11 @@ start("click"); advance(100); start("double_click"); advance(340);
 assert.deepEqual(calls, [true]); assert.equal(overlay.getActiveCount(), 1);
 start("seeing", {target_id: "b"}); clear("a");
 assert.deepEqual(calls, [true]); clear("b"); idle();
+// Multiple seeing cues with distinct target_ids never stack simultaneously.
+start("seeing", {target_id: "vis-see-1"});
+start("seeing", {target_id: "vis-see-2"});
+assert.equal(overlay.getActiveCount(), 1);
+clear(); idle();
 // Renew a continuous cue in place and bound its lifetime even if a clear is lost.
 start("slow_scroll", {ttl_ms: 0, label: "down"});
 const rail = svg.children[0];

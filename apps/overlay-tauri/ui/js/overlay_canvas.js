@@ -307,6 +307,11 @@ function createOverlay(root, timers) {
     }
     // Replace in one visibility transaction, even when this is the last live target.
     if (id !== perceptionId) remove(perceptionId);
+    if (style === "seeing") {
+      for (const [existingId, existing] of Array.from(targets.entries())) {
+        if (existingId !== id && existing.style === "seeing") remove(existingId);
+      }
+    }
     remove(id);
     const cue = action && anims?.render(cssEvent, element, viewportW, viewportH, ttl);
     if (id !== perceptionId) cursor?.highlight(cssEvent, cue, ttl);

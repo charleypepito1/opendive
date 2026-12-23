@@ -31,7 +31,28 @@ class BrainSessionState:
     research_calls: int = 0
     cli_calls: int = 0
     active: bool = False
+    veto_pending_action: bool = False
+    last_assessor_missing: str = ""
+    last_assessor_hint: str = ""
     completed_cli: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class AssessDoneVerdict:
+    """Outcome of Assessor verification when Hands proposes ``action='done'``."""
+
+    veto_note: str | None = None
+    unverified_message: str | None = None
+
+
+def mark_post_veto_progress(state: BrainSessionState) -> None:
+    """Record that Hands executed a verified desktop change after an Assessor veto."""
+    if not state.veto_pending_action:
+        return
+    state.veto_pending_action = False
+    if state.assessor_vetoes >= MAX_ASSESSOR_VETOES:
+        # Grant one fresh verification check so a genuinely completed retry can pass cleanly.
+        state.assessor_vetoes = max(0, MAX_ASSESSOR_VETOES - 1)
 
 
 def maybe_build_brain(
@@ -183,12 +204,18 @@ async def maybe_assess_done(
     max_steps: int,
     state: BrainSessionState,
     emit: Callable[[Any], None],
-) -> str | None:
-    """Independently verify completion before accepting ``done`` on multi-step goals."""
+) -> AssessDoneVerdict:
+    """Independently verify completion before accepting ``done`` on multi-step goals.
+
+    Never silently accepts ``done`` after Assessor vetoes are exhausted without a verified
+    recovery action; returns ``unverified_message`` so the caller asks the user honestly.
+    """
     if brain is None or not (state.active or plan_tracker.is_multi_step):
-        return None
-    if state.assessor_vetoes >= MAX_ASSESSOR_VETOES or step_index >= max_steps:
-        return None
+        return AssessDoneVerdict()
+    if state.assessor_vetoes >= MAX_ASSESSOR_VETOES:
+        reason = state.last_assessor_missing or "the requested result is not yet visible on screen"
+        log_diag(f"brain_assessor: exhausted vetoes={state.assessor_vetoes} unverified={reason[:80]!r}")
+        return AssessDoneVerdict(unverified_message=f"I couldn't verify completion: {reason}")
     emit(_ev.StatusUpdateEvent(phase="thinking", detail="Verifying completion…", step_index=step_index, total_steps=max_steps))
     verdict = await brain.assess_completion(
         goal,
@@ -201,10 +228,20 @@ async def maybe_assess_done(
     )
     log_diag(f"brain_assessor: passed={verdict.passed} provider={verdict.provider} missing={verdict.missing[:80]!r}")
     if verdict.passed:
-        return None
+        state.veto_pending_action = False
+        state.last_assessor_missing = ""
+        state.last_assessor_hint = ""
+        return AssessDoneVerdict()
+    missing = verdict.missing or "Goal is not yet visibly complete."
     state.assessor_vetoes += 1
+    state.veto_pending_action = True
+    state.last_assessor_missing = missing
+    state.last_assessor_hint = verdict.next_hint or ""
+    if step_index >= max_steps:
+        return AssessDoneVerdict(unverified_message=f"I couldn't verify completion: {missing}")
     hint = f" Next: {verdict.next_hint}" if verdict.next_hint else ""
-    return f"[ASSESSOR VETO: {verdict.missing or 'Goal is not yet visibly complete.'}{hint}]"
+    working_memory.add(f"Verification failed: {missing}{hint}", source_app="assessor")
+    return AssessDoneVerdict(veto_note=f"[ASSESSOR VETO: {missing}{hint}]")
 
 
 async def maybe_replan_stuck(
@@ -244,9 +281,11 @@ async def maybe_replan_stuck(
 
 
 __all__ = [
+    "AssessDoneVerdict",
     "BrainSessionState",
     "execute_cli_action",
     "execute_research_action",
+    "mark_post_veto_progress",
     "maybe_assess_done",
     "maybe_build_brain",
     "maybe_replan_stuck",

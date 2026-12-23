@@ -10,6 +10,7 @@
 //!   Windows, `Ctrl+Space` on Linux by default via `[overlay].global_hotkey`; `Cmd+D`/`Ctrl+D`
 //!   stays scoped strictly to `hud-pill` frontend focus and is NEVER registered globally).
 
+pub mod capture_macos;
 pub mod capture_win;
 pub mod dxgi_diff_win;
 mod hotkey_util;
@@ -423,6 +424,7 @@ pub fn run() {
             let _ = set_global_escape_dismiss(app_handle, false);
             hud_pos::stop_follow_cursor_loop(app_handle);
             tray::teardown_tray(app_handle);
+            crate::capture_macos::shutdown_helper();
             if let Some(rpc) = app_handle.try_state::<NativeRpcState>() { rpc.shutdown(); }
             if let Some(sidecar) = app_handle.try_state::<SidecarState>() { sidecar.shutdown(); }
         }

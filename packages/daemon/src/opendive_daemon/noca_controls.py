@@ -281,8 +281,17 @@ class CompactStepLedger:
         for e in recent:
             tag = "VERIFIED" if (e.changed or e.major_jump) else "NO_CHANGE"
             lines.append(f"[{e.obs_id} {tag}] {e.outcome}"[:MAX_LEDGER_ENTRY_CHARS])
-        for note in fallback_history[-3:]:
-            if note.startswith(("[STRATEGY PIVOT:", "[SCREEN DIAGNOSIS:")) and note not in lines:
+        for note in fallback_history[-4:]:
+            if note.startswith(
+                (
+                    "[STRATEGY PIVOT:",
+                    "[SCREEN DIAGNOSIS:",
+                    "[ASSESSOR VETO:",
+                    "[EVIDENCE GATE:",
+                    "[PLAN GATE:",
+                    "[BRAIN REPLAN:",
+                )
+            ) and note not in lines:
                 lines.append(note)
         return lines
 
