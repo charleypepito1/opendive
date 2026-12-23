@@ -302,6 +302,7 @@ class VisualActionExecutor:
                 log_diag(f"visual_step: step={step_idx} obs_ms={obs_ms:.0f} inf_ms={inf_ms:.0f} kb={len(frame_bytes)//1024} provider={outcome.provider} act={batch[0].action}")
                 recrop_used, zoom_used, cur_img, cur_bounds, post_click_settle, post_url_settle = 0, 0, base_img, captured.window_bounds, False, False
                 batch_prior_actions: list[str] = []
+                last_batch_click_xy: tuple[float, float] | None = None
 
                 for b_idx, raw_step in enumerate(batch):
                     step, active_transform = raw_step, transform
@@ -391,10 +392,11 @@ class VisualActionExecutor:
                                     break
 
                     end_xy = _v38.unmap_drag_end(step, active_transform)
-                    focus_xy = end_xy if (step.action == "drag" and end_xy is not None) else logical_xy
+                    pending_xy = logical_xy if logical_xy is not None else (last_batch_click_xy if step.action == "type" else None)
+                    focus_xy = end_xy if (step.action == "drag" and end_xy is not None) else pending_xy
                     target_bounds = ScreenRect(x=focus_xy[0] - 18.0, y=focus_xy[1] - 18.0, width=36.0, height=36.0) if focus_xy is not None else None
                     _v38.emit_action_animation(self._emit, step.action, bounds=target_bounds, logical_xy=focus_xy, arrow_from=logical_xy if step.action == "drag" else None, window_bounds=cur_bounds, label=(step.text or step.label or step.action) if step.action == "window_manage" else (step.label or step.text or step.action), direction=step.direction, target_id=f"vis-{step_idx}-{b_idx}", step_index=step_idx, total_steps=max_steps, dry_run=(mode == ExecutionMode.DRY_RUN))
-                    for early in (self._check_safety(step, probe=probe, step_idx=step_idx, mode=mode, human_approved=human_approved, history=history, target_bounds=target_bounds, logical_xy=logical_xy, end_xy=end_xy), self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)):
+                    for early in (self._check_safety(step, probe=probe, step_idx=step_idx, mode=mode, human_approved=human_approved, history=history, target_bounds=target_bounds, logical_xy=pending_xy, end_xy=end_xy), self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)):
                         if early is not None:
                             return early
 
@@ -464,6 +466,8 @@ class VisualActionExecutor:
                     if (diag := _va.build_screen_diagnosis_note(action=step.action, desc=desc, changed=step_changed or app_shifted, goal=goal, live_url=post_tab[1], live_title=post_tab[0])) is not None:
                         history.append(diag)
                     batch_prior_actions.append(step.action)
+                    if step.action in {"click", "double_click"} and logical_xy is not None:
+                        last_batch_click_xy = logical_xy
                     post_url_settle = post_url_settle or (step.action == "open_url")
                     prev_nav_action = prev_nav_action or (step.action in _NAV_ACTIONS)
                 if self.step_delay_s > 0 and step_idx < max_steps and not pivot_blocked:

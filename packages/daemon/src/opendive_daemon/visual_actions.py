@@ -95,6 +95,7 @@ def execute_visual_action(
             return (True, f"Typed {len(lines)} lines: '{preview}'")
         res = adapter.inject_text(text)
         if res.ok and step.submit:
+            time.sleep(0.05)
             _ve_fn("press_hotkey", press_hotkey)("enter")
         return (res.ok, f"Typed '{text[:40]}'" if res.ok else res.message)
     if act == "press":

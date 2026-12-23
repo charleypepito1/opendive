@@ -48,7 +48,7 @@ def test_brain_endpoint_skips_short_placeholder_and_uses_codex_astra(monkeypatch
     ep_valid_gem = bp.resolve_brain_endpoint(env={"GEMINI_PAID_API_KEY": "AIzaSyRealLongValidKey123456"})
     assert ep_valid_gem is not None
     assert ep_valid_gem.provider == "gemini"
-    assert ep_valid_gem.model == "gemini-helium"
+    assert ep_valid_gem.model == "gemini-3.5-flash"
     assert ep_valid_gem.wire_format == "gemini_native"
 
     assert DEFAULT_CODEX_VISION_MODEL == "gpt-6.3-astra"
@@ -68,6 +68,8 @@ def test_brain_endpoint_skips_short_placeholder_and_uses_codex_astra(monkeypatch
     # General structural complexity detection (zero hardcoded app names)
     assert bp.needs_brain_planning("open Parsec and connect to my PC")
     assert bp.needs_brain_planning("research how to export in DaVinci Resolve and do it")
+    # Quick 2-step familiar tasks skip extra pre-task Brain delay so Hands starts immediately
+    assert not bp.needs_brain_planning("open Discord and send hi to T")
     assert not bp.needs_brain_planning("open AnyDesk")
     assert not bp.needs_brain_planning("scroll down")
 
@@ -283,3 +285,79 @@ def test_task_queue_splitting_sequential_drain_and_abort() -> None:
     daemon.on_abort("user_stop")
     assert len(daemon.task_queue) == 0
     assert daemon.fsm.state == DaemonState.IDLE
+
+
+def test_discord_electron_ax_blackhole_falls_back_to_cgevent_and_red_batch_preserves_click_xy() -> None:
+    from opendive_os.macos_input import FocusedAXContext, inject_text_macos
+
+    class _DiscordSlateAX:
+        def __init__(self) -> None:
+            self.set_calls = 0
+
+        def is_trusted(self) -> bool:
+            return True
+
+        def get_focused_context(self) -> FocusedAXContext:
+            return FocusedAXContext(element=object(), pid=4242, role="AXTextArea", electron_enabled=True)
+
+        def is_attribute_settable(self, element: Any, attr_name: str) -> bool:
+            _ = (element, attr_name)
+            return True
+
+        def get_string_attribute(self, element: Any, attr_name: str) -> str | None:
+            _ = (element, attr_name)
+            return None  # Slate.js / contenteditable exposes no string AXValue
+
+        def set_string_attribute(self, element: Any, attr_name: str, value: str) -> bool:
+            _ = (element, attr_name, value)
+            self.set_calls += 1
+            return True
+
+        def release_element(self, element: Any) -> None:
+            _ = element
+
+    class _RecCG:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        def send_unicode_chunks(self, chunks: Any, *, chunk_delay_s: float = 0.0) -> bool:
+            _ = chunk_delay_s
+            self.sent.extend(s for s, _ in chunks)
+            return True
+
+    ax, cg = _DiscordSlateAX(), _RecCG()
+    res = inject_text_macos("hey T!", ax_backend=ax, cgevent_backend=cg, chunk_delay_s=0.0)
+    assert res.ok and res.data["tier"] == "3b_cgevent"
+    assert "".join(cg.sent) == "hey T!"
+    assert ax.set_calls == 0
+
+    # Compound batch [click(x, y), type(submit=True, x=None, y=None)] preserves click (x, y) in RED PendingDirectAction
+    class _BatchHands:
+        async def plan_visual_step(self, _goal: str, **_kw: Any) -> VisualPlanOutcome:
+            s1 = VisualPlanStep(action="click", x=500.0, y=750.0, label="Message input")
+            s2 = VisualPlanStep(action="type", text="hey T!", submit=True, label="Send message", is_destructive_ui=True)
+            return VisualPlanOutcome(step=s1, steps=(s1, s2), provider="gemini", model="gemini-helium", latency_ms=10.0)
+
+    def _capture(_rect: Any) -> CapturedWindow:
+        return CapturedWindow(image=Image.new("RGB", (640, 480), color=(24, 24, 24)), window_bounds=ScreenRect(x=0, y=0, width=640, height=480), backend="stub")
+
+    ex = VisualActionExecutor(
+        visual_planner=_BatchHands(),  # type: ignore[arg-type]
+        config=OpenDiveConfig(),
+        capture_fn=_capture,
+        action_runner=lambda _s, **_kw: (True, "clicked"),
+        batch_delay_s=0.0,
+        step_delay_s=0.0,
+    )
+    run_res = asyncio.run(
+        ex.run(
+            "send hey T",
+            ContextProbe(utterance="send hey T", active_app="Discord"),
+            mode=ExecutionMode.BACKGROUND,
+            max_steps=4,
+        )
+    )
+    assert run_res.status == "needs_confirmation"
+    assert run_res.pending_action is not None
+    assert run_res.pending_action.logical_xy is not None
+

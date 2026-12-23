@@ -289,6 +289,7 @@ def execute_pending_direct_action(
                     # without changing frontmostApplication; explicitly re-focus the verified target app.
                     if sys.platform == "darwin" and pending.probe.active_app and getattr(daemon.adapter, "_runner", "stub") is None:
                         restore_non_hud_focus(preferred_app=pending.probe.active_app)
+                        time.sleep(0.08)
                 loop = daemon.agent_loop
                 gbuffer = getattr(loop, "desktop_gbuffer", None) if loop is not None else None
                 ring = getattr(loop, "keyframe_ring", None) if loop is not None else None
@@ -313,6 +314,7 @@ def execute_pending_direct_action(
                     if not action.visual_step:
                         return (False, "missing_pending_step")
                     from opendive_daemon import visual_executor as _ve
+                    from opendive_daemon.diag_log import log_diag
 
                     vstep = VisualPlanStep.model_validate(action.visual_step)
                     ok_v, msg_v = await asyncio.to_thread(
@@ -323,6 +325,7 @@ def execute_pending_direct_action(
                         adapter=daemon.adapter,
                         abort_check=abort_fn,
                     )
+                    log_diag(f"red_exec: act={vstep.action} has_xy={action.logical_xy is not None} submit={vstep.submit} ok={ok_v}")
                     if ok_v and gbuffer is not None:
                         gbuffer.invalidate()
                     return (ok_v, msg_v)

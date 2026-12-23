@@ -153,7 +153,9 @@ def verify_ax_readback(
             return False, "redacted_unchanged", True
         return (True, "redacted_length_verified", False) if len(after_val) >= len(text) else (True, "redacted", False)
     if after_val is None:
-        return True, "readback_missing", False
+        # Electron/Chromium contenteditable fields (Discord Slate.js, Slack, web chat) often return
+        # kAXErrorSuccess on AXSelectedText while inserting zero characters and returning no AXValue.
+        return False, "readback_missing", True
     if replace:
         if after_val == text:
             return True, "verified", False
@@ -447,7 +449,7 @@ def inject_text_macos(
     is_secure = focused.is_secure if focused is not None else False
     before_val: str | None = None
     try:
-        if focused is not None:
+        if focused is not None and not (focused.electron_enabled and not replace):
             attr = "AXValue" if replace else "AXSelectedText"
             before_val = ax.get_string_attribute(focused.element, "AXValue")
             if ax.is_attribute_settable(focused.element, attr) and ax.set_string_attribute(focused.element, attr, text):

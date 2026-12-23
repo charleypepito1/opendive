@@ -28,14 +28,13 @@ from opendive_mcp import fast_vision as _fv
 from opendive_mcp.codex_app_server import CodexAppServerError, get_shared_codex_client
 from opendive_mcp.visual_planner import (
     DEFAULT_CODEX_ASTRA_MODEL,
-    DEFAULT_GEMINI_HELIUM_MODEL,
     VisionEndpoint,
     find_codex_binary,
 )
 from opendive_protocol.config import OpenDiveConfig
 from opendive_router.structured_router import scrub_secrets
 
-DEFAULT_GEMINI_BRAIN_MODEL = DEFAULT_GEMINI_HELIUM_MODEL
+DEFAULT_GEMINI_BRAIN_MODEL = "gemini-3.5-flash"
 DEFAULT_GEMINI_SEARCH_MODEL = "gemini-2.5-flash"
 DEFAULT_ANTHROPIC_BRAIN_MODEL = "claude-sonnet-4-6"
 DEFAULT_OPENAI_BRAIN_MODEL = DEFAULT_CODEX_ASTRA_MODEL
@@ -162,14 +161,24 @@ def is_complex_multi_action_goal(goal: str) -> bool:
     return bool(_COMPLEX_GOAL_RE.search(text))
 
 
+_DEEP_BRAIN_RE = re.compile(
+    r"\b(?:research|look\s+up|figure\s+out|find\s+out|how\s+to|how\s+do\s+you|"
+    r"connect\s+to|set\s+up|configure|install|compare|export|extract|list\s+all|"
+    r"give\s+me\s+a\s+list|put\s+them\s+in|write\s+them|summarize\s+all)\b",
+    re.I,
+)
+
+
 def needs_brain_planning(goal: str, *, multi_step: bool = False) -> bool:
-    """Return True when a goal benefits from Brain decomposition (skip trivial 1-click commands)."""
+    """Return True only when pre-task Brain planning earns its latency (unfamiliar/research/3+ step tasks)."""
     text = (goal or "").strip()
     if not text or text.startswith("[RETRY:"):
         return False
-    if multi_step or is_complex_multi_action_goal(text):
+    if _DEEP_BRAIN_RE.search(text):
         return True
-    return len(text.split()) >= 10
+    # Skip separate pre-task Brain call on quick 2-step familiar tasks (e.g. open Discord & reply);
+    # Hands (gemini-helium) starts immediately on Step 1, while Brain still helps on stuck replans.
+    return bool(multi_step and len(text.split()) >= 12)
 
 
 def needs_initial_research(goal: str) -> bool:
