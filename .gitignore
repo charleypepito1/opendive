@@ -21,6 +21,7 @@ macros.toml
 *.gguf
 *.bin
 !tests/fixtures/audio/*.json
+scripts/tiny_router/data/
 
 # Node / Tauri / Rust
 node_modules/
