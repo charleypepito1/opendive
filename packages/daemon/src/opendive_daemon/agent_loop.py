@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import shutil
 import threading
 import time
@@ -370,7 +371,7 @@ class LiveAgentLoop:
         if use_vision and v_planner is not None:
             eff_max_steps = max(self.max_steps, 28) if multi_step else max(self.max_steps, 14)
             active_brain = self._brain
-            if active_brain is None and not self._visual_planner_explicit and not self._planner_explicit:
+            if active_brain is None and os.environ.get("OPENDIVE_MULTI_AGENT_BRAIN", "").strip() == "1" and not self._visual_planner_explicit and not self._planner_explicit:
                 active_brain = self._brain = _br.maybe_build_brain(self.config)
             return await run_visual_task(
                 goal, probe, visual_planner=v_planner, config=self.config, mode=mode, max_steps=eff_max_steps,

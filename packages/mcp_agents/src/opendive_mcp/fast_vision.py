@@ -94,8 +94,8 @@ def build_gemini_vision_payload(
         gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
     elif is_gemini_next_gen_model(model):
         gen_cfg["maxOutputTokens"] = max(1024, int(max_output_tokens))
-        # Gemini 3.6/3.7/3.8 reject 'minimal' with HTTP 400; use 'low' for those families.
-        level = "low" if any(tok in low for tok in ("gemini-3.6", "gemini-3.7", "gemini-3.8")) else "minimal"
+        # Gemini 3.6/3.7/3.8 reject 'minimal' with HTTP 400; gemini-helium is both faster (~2.1s) and smarter on 'low'.
+        level = "low" if any(tok in low for tok in ("helium", "gemini-3.6", "gemini-3.7", "gemini-3.8")) else "minimal"
         gen_cfg["thinkingConfig"] = {"thinkingLevel": level}
         res_key = "low" if compact_dialog else media_resolution.strip().lower()
         gen_cfg["mediaResolution"] = _MEDIA_RES_MAP.get(res_key, "MEDIA_RESOLUTION_MEDIUM")

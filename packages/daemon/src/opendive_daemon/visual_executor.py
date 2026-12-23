@@ -279,7 +279,7 @@ class VisualActionExecutor:
                 state_token = _nc.capture_state_token(step_index=step_idx, adapter=self.adapter, fallback_app=probe.active_app or "", desktop_gbuffer=self.desktop_gbuffer, bounds=captured.window_bounds)
                 _v38.emit_action_animation(self._emit, "seeing", window_bounds=captured.window_bounds, label=probe.active_app or "screen", target_id="vis-seeing", step_index=step_idx, total_steps=max_steps)
                 fov = _v37.prepare_foveated_step_frame(base_img, captured, self.config, escalation=self.escalation, encode_fn=self._encode_frame) if total_turns == 1 else None
-                media_res: str | None = "low" if fov is not None else None
+                media_res: str | None = "low"
                 if fov is not None:
                     frame_bytes, image_mime, transform = fov
                 elif prefetched is not None:
@@ -464,7 +464,7 @@ class VisualActionExecutor:
                     if step.action in _POINTER_VERIFY_ACTIONS or step.action == "open_url" or (step.action == "press" and (("[RETRY:" in goal) or (b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"))):
                         has_trailing_done = b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"
                         if self.batch_delay_s > 0:
-                            await asyncio.sleep(max(self.batch_delay_s, 0.55) if step.action == "open_url" else (max(self.batch_delay_s, 0.16) if has_trailing_done else self.batch_delay_s))
+                            await asyncio.sleep(max(self.batch_delay_s, 0.55) if (step.action == "open_url" or (has_trailing_done and step.action in _RECROP_CLICK_ACTIONS)) else (max(self.batch_delay_s, 0.16) if has_trailing_done else self.batch_delay_s))
                         after_cap, after_img = self._capture_screen()
                         changed, major_jump, note = self._verify_and_record(before_img=cur_img, after_cap=after_cap, after_img=after_img, logical_xy=logical_xy, task_id=resolved_task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_used)
                         history[-1] = f"{history[-1]} {note}"
@@ -483,7 +483,9 @@ class VisualActionExecutor:
                         step_changed, step_major = changed, major_jump
                         if step.action in _RECROP_CLICK_ACTIONS:
                             post_click_settle = True
-                        if not changed and has_trailing_done:
+                        if has_trailing_done and (not changed or (self.brain is None and plan_tracker.is_multi_step and step.action in _RECROP_CLICK_ACTIONS and not major_jump)):
+                            if changed and not major_jump:
+                                history.append("[VERIFY: click caused only a small local change, not a page/video transition — inspect screen before done]")
                             step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=history[-1], changed=step_changed, major_jump=step_major, sig=step_sig)
                             break
                     elif b_idx + 1 < len(batch) and self.batch_delay_s > 0:
