@@ -373,27 +373,36 @@ class VisualActionExecutor:
                             pt = _vt.unmap_normalized_point(step.x, step.y, active_transform, strict_content_bounds=True)
                             logical_xy = (pt.x, pt.y)
                         except _vt.OutOfContentBoundsError as exc:
-                            self._record_oob(exc, resolved_task_id, epoch, step_idx, recrop_used)
-                            if recrop_used >= self.max_recrop_retries:
-                                history.append(f"Rejected out-of-content point ({exc.norm_x:.1f}, {exc.norm_y:.1f})")
-                                break
-                            recrop_used += 1
-                            if (veto := self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
-                                return veto
-                            try:
-                                step, active_transform = await self._request_native_recrop(goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform, history=history, reason_note="Previous point landed in letterbox padding; zoomed native 2x2 content quadrant.", window_bounds=cur_bounds)
-                            except Exception as exc_rec:
-                                return AgentRunResult(status="error", message=scrub_secrets(f"Visual planner failed during recrop: {exc_rec}"), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
-                            if (term := self._terminal_step_result(step, step_idx, history)) is not None:
-                                return term
-                            if step.x is not None and step.y is not None:
-                                try:
-                                    pt = _vt.unmap_normalized_point(step.x, step.y, active_transform, strict_content_bounds=True)
-                                    logical_xy = (pt.x, pt.y)
-                                except _vt.OutOfContentBoundsError as exc2:
-                                    self._record_oob(exc2, resolved_task_id, epoch, step_idx, recrop_used)
-                                    history.append(f"Rejected recropped out-of-content point ({exc2.norm_x:.1f}, {exc2.norm_y:.1f})")
+                            min_nx, min_ny, max_nx, max_ny = _vt.content_bounds_normalized(active_transform)
+                            dx_oob = max(0.0, min_nx - step.x, step.x - max_nx)
+                            dy_oob = max(0.0, min_ny - step.y, step.y - max_ny)
+                            if max(dx_oob, dy_oob) <= 30.0 and step.action in {"type", "click", "double_click"}:
+                                cx = min(max(step.x, min_nx + 1.0), max_nx - 1.0)
+                                cy = min(max(step.y, min_ny + 1.0), max_ny - 1.0)
+                                pt = _vt.unmap_normalized_point(cx, cy, active_transform, strict_content_bounds=True)
+                                logical_xy = (pt.x, pt.y)
+                            else:
+                                self._record_oob(exc, resolved_task_id, epoch, step_idx, recrop_used)
+                                if recrop_used >= self.max_recrop_retries:
+                                    history.append(f"Rejected out-of-content point ({exc.norm_x:.1f}, {exc.norm_y:.1f})")
                                     break
+                                recrop_used += 1
+                                if (veto := self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
+                                    return veto
+                                try:
+                                    step, active_transform = await self._request_native_recrop(goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform, history=history, reason_note="Previous point landed in letterbox padding; zoomed native 2x2 content quadrant.", window_bounds=cur_bounds)
+                                except Exception as exc_rec:
+                                    return AgentRunResult(status="error", message=scrub_secrets(f"Visual planner failed during recrop: {exc_rec}"), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
+                                if (term := self._terminal_step_result(step, step_idx, history)) is not None:
+                                    return term
+                                if step.x is not None and step.y is not None:
+                                    try:
+                                        pt = _vt.unmap_normalized_point(step.x, step.y, active_transform, strict_content_bounds=True)
+                                        logical_xy = (pt.x, pt.y)
+                                    except _vt.OutOfContentBoundsError as exc2:
+                                        self._record_oob(exc2, resolved_task_id, epoch, step_idx, recrop_used)
+                                        history.append(f"Rejected recropped out-of-content point ({exc2.norm_x:.1f}, {exc2.norm_y:.1f})")
+                                        break
 
                     end_xy = _v38.unmap_drag_end(step, active_transform)
                     pending_xy = logical_xy if logical_xy is not None else (last_batch_click_xy if step.action == "type" else None)

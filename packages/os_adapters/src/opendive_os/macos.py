@@ -234,6 +234,8 @@ class MacOSAdapter:
         self._app_dirs = tuple(app_dirs) if app_dirs is not None else None
         self._env = dict(env) if env is not None else None
         self._text_injector = text_injector
+        self._win_cache: tuple[float, ActiveWindowInfo] | None = None
+        self._osascript_backoff_until: float = 0.0
 
     def _run(
         self,
@@ -297,18 +299,36 @@ class MacOSAdapter:
         return "aqua"
 
     def get_active_window(self) -> ActiveWindowInfo:
-        """Query frontmost app, window title, and optional browser URL with zero-TCC AppKit fallback."""
+        """Query frontmost app, window title, and optional browser URL with 0.1 ms AppKit fast-path."""
         session = self.detect_session_type()
+        if self._runner is None:
+            now = time.monotonic()
+            fast_app = frontmost_macos_app_name()
+            if self._win_cache is not None and (now - self._win_cache[0]) <= 0.4 and self._win_cache[1].app_name == fast_app:
+                return self._win_cache[1]
+            if fast_app and now < self._osascript_backoff_until:
+                info = ActiveWindowInfo(os_name=self.os_name, session_type=session, app_name=fast_app)
+                self._win_cache = (now, info)
+                return info
         proc, err = self._run(["osascript", "-e", _ACTIVE_WINDOW_SCRIPT], timeout=1.0 if self._runner is not None else 0.35)
         if err is not None or proc is None or proc.returncode != 0:
-            return ActiveWindowInfo(os_name=self.os_name, session_type=session, app_name=frontmost_macos_app_name() if self._runner is None else "")
+            if self._runner is None:
+                self._osascript_backoff_until = time.monotonic() + 60.0
+            info = ActiveWindowInfo(os_name=self.os_name, session_type=session, app_name=frontmost_macos_app_name() if self._runner is None else "")
+            if self._runner is None:
+                self._win_cache = (time.monotonic(), info)
+            return info
         parts = proc.stdout.rstrip("\r\n").split(_FIELD_SEP)
         app_name = (parts[0].strip() if len(parts) >= 1 else "") or (frontmost_macos_app_name() if self._runner is None else "")
-        return ActiveWindowInfo(
-            os_name=self.os_name, session_type=session, app_name=app_name,
-            window_title=parts[1].strip() if len(parts) >= 2 else "",
-            url=(parts[2].strip() or None) if len(parts) >= 3 else None,
-        )
+        title = parts[1].strip() if len(parts) >= 2 else ""
+        url = (parts[2].strip() or None) if len(parts) >= 3 else None
+        if self._runner is None and not title and url is None:
+            # Automation TCC returned no title/URL; back off 230ms osascript calls and serve 0.1ms AppKit.
+            self._osascript_backoff_until = time.monotonic() + 60.0
+        info = ActiveWindowInfo(os_name=self.os_name, session_type=session, app_name=app_name, window_title=title, url=url)
+        if self._runner is None:
+            self._win_cache = (time.monotonic(), info)
+        return info
 
     def list_installed_apps(self) -> list[AppEntry]:
         """Scan macOS application directories and parse optional ``Info.plist`` metadata."""
