@@ -334,9 +334,17 @@ class VisualActionExecutor:
                         if z_step is None:
                             break
                         step = z_step
-                    if step.action == "done" and (ev_veto := plan_tracker.check_premature_batch_done(step_index=step_idx, max_steps=max_steps, prior_batch_actions=batch_prior_actions, reported_plan_step=step.plan_step) or step_ledger.check_done_evidence(step_index=step_idx, max_steps=max_steps) or await _br.maybe_assess_done(brain=self.brain, goal=goal, plan_tracker=plan_tracker, working_memory=working_memory, history=history, active_app=self._active_app_name() or probe.active_app or "", frame_bytes=frame_bytes, image_mime=image_mime, step_index=step_idx, max_steps=max_steps, state=brain_state, emit=self._emit)) is not None:
-                        history.append(ev_veto)
-                        break
+                    if step.action == "done":
+                        ev_veto = (
+                            plan_tracker.check_premature_batch_done(step_index=step_idx, max_steps=max_steps, prior_batch_actions=batch_prior_actions, reported_plan_step=step.plan_step)
+                            or step_ledger.check_done_evidence(step_index=step_idx, max_steps=max_steps)
+                        )
+                        if ev_veto is None:
+                            assess_bytes, assess_mime = (self._encode_frame(cur_img) if b_idx > 0 else (frame_bytes, image_mime))
+                            ev_veto = await _br.maybe_assess_done(brain=self.brain, goal=goal, plan_tracker=plan_tracker, working_memory=working_memory, history=history, active_app=self._active_app_name() or probe.active_app or "", frame_bytes=assess_bytes, image_mime=assess_mime, step_index=step_idx, max_steps=max_steps, state=brain_state, emit=self._emit)
+                        if ev_veto is not None:
+                            history.append(ev_veto)
+                            break
                     if (term := self._terminal_step_result(step, step_idx, history)) is not None:
                         return term
                     if (bf_batch := _v38.check_live_blindfold_and_purge(probe, config=self.config, adapter=self.adapter, keyframe_ring=self.keyframe_ring, desktop_gbuffer=self.desktop_gbuffer, visual_redactor=self.visual_redactor)[0]) is not None:

@@ -32,6 +32,7 @@ from opendive_daemon.speculative_capture import SpeculativeCaptureBuffer, captur
 from opendive_daemon.telemetry import LatencyLogger
 from opendive_daemon.verification import OutcomeLedger, WhylineLog
 from opendive_daemon.visual_executor import run_visual_task
+from opendive_mcp import brain_planner as _bp
 from opendive_mcp.ax_pruner import prune_ax_snapshot
 from opendive_mcp.cascading_vision import build_visual_planner_client
 from opendive_mcp.codex_app_server import close_all_codex_clients
@@ -332,7 +333,7 @@ class LiveAgentLoop:
             notes.extend(tm.find_relevant(utterance, app_id=probe.active_app or ""))
         goal = utterance if not notes else f"{utterance}\nApp notes: {'; '.join(notes)}"
         is_vision_retry = utterance.lstrip().startswith("[RETRY:")
-        multi_step = _fg.is_multi_step_goal(utterance)
+        multi_step = _fg.is_multi_step_goal(utterance) or _bp.is_complex_multi_action_goal(utterance)
 
         eff_filler = self._form_filler if (self._form_filler_explicit or (not (self._planner_explicit or self._visual_planner_explicit) and self._is_browser_probe(probe))) else None
         if not is_vision_retry and not multi_step:

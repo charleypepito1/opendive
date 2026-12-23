@@ -83,13 +83,18 @@ async def run_pretask_brain(
     if plan.research is not None and plan.research.provider != "unavailable":
         working_memory.add(f"Web research ({plan.research.query}): {plan.research.summary[:700]}", source_app="research")
 
-    # Run any read-only CLI inspections the Brain suggested up front (50ms local facts).
-    for cmd in plan.suggested_cli[:2]:
-        res = await asyncio.to_thread(_cli.run_safe_readonly_cli, cmd)
-        state.completed_cli.append(cmd)
-        if res.ok and res.output:
-            working_memory.add(f"CLI `{res.command}`: {res.output[:700]}", source_app="cli")
-            log_diag(f"brain_pre_cli: cmd={res.command!r} ok={res.ok} chars={len(res.output)}")
+    # Run Brain-suggested read-only CLI checks in parallel with a tight 1.5s cap so startup stays snappy.
+    if plan.suggested_cli:
+        cli_cmds = list(plan.suggested_cli[:2])
+        results = await asyncio.gather(
+            *(asyncio.to_thread(_cli.run_safe_readonly_cli, cmd, timeout_s=1.5) for cmd in cli_cmds),
+            return_exceptions=True,
+        )
+        for cmd, res in zip(cli_cmds, results, strict=False):
+            state.completed_cli.append(cmd)
+            if isinstance(res, _cli.SafeCliResult) and res.ok and res.output:
+                working_memory.add(f"CLI `{res.command}`: {res.output[:700]}", source_app="cli")
+                log_diag(f"brain_pre_cli: cmd={res.command!r} ok={res.ok} chars={len(res.output)}")
 
     if len(plan.subtasks) >= 2:
         return min(36, max(max_steps, len(plan.subtasks) * 5))

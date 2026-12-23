@@ -283,6 +283,7 @@ class CodexAppServerClient:
         timeout_s: float = 30.0,
         extra_input_items: Sequence[dict[str, Any]] | None = None,
         reasoning_effort: str | None = None,
+        use_action_tool: bool = True,
     ) -> str:
         """Execute one ephemeral turn with an optional inline base64 data-URL screenshot."""
         await self.start(timeout_s=min(20.0, timeout_s))
@@ -292,22 +293,23 @@ class CodexAppServerClient:
             turn_inputs.append({"type": "image", "url": f"data:{image_mime};base64,{b64}"})
         turn_inputs.append({"type": "text", "text": user_prompt, "text_elements": []})
 
-        thread_res = await self.request(
-            "thread/start",
-            {
-                "model": model,
-                "ephemeral": True,
-                "sandbox": "read-only",
-                "approvalPolicy": "never",
-                "developerInstructions": (
-                    f"{system_prompt}\n\n"
-                    f"Call `{TOOL_NAME}` once with your JSON response in `actions_json`, "
-                    "or reply directly with the JSON object. Never run shell or file tools."
-                ),
-                "dynamicTools": [TOOL_SPEC],
-            },
-            timeout_s=timeout_s,
+        dev_instructions = (
+            f"{system_prompt}\n\n"
+            f"Call `{TOOL_NAME}` once with your JSON response in `actions_json`, "
+            "or reply directly with the JSON object. Never run shell or file tools."
+            if use_action_tool
+            else f"{system_prompt}\n\nReply directly with the JSON object only. Never run shell or file tools."
         )
+        thread_params: dict[str, Any] = {
+            "model": model,
+            "ephemeral": True,
+            "sandbox": "read-only",
+            "approvalPolicy": "never",
+            "developerInstructions": dev_instructions,
+        }
+        if use_action_tool:
+            thread_params["dynamicTools"] = [TOOL_SPEC]
+        thread_res = await self.request("thread/start", thread_params, timeout_s=timeout_s)
         thread_obj = thread_res.get("thread") if isinstance(thread_res, dict) else None
         tid = str((thread_obj or {}).get("id") or (thread_res or {}).get("threadId") or "")
         if not tid:

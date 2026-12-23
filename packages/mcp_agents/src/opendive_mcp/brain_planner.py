@@ -47,15 +47,14 @@ _DDG_RESULT_RE = re.compile(
     re.S | re.I,
 )
 _COMPLEX_GOAL_RE = re.compile(
-    r"\b(?:and then|then|after that|research|look up|figure out how|find out how|"
-    r"connect to|set up|configure|install|compare|export|extract|list all|give me a list|"
-    r"put them in|write them|summarize|reply to|answer them|check my|anydesk|teamviewer|"
-    r"tailscale|obs|blender|steam|settings|terminal)\b",
+    r"\b(?:and\s+(?:then\s+)?(?:connect|check|open|click|type|write|put|send|answer|reply|read|list|find|search|save|export|set|configure|play|close|select)|"
+    r"then|after\s+that|research|look\s+up|figure\s+out|find\s+out|how\s+to|how\s+do\s+you|"
+    r"connect\s+to|set\s+up|configure|install|compare|export|extract|list\s+all|give\s+me\s+a\s+list|"
+    r"put\s+them\s+in|write\s+them|summarize|reply\s+to|answer\s+them)\b",
     re.I,
 )
 _RESEARCH_HINT_RE = re.compile(
-    r"\b(?:research|look up|how to|how do you|figure out|anydesk|teamviewer|obs|blender|"
-    r"ffmpeg|tailscale|wireguard|shortcut|hotkeys?|cli|command line|connect to)\b",
+    r"\b(?:research|look\s+up|how\s+to|how\s+do\s+you|figure\s+out|find\s+out\s+how)\b",
     re.I,
 )
 
@@ -66,12 +65,11 @@ _PLANNER_SYSTEM = (
     '{"needs_research": boolean, "research_query": string, "subtasks": string[], '
     '"suggested_cli": string[], "strategy": string}.\n'
     "Rules:\n"
-    "- subtasks: 2-8 concrete, verifiable milestones in execution order.\n"
-    "- Set needs_research=true with a crisp OS-specific research_query when the goal uses an "
-    "unfamiliar app, connection flow (e.g. AnyDesk, TeamViewer, OBS), or non-obvious UI/CLI.\n"
-    "- suggested_cli: optional read-only inspection commands (e.g. 'opendive:steam-games', "
-    "'opendive:installed-apps', 'which anydesk', 'ls ~/Desktop') that gather facts in 50ms "
-    "instead of clicking through GUIs.\n"
+    "- subtasks: 2-8 concise, verifiable milestones in execution order (<=140 chars each).\n"
+    "- Set needs_research=true with a crisp OS-specific research_query whenever the goal uses an "
+    "unfamiliar app, remote-connection flow, or non-obvious UI/CLI workflow.\n"
+    "- suggested_cli: optional fast read-only checks (prefer 'opendive:installed-apps <filter>', "
+    "'opendive:steam-games', 'which <tool>', 'ls <dir>', '<tool> --help'; avoid slow Spotlight 'mdfind').\n"
     "- strategy: 1-2 short sentences telling the Hands executor the smartest shortcut or pitfall to avoid."
 )
 
@@ -146,15 +144,30 @@ def is_usable_api_key(raw: str | None) -> bool:
     return len(cleaned) >= _MIN_API_KEY_LEN and "placeholder" not in cleaned.lower()
 
 
+def _trim_words(text: str, max_chars: int) -> str:
+    clean = " ".join((text or "").split())
+    if len(clean) <= max_chars:
+        return clean
+    cut = clean[: max_chars - 1].rsplit(" ", 1)[0].rstrip(",;:-")
+    return f"{cut}…" if cut else clean[:max_chars]
+
+
+def is_complex_multi_action_goal(goal: str) -> bool:
+    """Return True only for structurally multi-action/research/setup goals (not polite single commands)."""
+    text = (goal or "").strip()
+    if not text or text.startswith("[RETRY:"):
+        return False
+    return bool(_COMPLEX_GOAL_RE.search(text))
+
+
 def needs_brain_planning(goal: str, *, multi_step: bool = False) -> bool:
     """Return True when a goal benefits from Brain decomposition (skip trivial 1-click commands)."""
     text = (goal or "").strip()
     if not text or text.startswith("[RETRY:"):
         return False
-    if multi_step:
+    if multi_step or is_complex_multi_action_goal(text):
         return True
-    words = text.split()
-    return len(words) >= 8 or bool(_COMPLEX_GOAL_RE.search(text))
+    return len(text.split()) >= 10
 
 
 def needs_initial_research(goal: str) -> bool:
@@ -301,7 +314,7 @@ class BrainOrchestrator:
                 raw = await codex.run_visual_turn(
                     model=ep.model, system_prompt=system_prompt, user_prompt=user_prompt,
                     image_bytes=screenshot_bytes, image_mime=image_mime, timeout_s=self.timeout_s,
-                    reasoning_effort="medium",
+                    reasoning_effort="medium", use_action_tool=False,
                 )
                 return (raw, ep.provider, ep.model)
             except CodexAppServerError as exc:
@@ -421,12 +434,12 @@ class BrainOrchestrator:
             return None
 
         raw_steps = obj.get("subtasks")
-        subtasks = tuple(" ".join(str(s).split())[:100] for s in (raw_steps if isinstance(raw_steps, list) else ()) if str(s).strip())[:10]
+        subtasks = tuple(_trim_words(str(s), 180) for s in (raw_steps if isinstance(raw_steps, list) else ()) if str(s).strip())[:10]
         raw_cli = obj.get("suggested_cli")
-        cli_list = tuple(" ".join(str(c).split())[:120] for c in (raw_cli if isinstance(raw_cli, list) else ()) if str(c).strip())[:3]
+        cli_list = tuple(" ".join(str(c).split())[:140] for c in (raw_cli if isinstance(raw_cli, list) else ()) if str(c).strip())[:3]
         needs_res = bool(obj.get("needs_research"))
-        res_query = " ".join(str(obj.get("research_query") or "").split())[:180]
-        strategy = " ".join(str(obj.get("strategy") or "").split())[:260]
+        res_query = _trim_words(str(obj.get("research_query") or ""), 180)
+        strategy = _trim_words(str(obj.get("strategy") or ""), 280)
         research = initial_res
         if research is None and needs_res and res_query:
             research = await self.research_how_to(res_query, os_name=os_lbl)
@@ -500,6 +513,7 @@ __all__ = [
     "BrainTaskPlan",
     "ReplanAdvice",
     "ResearchResult",
+    "is_complex_multi_action_goal",
     "is_usable_api_key",
     "needs_brain_planning",
     "needs_initial_research",

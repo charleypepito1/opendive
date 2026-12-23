@@ -56,6 +56,21 @@ def test_brain_endpoint_skips_short_placeholder_and_uses_codex_astra(monkeypatch
     hands_ep = resolve_vision_planner_endpoint(env={}, probe_local=False)
     assert hands_ep is not None and hands_ep.model == "gpt-6.3-astra"
 
+    # When provider_order prefers gemini AND key is valid (>=20 chars), Hands picks gemini-helium over codex
+    cfg_gem = OpenDiveConfig()
+    cfg_gem = cfg_gem.model_copy(update={"router": cfg_gem.router.model_copy(update={"provider_order": ["gemini", "local_llama"]})})
+    hands_gem = resolve_vision_planner_endpoint(cfg_gem, env={"GEMINI_PAID_API_KEY": "AIzaSyRealLongValidKey123456"}, probe_local=False)
+    assert hands_gem is not None and hands_gem.provider == "gemini" and hands_gem.model == "gemini-helium"
+    # Short placeholder Gemini key cleanly falls back to Codex gpt-6.3-astra
+    hands_fallback = resolve_vision_planner_endpoint(cfg_gem, env={"GEMINI_PAID_API_KEY": "short123"}, probe_local=False)
+    assert hands_fallback is not None and hands_fallback.provider == "chatgpt" and hands_fallback.model == "gpt-6.3-astra"
+
+    # General structural complexity detection (zero hardcoded app names)
+    assert bp.needs_brain_planning("open Parsec and connect to my PC")
+    assert bp.needs_brain_planning("research how to export in DaVinci Resolve and do it")
+    assert not bp.needs_brain_planning("open AnyDesk")
+    assert not bp.needs_brain_planning("scroll down")
+
 
 def test_brain_research_gemini_grounding_and_ddg_fallback() -> None:
     seen_urls: list[str] = []

@@ -118,7 +118,7 @@ class MultiStepPlanTracker:
         return len(self.steps) >= 2
 
     def adopt_llm_plan(self, plan: Sequence[str] = (), active_step: int | None = None) -> None:
-        cleaned = tuple(" ".join(s.strip().split())[:90] for s in plan if s and s.strip())[:8]
+        cleaned = tuple(" ".join(s.strip().split())[:180] for s in plan if s and s.strip())[:10]
         if len(cleaned) >= 2:
             self.steps = cleaned
             self.llm_owned = True

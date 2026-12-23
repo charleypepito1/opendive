@@ -203,12 +203,16 @@ def resolve_vision_planner_endpoint(
 
     if key := source.get("OPENAI_API_KEY", "").strip():
         return VisionEndpoint("openai", fallback_override or (byom_m if byom_p == "openai" and byom_m else DEFAULT_OPENAI_VISION_MODEL), _byom.DEFAULT_OPENAI_URL, key, "openai")
+    gem_key = source.get("GEMINI_PAID_API_KEY", "").strip() or source.get("GEMINI_API_KEY", "").strip()
+    prefer_gemini = bool(cfg.router.provider_order) and cfg.router.provider_order[0].strip().lower() == "gemini"
+    if prefer_gemini and len(gem_key) >= 20 and "placeholder" not in gem_key.lower():
+        return _gemini_endpoint(fallback_override or (byom_m if byom_p == "gemini" and byom_m else DEFAULT_GEMINI_HELIUM_MODEL), gem_key)
     if (codex_bin := find_codex_binary()) is not None:
         return VisionEndpoint("chatgpt", fallback_override or (byom_m if byom_p in {"chatgpt", "codex"} and byom_m else DEFAULT_CODEX_VISION_MODEL), str(codex_bin), None, "codex_cli")
     if key := source.get("ANTHROPIC_API_KEY", "").strip():
         return VisionEndpoint("anthropic", fallback_override or (byom_m if byom_p == "anthropic" and byom_m else DEFAULT_ANTHROPIC_VISION_MODEL), _byom.DEFAULT_ANTHROPIC_URL, key, "anthropic")
-    if key := (source.get("GEMINI_PAID_API_KEY", "").strip() or source.get("GEMINI_API_KEY", "").strip()):
-        return _gemini_endpoint(fallback_override or (byom_m if byom_p == "gemini" and byom_m else DEFAULT_GEMINI_VISION_MODEL), key)
+    if gem_key:
+        return _gemini_endpoint(fallback_override or (byom_m if byom_p == "gemini" and byom_m else DEFAULT_GEMINI_VISION_MODEL), gem_key)
     if key := source.get("OPENROUTER_API_KEY", "").strip():
         return VisionEndpoint("openrouter", fallback_override or DEFAULT_OPENROUTER_VISION_MODEL, _byom.DEFAULT_OPENROUTER_URL, key, "openai")
 
