@@ -1,109 +1,89 @@
 // OpenDive macOS 100% RAM-only ScreenCaptureKit + Apple Vision OCR helper.
-// Captures the primary display into an in-memory CGImage, runs VNRecognizeTextRequest
-// strictly in RAM (zero temporary files on disk), and writes top-left logical JSON to stdout.
+// Supports one-shot (`<maxWords>`) and persistent `--serve` (stdin `<maxWords>\n`,
+// stdout `<u8 status><u32 be len><payload>`, clean exit on stdin EOF).
 
 import CoreGraphics
 import Foundation
 import ScreenCaptureKit
 import Vision
 
-private struct WordBox: Encodable {
-    let text: String
-    let x: Double
-    let y: Double
-    let width: Double
-    let height: Double
-}
-
-private struct OcrPayload: Encodable {
-    let width: Int
-    let height: Int
-    let words: [WordBox]
-}
+private struct WordBox: Encodable { let text: String; let x, y, width, height: Double }
+private struct OcrPayload: Encodable { let width, height: Int; let words: [WordBox] }
+private struct CachedDisplay { let filter: SCContentFilter; let width, height: Int }
 
 private func wordRanges(in text: String) -> [Range<String.Index>] {
     var ranges: [Range<String.Index>] = []
     var idx = text.startIndex
     while idx < text.endIndex {
-        while idx < text.endIndex && text[idx].isWhitespace {
-            idx = text.index(after: idx)
-        }
+        while idx < text.endIndex && text[idx].isWhitespace { idx = text.index(after: idx) }
         let start = idx
-        while idx < text.endIndex && !text[idx].isWhitespace {
-            idx = text.index(after: idx)
-        }
-        if start < idx {
-            ranges.append(start..<idx)
-        }
+        while idx < text.endIndex && !text[idx].isWhitespace { idx = text.index(after: idx) }
+        if start < idx { ranges.append(start..<idx) }
     }
     return ranges
 }
 
-private func toTopLeftWord(text: String, box: CGRect, displayW: Double, displayH: Double) -> WordBox {
-    WordBox(
-        text: text,
-        x: max(0.0, Double(box.minX) * displayW),
-        y: max(0.0, (1.0 - Double(box.maxY)) * displayH),
-        width: max(0.0, Double(box.width) * displayW),
-        height: max(0.0, Double(box.height) * displayH)
-    )
+private func toTopLeftWord(_ text: String, _ box: CGRect, _ dw: Double, _ dh: Double) -> WordBox {
+    WordBox(text: text, x: max(0.0, Double(box.minX) * dw), y: max(0.0, (1.0 - Double(box.maxY)) * dh),
+            width: max(0.0, Double(box.width) * dw), height: max(0.0, Double(box.height) * dh))
+}
+
+private func loadDisplay() async throws -> CachedDisplay {
+    let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+    guard let d = content.displays.first else { throw NSError(domain: "od", code: 3, userInfo: [NSLocalizedDescriptionKey: "macos_no_display"]) }
+    return CachedDisplay(filter: SCContentFilter(display: d, excludingWindows: []), width: max(1, d.width), height: max(1, d.height))
+}
+
+private func runOcr(_ disp: CachedDisplay, maxWords: Int) async throws -> Data {
+    let cfg = SCStreamConfiguration()
+    cfg.width = disp.width; cfg.height = disp.height; cfg.showsCursor = false
+    let image = try await SCScreenshotManager.captureImage(contentFilter: disp.filter, configuration: cfg)
+    let req = VNRecognizeTextRequest()
+    req.recognitionLevel = .fast; req.usesLanguageCorrection = false
+    try VNImageRequestHandler(cgImage: image, options: [:]).perform([req])
+    let (dw, dh) = (Double(disp.width), Double(disp.height))
+    var words: [WordBox] = []
+    for obs in req.results ?? [] where words.count < maxWords {
+        guard let cand = obs.topCandidates(1).first else { continue }
+        for r in wordRanges(in: cand.string) where words.count < maxWords {
+            let rect = (try? cand.boundingBox(for: r))?.boundingBox ?? obs.boundingBox
+            words.append(toTopLeftWord(String(cand.string[r]), rect, dw, dh))
+        }
+    }
+    return try JSONEncoder().encode(OcrPayload(width: disp.width, height: disp.height, words: words))
+}
+
+private func writeFrame(_ status: UInt8, _ payload: Data) {
+    var hdr = Data(capacity: 5); hdr.append(status)
+    var lenBE = UInt32(payload.count).bigEndian
+    withUnsafeBytes(of: &lenBE) { hdr.append(contentsOf: $0) }
+    FileHandle.standardOutput.write(hdr)
+    if !payload.isEmpty { FileHandle.standardOutput.write(payload) }
 }
 
 @main
 struct OpenDiveMacOcr {
     static func main() async {
         let args = CommandLine.arguments
+        if args.count > 1 && args[1] == "--serve" { await serve(); return }
         let maxWords = args.count > 1 ? min(2000, max(1, Int(args[1]) ?? 600)) : 600
+        if !CGPreflightScreenCaptureAccess() { fputs("macos_screen_recording_permission_off\n", stderr); exit(2) }
+        do { FileHandle.standardOutput.write(try await runOcr(try await loadDisplay(), maxWords: maxWords)) }
+        catch { fputs("macos_vision_ocr_failed: \(error.localizedDescription)\n", stderr); exit(6) }
+    }
 
-        if !CGPreflightScreenCaptureAccess() {
-            fputs("macos_screen_recording_permission_off\n", stderr)
-            exit(2)
-        }
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = content.displays.first else {
-                fputs("macos_no_display\n", stderr)
-                exit(3)
-            }
-            let displayW = max(1, display.width)
-            let displayH = max(1, display.height)
-            let filter = SCContentFilter(display: display, excludingWindows: [])
-            let cfg = SCStreamConfiguration()
-            cfg.width = displayW
-            cfg.height = displayH
-            cfg.showsCursor = false
-
-            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .fast
-            request.usesLanguageCorrection = false
-
-            let handler = VNImageRequestHandler(cgImage: image, options: [:])
-            try handler.perform([request])
-
-            let dw = Double(displayW)
-            let dh = Double(displayH)
-            var words: [WordBox] = []
-            for obs in request.results ?? [] {
-                if words.count >= maxWords { break }
-                guard let candidate = obs.topCandidates(1).first else { continue }
-                let fullText = candidate.string
-                let ranges = wordRanges(in: fullText)
-                if ranges.isEmpty { continue }
-                for range in ranges {
-                    if words.count >= maxWords { break }
-                    let token = String(fullText[range])
-                    let rect = (try? candidate.boundingBox(for: range))?.boundingBox ?? obs.boundingBox
-                    words.append(toTopLeftWord(text: token, box: rect, displayW: dw, displayH: dh))
-                }
-            }
-
-            let payload = OcrPayload(width: displayW, height: displayH, words: words)
-            let jsonData = try JSONEncoder().encode(payload)
-            FileHandle.standardOutput.write(jsonData)
-        } catch {
-            fputs("macos_vision_ocr_failed: \(error.localizedDescription)\n", stderr)
-            exit(6)
+    static func serve() async {
+        var cached: CachedDisplay? = nil
+        while let line = readLine(strippingNewline: true) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == "quit" { break }
+            if !CGPreflightScreenCaptureAccess() { cached = nil; writeFrame(0, Data("macos_screen_recording_permission_off".utf8)); continue }
+            let maxWords = min(2000, max(1, Int(trimmed) ?? 600))
+            do {
+                let d = try await (cached != nil ? cached! : loadDisplay()); cached = d
+                do { writeFrame(1, try await runOcr(d, maxWords: maxWords)) }
+                catch { let r = try await loadDisplay(); cached = r; writeFrame(1, try await runOcr(r, maxWords: maxWords)) }
+            } catch { cached = nil; writeFrame(0, Data("macos_vision_ocr_failed: \(error.localizedDescription)".utf8)) }
         }
     }
 }

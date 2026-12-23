@@ -40,32 +40,35 @@ mod macos {
         }
 
         fn request(&mut self, dim: u32, qual: f32) -> Result<Result<Vec<u8>, String>, String> {
-            let line = format!("{dim} {qual:.2}\n");
+            self.request_raw(&format!("{dim} {qual:.2}\n"))
+        }
+
+        fn request_raw(&mut self, line: &str) -> Result<Result<Vec<u8>, String>, String> {
             self.stdin
                 .write_all(line.as_bytes())
                 .and_then(|_| self.stdin.flush())
-                .map_err(|e| format!("macos_ram_capture_write_failed: {e}"))?;
+                .map_err(|e| format!("macos_ram_helper_write_failed: {e}"))?;
             let mut hdr = [0u8; 5];
             self.stdout
                 .read_exact(&mut hdr)
-                .map_err(|e| format!("macos_ram_capture_read_hdr_failed: {e}"))?;
+                .map_err(|e| format!("macos_ram_helper_read_hdr_failed: {e}"))?;
             let status = hdr[0];
             let len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
             if len > MAX_FRAME_BYTES {
-                return Err(format!("macos_ram_capture_frame_too_large: {len}"));
+                return Err(format!("macos_ram_helper_frame_too_large: {len}"));
             }
             let mut buf = vec![0u8; len];
             if len > 0 {
                 self.stdout
                     .read_exact(&mut buf)
-                    .map_err(|e| format!("macos_ram_capture_read_body_failed: {e}"))?;
+                    .map_err(|e| format!("macos_ram_helper_read_body_failed: {e}"))?;
             }
             if status == 1 && !buf.is_empty() {
                 Ok(Ok(buf))
             } else {
                 let err_msg = String::from_utf8_lossy(&buf).trim().to_string();
                 Ok(Err(if err_msg.is_empty() {
-                    "macos_ram_capture_failed".into()
+                    "macos_ram_helper_failed".into()
                 } else {
                     err_msg
                 }))
@@ -80,17 +83,36 @@ mod macos {
     }
 
     static WORKER: OnceLock<Mutex<Option<CaptureWorker>>> = OnceLock::new();
+    static OCR_WORKER: OnceLock<Mutex<Option<CaptureWorker>>> = OnceLock::new();
 
-    fn worker_lock() -> &'static Mutex<Option<CaptureWorker>> {
-        WORKER.get_or_init(|| Mutex::new(None))
-    }
+    fn worker_lock() -> &'static Mutex<Option<CaptureWorker>> { WORKER.get_or_init(|| Mutex::new(None)) }
+    fn ocr_lock() -> &'static Mutex<Option<CaptureWorker>> { OCR_WORKER.get_or_init(|| Mutex::new(None)) }
 
     pub fn shutdown_helper() {
-        if let Ok(mut guard) = worker_lock().lock() {
-            if let Some(w) = guard.take() {
-                w.shutdown();
+        for lock in [worker_lock(), ocr_lock()] {
+            if let Ok(mut guard) = lock.lock() {
+                if let Some(w) = guard.take() { w.shutdown(); }
             }
         }
+    }
+
+    pub fn request_ocr_json(helper_path: &Path, max_words: usize) -> Result<Vec<u8>, String> {
+        let mut guard = ocr_lock().lock().map_err(|_| "macos_ocr_lock_poisoned".to_string())?;
+        let req_line = format!("{max_words}\n");
+        for attempt in 0..2 {
+            if guard.is_none() { *guard = Some(CaptureWorker::spawn(helper_path)?); }
+            if let Some(w) = guard.as_mut() {
+                match w.request_raw(&req_line) {
+                    Ok(Ok(data)) => return Ok(data),
+                    Ok(Err(err)) => return Err(err),
+                    Err(io_err) => {
+                        if let Some(dead) = guard.take() { dead.shutdown(); }
+                        if attempt == 1 { return Err(io_err); }
+                    }
+                }
+            }
+        }
+        Err("macos_ram_ocr_failed".into())
     }
 
     fn request_jpeg(helper_path: &Path, dim: u32, qual: f32) -> Result<Vec<u8>, String> {
@@ -191,7 +213,7 @@ mod macos {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{capture_display_macos_ram, shutdown_helper};
+pub use macos::{capture_display_macos_ram, request_ocr_json, shutdown_helper};
 
 #[cfg(not(target_os = "macos"))]
 pub fn shutdown_helper() {}

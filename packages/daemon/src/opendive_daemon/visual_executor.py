@@ -13,6 +13,7 @@ from uuid import uuid4
 from PIL import Image
 
 from opendive_daemon import brain_runtime as _br
+from opendive_daemon import gbuffer_live as _gl
 from opendive_daemon import noca_controls as _nc
 from opendive_daemon import red_binding as _rb
 from opendive_daemon import v36_runtime_wiring as _v36
@@ -164,7 +165,7 @@ class VisualActionExecutor:
         return self._record_gate_veto(status="aborted", message=f"Aborted by actuator gate: {reason_str}", outcome=_ver.OutcomeCode.TARGET_STALE if is_stale else _ver.OutcomeCode.NO_PERMISSION, reason=_ver.WhylineReasonCode.EPOCH_STALE if is_stale else _ver.WhylineReasonCode.UNKNOWN, detail=reason_str, evidence={"gate_reason": reason_str}, task_id=task_id, epoch=epoch, step_idx=step_idx, history=history)
 
     def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", ""), prefer_escalation: bool = False) -> Any:
-        ax_ctx = _v37.format_v37_visual_context(self.adapter, self.desktop_gbuffer, self.escalation)
+        ax_ctx = _gl.format_gbuffer_for_vlm(self.adapter, self.desktop_gbuffer, self.escalation, transform=transform)
         pref_browser = _va.resolve_effective_browser().name
         header_lines = [f"Default Browser: {pref_browser}"] if pref_browser else []
         if browser_tab[0] or browser_tab[1]:
@@ -319,10 +320,18 @@ class VisualActionExecutor:
                     frame_bytes, image_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(padded, transform))
                 t_frames = _v36.select_temporal_frames_v36(self.keyframe_ring, goal) if total_turns == 1 else []
                 self.last_temporal_frames = t_frames if len(t_frames) >= 2 else self.last_temporal_frames
-                live_tab = await _va.fetch_live_browser_tab(self.browser_bridge, safety=self.config.safety, probe=probe)
+                live_app = state_token.active_app or probe.active_app
+                live_tab, _ = await asyncio.gather(
+                    _va.fetch_live_browser_tab(self.browser_bridge, safety=self.config.safety, probe=probe),
+                    _gl.refresh_gbuffer_for_visual_step(
+                        gbuffer=self.desktop_gbuffer, probe=probe, active_app=live_app or "",
+                        config=self.config, adapter=self.adapter, win_native_rpc=self.win_native_rpc,
+                        browser_bridge=self.browser_bridge,
+                        visual_redactor_ready=bool(self.visual_redactor is not None and getattr(self.visual_redactor, "ready", False)),
+                    ),
+                )
                 obs_ms, t_inf0 = (time.perf_counter() - t_step) * 1000.0, time.perf_counter()
                 try:
-                    live_app = state_token.active_app or probe.active_app
                     rendered_hist = plan_tracker.inject_into_history(step_ledger.render_history(history), working_memory=working_memory)
                     outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=rendered_hist, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res, browser_tab=live_tab, prefer_escalation=(consecutive_pivots > 0 or brain_state.veto_pending_action))
                 except Exception as exc:

@@ -8,7 +8,7 @@ import contextlib
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from PIL import Image
@@ -61,7 +61,7 @@ def _get_open_windows(adapter: OSAdapter | None) -> list[str]:
 def refresh_desktop_gbuffer(
     gbuffer: DesktopGBuffer, probe: ContextProbe, *, config: OpenDiveConfig, adapter: OSAdapter | None = None,
     win_native_rpc: WinNativeRpcClient | None = None, image: Image.Image | None = None,
-    window_bounds: ScreenRect | None = None, mog_marks: tuple[Any, ...] = (),
+    window_bounds: ScreenRect | None = None, dom_elements: Sequence[Any] = (), mog_marks: tuple[Any, ...] = (),
     quiescent: bool = True, visual_redactor_ready: bool = False,
 ) -> GBufferSnapshot:
     """Refresh ``DesktopGBuffer`` from open windows + UIA + 0-VRAM OS-native OCR in parallel."""
@@ -101,7 +101,7 @@ def refresh_desktop_gbuffer(
         uia_nodes, ocr_elements = (_fetch_uia() if want_uia else ()), (_fetch_ocr() if want_ocr else ())
     return gbuffer.update_from_sources(
         app_id=eff_probe.active_app or "", window_title=eff_probe.active_window_title or "", open_windows=open_windows,
-        uia_nodes=uia_nodes, ocr_elements=ocr_elements, mog_marks=mog_marks, quiescent=quiescent, expected_purge_gen=start_gen,
+        uia_nodes=uia_nodes, ocr_elements=ocr_elements, dom_elements=dom_elements, mog_marks=mog_marks, quiescent=quiescent, expected_purge_gen=start_gen,
     )
 
 
@@ -221,6 +221,7 @@ async def _execute_grounded_click(
 async def try_direct_hit_stage(
     utterance: str, probe: ContextProbe, *, gbuffer: DesktopGBuffer, resolver: DirectHitResolver,
     config: OpenDiveConfig, adapter: OSAdapter | None = None, win_native_rpc: WinNativeRpcClient | None = None,
+    dom_elements: Sequence[Any] = (),
     mode: ExecutionMode = ExecutionMode.BACKGROUND, human_approved: bool = False, emit: Callable[[Any], None] | None = None,
     before_img: Image.Image | None = None, before_bounds: ScreenRect | None = None,
     capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None, click_fn: Callable[..., Any] = click_point,
@@ -230,10 +231,10 @@ async def try_direct_hit_stage(
 ) -> tuple[AgentRunResult | None, EscalationDecision | None]:
     """Run 0 ms Direct-Hit, 0 ms spatial-anchor crop, and optional 0-image System-1 G-Buffer planning."""
     t0, active_probe, snap, now = time.perf_counter(), probe, gbuffer.snapshot(), time.monotonic()
-    can_refresh = refresh_fn is not None or win_native_rpc is not None or before_img is not None
+    can_refresh = refresh_fn is not None or win_native_rpc is not None or before_img is not None or bool(dom_elements)
 
     def _refresh(p: ContextProbe) -> GBufferSnapshot:
-        return refresh_fn(p) if refresh_fn is not None else refresh_desktop_gbuffer(gbuffer, p, config=config, adapter=adapter, win_native_rpc=win_native_rpc, image=before_img, window_bounds=before_bounds)
+        return refresh_fn(p) if refresh_fn is not None else refresh_desktop_gbuffer(gbuffer, p, config=config, adapter=adapter, win_native_rpc=win_native_rpc, image=before_img, window_bounds=before_bounds, dom_elements=dom_elements)
 
     intent = parse_direct_click_intent(utterance)
     if intent is None:

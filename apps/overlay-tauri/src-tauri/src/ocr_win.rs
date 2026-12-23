@@ -115,16 +115,14 @@ mod mac_impl {
             return ocr_err(BACKEND, "ocr_helper_missing", "opendive-macos-ocr helper missing from app bundle".into(), ms());
         };
         let max_words = req.max_words.unwrap_or(DEFAULT_OCR_MAX_WORDS).clamp(1, MAX_OCR_WORDS_CAP);
-        let out = match std::process::Command::new(&helper_path).arg(max_words.to_string()).output() {
-            Ok(o) => o,
-            Err(e) => return ocr_err(BACKEND, "ocr_failed", format!("macos_ram_ocr_spawn_failed: {e}"), ms()),
+        let raw_bytes = match crate::capture_macos::request_ocr_json(&helper_path, max_words) {
+            Ok(b) => b,
+            Err(err) => {
+                let reason = if err.contains("macos_screen_recording_permission_off") { "macos_screen_recording_permission_off" } else { "ocr_failed" };
+                return ocr_err(BACKEND, reason, err, ms());
+            }
         };
-        if !out.status.success() || out.stdout.is_empty() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let reason = if err.contains("macos_screen_recording_permission_off") { "macos_screen_recording_permission_off" } else { "ocr_failed" };
-            return ocr_err(BACKEND, reason, if err.is_empty() { "macos_ram_ocr_failed".into() } else { err }, ms());
-        }
-        let parsed: RawMacOcr = match serde_json::from_slice(&out.stdout) {
+        let parsed: RawMacOcr = match serde_json::from_slice(&raw_bytes) {
             Ok(p) => p,
             Err(e) => return ocr_err(BACKEND, "ocr_failed", format!("macos_ram_ocr_json_invalid: {e}"), ms()),
         };

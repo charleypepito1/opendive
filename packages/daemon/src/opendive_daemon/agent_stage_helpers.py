@@ -52,6 +52,15 @@ async def run_direct_hit_stage_for_loop(
         if getattr(loop, "speculative_capture", None) is not None:
             loop.speculative_capture.clear()
 
+    from opendive_daemon.gbuffer_live import fetch_live_dom_elements
+
+    dom_elems = await fetch_live_dom_elements(
+        getattr(loop, "browser_bridge", None),
+        active_app=active_probe.active_app or "",
+        safety=loop.config.safety,
+        probe=active_probe,
+        timeout_s=0.14,
+    )
     sys1 = loop._system1_planner or (
         v_planner if (use_vision and isinstance(v_planner, VisualPlannerClient)) else None
     )
@@ -63,6 +72,7 @@ async def run_direct_hit_stage_for_loop(
         config=loop.config,
         adapter=loop._adapter,
         win_native_rpc=loop.win_native_rpc,
+        dom_elements=dom_elems,
         mode=mode,
         human_approved=human_approved,
         emit=loop._emit,
