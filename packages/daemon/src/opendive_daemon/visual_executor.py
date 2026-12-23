@@ -345,6 +345,11 @@ class VisualActionExecutor:
                             or step_ledger.check_done_evidence(step_index=step_idx, max_steps=max_steps)
                         )
                         if ev_veto is None:
+                            if b_idx > 0 and self.brain is not None and self.batch_delay_s > 0:
+                                # Allow page/video navigation from the preceding click in this batch to finish rendering before Assessor checks.
+                                await asyncio.sleep(0.55)
+                                _settle_cap, cur_img = self._capture_screen()
+                                cur_bounds = _settle_cap.window_bounds
                             assess_bytes, assess_mime = (self._encode_frame(cur_img) if b_idx > 0 else (frame_bytes, image_mime))
                             assess = await _br.maybe_assess_done(brain=self.brain, goal=goal, plan_tracker=plan_tracker, working_memory=working_memory, history=history, active_app=self._active_app_name() or probe.active_app or "", frame_bytes=assess_bytes, image_mime=assess_mime, step_index=step_idx, max_steps=max_steps, state=brain_state, emit=self._emit)
                             if assess.unverified_message is not None:

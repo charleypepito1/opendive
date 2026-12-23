@@ -48,7 +48,7 @@ def test_brain_endpoint_skips_short_placeholder_and_uses_codex_astra(monkeypatch
     ep_valid_gem = bp.resolve_brain_endpoint(env={"GEMINI_PAID_API_KEY": "AIzaSyRealLongValidKey123456"})
     assert ep_valid_gem is not None
     assert ep_valid_gem.provider == "gemini"
-    assert ep_valid_gem.model == "gemini-3.5-flash"
+    assert ep_valid_gem.model == "gemini-helium"
     assert ep_valid_gem.wire_format == "gemini_native"
 
     assert DEFAULT_CODEX_VISION_MODEL == "gpt-6.3-astra"

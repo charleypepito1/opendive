@@ -34,7 +34,7 @@ from opendive_mcp.visual_planner import (
 from opendive_protocol.config import OpenDiveConfig
 from opendive_router.structured_router import scrub_secrets
 
-DEFAULT_GEMINI_BRAIN_MODEL = "gemini-3.5-flash"
+DEFAULT_GEMINI_BRAIN_MODEL = "gemini-helium"
 DEFAULT_GEMINI_SEARCH_MODEL = "gemini-2.5-flash"
 DEFAULT_ANTHROPIC_BRAIN_MODEL = "claude-sonnet-4-6"
 DEFAULT_OPENAI_BRAIN_MODEL = DEFAULT_CODEX_ASTRA_MODEL
@@ -71,7 +71,8 @@ _PLANNER_SYSTEM = (
     "- suggested_cli: optional fast read-only checks (prefer 'opendive:installed-apps <filter>', "
     "'opendive:steam-games', 'which <tool>', 'ls <dir>', '<tool> --help'; avoid slow Spotlight 'mdfind', "
     "and NEVER include shell redirects like '2>/dev/null', pipes '|', or '&&').\n"
-    "- strategy: 1-2 short sentences telling the Hands executor the smartest shortcut or pitfall to avoid."
+    "- strategy: 1-2 short sentences telling the Hands executor the smartest shortcut or pitfall to avoid "
+    "(prefer direct open_url for known sites/channels instead of typing URLs into page search bars)."
 )
 
 _ASSESSOR_SYSTEM = (
@@ -82,8 +83,13 @@ _ASSESSOR_SYSTEM = (
     '{"passed": boolean, "missing": string, "next_hint": string}.\n'
     "Rules:\n"
     "- passed=true ONLY if every part of the user's goal is visibly satisfied or confirmed in working memory.\n"
-    "- If any step was skipped, blocked by an error/popup, or left incomplete, set passed=false, "
-    "explain briefly in missing (<=140 chars), and give one concrete next_hint (<=160 chars)."
+    "- When the goal asked to open a specific item from a feed/channel/list (e.g. latest video, top result) "
+    "and the ledger confirms navigating to that source and clicking the target item, and the current screenshot "
+    "shows that item open/playing/loaded from the right creator or source, set passed=true — do NOT force "
+    "navigating back to the list just to re-check ordering.\n"
+    "- If any step was skipped, still on the list/search page instead of the opened target, blocked by an "
+    "error/popup, or left incomplete, set passed=false, explain briefly in missing (<=140 chars), and give "
+    "one concrete next_hint (<=160 chars)."
 )
 
 _REPLAN_SYSTEM = (
