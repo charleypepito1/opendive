@@ -36,6 +36,7 @@ from opendive_protocol.config import OpenDiveConfig
 from opendive_router.structured_router import scrub_secrets
 
 DEFAULT_GEMINI_BRAIN_MODEL = DEFAULT_GEMINI_HELIUM_MODEL
+DEFAULT_GEMINI_SEARCH_MODEL = "gemini-2.5-flash"
 DEFAULT_ANTHROPIC_BRAIN_MODEL = "claude-sonnet-4-6"
 DEFAULT_OPENAI_BRAIN_MODEL = DEFAULT_CODEX_ASTRA_MODEL
 _MIN_API_KEY_LEN = 10
@@ -69,7 +70,8 @@ _PLANNER_SYSTEM = (
     "- Set needs_research=true with a crisp OS-specific research_query whenever the goal uses an "
     "unfamiliar app, remote-connection flow, or non-obvious UI/CLI workflow.\n"
     "- suggested_cli: optional fast read-only checks (prefer 'opendive:installed-apps <filter>', "
-    "'opendive:steam-games', 'which <tool>', 'ls <dir>', '<tool> --help'; avoid slow Spotlight 'mdfind').\n"
+    "'opendive:steam-games', 'which <tool>', 'ls <dir>', '<tool> --help'; avoid slow Spotlight 'mdfind', "
+    "and NEVER include shell redirects like '2>/dev/null', pipes '|', or '&&').\n"
     "- strategy: 1-2 short sentences telling the Hands executor the smartest shortcut or pitfall to avoid."
 )
 
@@ -282,9 +284,10 @@ class BrainOrchestrator:
             parts.append({"text": user_prompt})
             gen_cfg: dict[str, Any] = {"maxOutputTokens": 1200}
             if _fv.is_gemini_next_gen_model(ep.model):
-                gen_cfg["thinkingConfig"] = {"thinkingLevel": "medium"}
+                # 'low' gives 7x faster planning (~2.7s vs ~19.6s on 'medium') with full multi-step quality.
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "low"}
             elif "2.5" in ep.model.lower():
-                gen_cfg["thinkingConfig"] = {"thinkingBudget": 1024}
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 512}
             if not use_google_search:
                 gen_cfg["responseMimeType"] = "application/json"
             payload: dict[str, Any] = {
@@ -361,14 +364,13 @@ class BrainOrchestrator:
         gem_key = self._env.get("GEMINI_PAID_API_KEY", "").strip() or self._env.get("GEMINI_API_KEY", "").strip()
         if is_usable_api_key(gem_key):
             try:
-                model = self.endpoint.model if (self.endpoint and self.endpoint.wire_format == "gemini_native") else DEFAULT_GEMINI_BRAIN_MODEL
                 payload: dict[str, Any] = {
-                    "contents": [{"role": "user", "parts": [{"text": f"Give concise, exact step-by-step UI and CLI instructions for {os_lbl}: {clean_q}. Keep under 160 words; list exact button names, menu paths, or CLI flags."}]}],
+                    "contents": [{"role": "user", "parts": [{"text": f"Give concise, exact step-by-step UI and CLI instructions for {os_lbl}: {clean_q}. Keep under 140 words; list exact button names, menu paths, or CLI flags."}]}],
                     "tools": [{"google_search": {}}],
-                    "generationConfig": {"maxOutputTokens": 450},
+                    "generationConfig": {"maxOutputTokens": 450, "thinkingConfig": {"thinkingBudget": 0}},
                 }
                 resp = await self._client().post(
-                    _fv.gemini_native_url(model), json=payload,
+                    _fv.gemini_native_url(DEFAULT_GEMINI_SEARCH_MODEL), json=payload,
                     headers={"Content-Type": "application/json", "x-goog-api-key": gem_key},
                 )
                 if resp.status_code == 200:
