@@ -167,10 +167,10 @@ function createHud(stage, client, timers = window) {
     callTauri("set_hud_clickthrough", { enabled: false });
   }
   function pulseTopClickthrough(event) {
-    if (state !== "EXECUTING" || Number(event?.bounds?.y ?? 9999) >= 140 || !["click", "ring", "box", "drag", "type"].includes(String(event?.style || "").toLowerCase())) return;
+    if (state !== "EXECUTING" || Number(event?.bounds?.y ?? 9999) >= 220 || !["click", "double_click", "right_click", "direct_hit", "ring", "box", "drag", "type", "focus"].includes(String(event?.style || "").toLowerCase())) return;
     if (clickthroughTimer != null) timers.clearTimeout(clickthroughTimer);
     callTauri("set_hud_focus", { focused: false }); callTauri("set_hud_clickthrough", { enabled: true });
-    clickthroughTimer = timers.setTimeout(() => { clickthroughTimer = null; callTauri("set_hud_clickthrough", { enabled: false }); }, 450);
+    clickthroughTimer = timers.setTimeout(() => { clickthroughTimer = null; callTauri("set_hud_clickthrough", { enabled: false }); }, 1800);
   }
 
   function clearConfirm() { timers.clearTimeout(countdownTimer); pending = null; }

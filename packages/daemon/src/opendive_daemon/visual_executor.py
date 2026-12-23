@@ -49,7 +49,34 @@ _POINTER_VERIFY_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "r
 _RECROP_CLICK_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click"})
 _NAV_ACTIONS: frozenset[str] = frozenset({"open_url", "focus_tab", "open_app", "focus_app", "window_manage"})
 _FOCUS_SHIFT_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "drag", "press", "type", "open_url", "focus_tab", "open_app", "focus_app", "window_manage"})
+_ENTER_KEYS: frozenset[str] = frozenset({"enter", "return"})
 _extract_question_options = _v38.extract_question_options
+
+
+def _resolve_enter_focus_xy(
+    step: VisualPlanStep, logical_xy: tuple[float, float] | None, typed_focus: list[tuple[float, float] | None], b_idx: int
+) -> tuple[float, float] | None:
+    if logical_xy is None and b_idx == 0 and typed_focus[0] is not None and step.action == "press" and (step.text or "").strip().lower() in _ENTER_KEYS:
+        return typed_focus[0]
+    return logical_xy
+
+
+def _should_verify_step_action(step: VisualPlanStep, goal: str, has_trailing_done: bool) -> bool:
+    if step.action in _POINTER_VERIFY_ACTIONS or step.action == "open_url":
+        return True
+    return step.action == "press" and ((step.text or "").strip().lower() in _ENTER_KEYS or "[RETRY:" in goal or has_trailing_done)
+
+
+def _record_enter_hint_and_typed_focus(
+    step: VisualPlanStep, logical_xy: tuple[float, float] | None, last_batch_click_xy: tuple[float, float] | None,
+    typed_focus: list[tuple[float, float] | None], changed: bool, history: list[str],
+) -> None:
+    if not changed and ((step.action == "type" and step.submit) or (step.action == "press" and (step.text or "").strip().lower() in _ENTER_KEYS)):
+        history.append("[ENTER DID NOT SUBMIT: re-click inside the search/URL input and press Enter, or click the visible Search/magnifying-glass/Go button directly!]")
+    if step.action == "type":
+        typed_focus[0] = logical_xy if logical_xy is not None else last_batch_click_xy
+    elif step.action in _NAV_ACTIONS:
+        typed_focus[0] = None
 
 
 class VisualActionExecutor:
@@ -239,6 +266,7 @@ class VisualActionExecutor:
         self.last_mog_marks, self.last_temporal_frames = (), []
         verified_major_clicks: dict[str, int] = {}
         last_verified_label, prev_step_was_major_click, prev_nav_action = "", False, False
+        typed_focus: list[tuple[float, float] | None] = [None]
         live_start = self._active_app_name()
         expected_app = (probe.active_app or "").strip() or (live_start if live_start and "opendive" not in live_start.lower() else "")
         open_wins: list[str] = []
@@ -419,6 +447,7 @@ class VisualActionExecutor:
                                         history.append(f"Rejected recropped out-of-content point ({exc2.norm_x:.1f}, {exc2.norm_y:.1f})")
                                         break
 
+                    logical_xy = _resolve_enter_focus_xy(step, logical_xy, typed_focus, b_idx)
                     end_xy = _v38.unmap_drag_end(step, active_transform)
                     pending_xy = logical_xy if logical_xy is not None else (last_batch_click_xy if step.action == "type" else None)
                     focus_xy = end_xy if (step.action == "drag" and end_xy is not None) else pending_xy
@@ -461,8 +490,8 @@ class VisualActionExecutor:
 
                     step_changed, step_major = False, False
                     step_sig = _nc.action_signature(step, logical_xy)
-                    if step.action in _POINTER_VERIFY_ACTIONS or step.action == "open_url" or (step.action == "press" and (("[RETRY:" in goal) or (b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"))):
-                        has_trailing_done = b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"
+                    has_trailing_done = b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"
+                    if _should_verify_step_action(step, goal, has_trailing_done):
                         if self.batch_delay_s > 0:
                             await asyncio.sleep(max(self.batch_delay_s, 0.55) if (step.action == "open_url" or (has_trailing_done and step.action in _RECROP_CLICK_ACTIONS)) else (max(self.batch_delay_s, 0.16) if has_trailing_done else self.batch_delay_s))
                         after_cap, after_img = self._capture_screen()
@@ -497,6 +526,7 @@ class VisualActionExecutor:
                     post_tab = await _va.fetch_live_browser_tab(self.browser_bridge, safety=self.config.safety, probe=probe) if (step.action in {"open_url", "type", "press"} or not (step_changed or app_shifted)) else ("", "")
                     if (diag := _va.build_screen_diagnosis_note(action=step.action, desc=desc, changed=step_changed or app_shifted, goal=goal, live_url=post_tab[1], live_title=post_tab[0])) is not None:
                         history.append(diag)
+                    _record_enter_hint_and_typed_focus(step, logical_xy, last_batch_click_xy, typed_focus, step_changed or app_shifted, history)
                     batch_prior_actions.append(step.action)
                     if step.action in {"click", "double_click"} and logical_xy is not None:
                         last_batch_click_xy = logical_xy

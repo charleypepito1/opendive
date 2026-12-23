@@ -286,6 +286,7 @@ class CompactStepLedger:
                 (
                     "[STRATEGY PIVOT:",
                     "[SCREEN DIAGNOSIS:",
+                    "[ENTER DID NOT SUBMIT:",
                     "[ASSESSOR VETO:",
                     "[EVIDENCE GATE:",
                     "[PLAN GATE:",

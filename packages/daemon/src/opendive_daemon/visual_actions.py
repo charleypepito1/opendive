@@ -95,10 +95,14 @@ def execute_visual_action(
             return (True, f"Typed {len(lines)} lines: '{preview}'")
         res = adapter.inject_text(text)
         if res.ok and step.submit:
-            time.sleep(0.05)
+            time.sleep(0.08)
             _ve_fn("press_hotkey", press_hotkey)("enter")
         return (res.ok, f"Typed '{text[:40]}'" if res.ok else res.message)
     if act == "press":
+        if logical_xy is not None:
+            if not (click_res := _ve_fn("click_point", click_point)(logical_xy[0], logical_xy[1])).ok:
+                return (False, click_res.message)
+            time.sleep(0.08)
         r = _ve_fn("press_hotkey", press_hotkey)(step.text or "")
         return (r.ok, r.message)
     if act == "scroll":

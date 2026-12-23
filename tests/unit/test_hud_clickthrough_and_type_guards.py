@@ -196,3 +196,61 @@ def test_consecutive_pivot_circuit_breaker_returns_ask_user_instead_of_spiraling
     # 2 failed runs + 3 blocked pivots = 5 calls total, NOT 18+ turns!
     assert planner.calls == 5
 
+
+def test_browser_ax_bypass_and_enter_refocuses_last_typed_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    from opendive_os.macos_input import FocusedAXContext, is_browser_process
+
+    assert is_browser_process("Brave Browser") is True
+    assert is_browser_process("Google Chrome") is True
+    assert is_browser_process("Notes") is False
+
+    # Browser search/URL inputs bypass Tier 3A AXSelectedText -> Tier 3B CGEvent so Enter works reliably.
+    ax = MagicMock()
+    ax.is_trusted.return_value = True
+    ax.get_focused_context.return_value = FocusedAXContext(element=object(), pid=123, role="AXTextField", browser_input=True)
+    cg = MagicMock()
+    cg.send_unicode_chunks.return_value = True
+    res = inject_text_macos("cyprien", ax_backend=ax, cgevent_backend=cg, chunk_delay_s=0.0)
+    assert res.ok and res.data.get("tier") == "3b_cgevent"
+    ax.set_string_attribute.assert_not_called()
+
+    # Split Step 1 type(x, y) -> Step 2 press('enter') with no xy automatically re-clicks last_typed_xy
+    # and emits an explicit search-button / re-focus hint if Enter causes no visual change.
+    static_img = Image.new("RGB", (640, 360), color=(35, 35, 35))
+    seen_histories: list[list[str]] = []
+    seen_runs: list[tuple[str, tuple[float, float] | None]] = []
+
+    class _SplitTypeThenEnterPlanner:
+        def __init__(self) -> None:
+            self.turn = 0
+
+        async def plan_visual_step(self, _goal: str, *, history: list[str], **_kw: Any) -> VisualPlanOutcome:
+            self.turn += 1
+            seen_histories.append(list(history))
+            if self.turn == 1:
+                step = VisualPlanStep(action="type", x=500.0, y=220.0, text="cyprien", submit=False, label="YouTube Search")
+            elif self.turn == 2:
+                step = VisualPlanStep(action="press", text="enter", label="Submit search")
+            else:
+                step = VisualPlanStep(action="done", text="Clicked search button")
+            return VisualPlanOutcome(step=step, steps=(step,), provider="gemini", model="gemini-helium", latency_ms=10.0)
+
+    def _run_action(step: VisualPlanStep, *, logical_xy: tuple[float, float] | None = None, **_kw: Any) -> tuple[bool, str]:
+        seen_runs.append((step.action, logical_xy))
+        return (True, f"{step.action} ok")
+
+    ex = VisualActionExecutor(
+        visual_planner=_SplitTypeThenEnterPlanner(),  # type: ignore[arg-type]
+        config=OpenDiveConfig(),
+        capture_fn=lambda _r: _vt.CapturedWindow(image=static_img, window_bounds=ScreenRect(x=0, y=0, width=640, height=360), backend="stub"),
+        action_runner=_run_action,
+        batch_delay_s=0.0,
+        step_delay_s=0.0,
+    )
+    out = asyncio.run(ex.run("search cyprien on youtube", ContextProbe(utterance="search cyprien", active_app="Brave Browser"), max_steps=6))
+    assert out.status == "ok"
+    assert seen_runs[0][0] == "type" and seen_runs[0][1] is not None
+    assert seen_runs[1] == ("press", seen_runs[0][1])
+    assert any("ENTER DID NOT SUBMIT" in line for line in seen_histories[2])
+
+

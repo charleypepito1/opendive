@@ -48,6 +48,10 @@ _ELECTRON_APP_NAMES: frozenset[str] = frozenset({
     "code", "code helper", "cursor", "discord", "electron", "figma", "linear",
     "microsoft teams", "notion", "obsidian", "slack", "spotify", "visual studio code", "whatsapp",
 })
+_BROWSER_APP_NAMES: frozenset[str] = frozenset({
+    "arc", "brave", "brave browser", "chrome", "chromium", "firefox",
+    "google chrome", "microsoft edge", "opera", "safari", "vivaldi", "zen", "zen browser",
+})
 _ELECTRON_AX_ENABLED_PIDS: set[int] = set()
 
 
@@ -61,6 +65,7 @@ class FocusedAXContext:
     subrole: str = ""
     is_secure: bool = False
     electron_enabled: bool = False
+    browser_input: bool = False
 
 
 class MacOSAXBackend(Protocol):
@@ -88,6 +93,17 @@ def bind_c_func(lib: Any, name: str, argtypes: list[Any], restype: Any = None) -
         fn.argtypes = argtypes
         fn.restype = restype
     return fn
+
+
+def is_browser_process(app_name: str = "", exe_path: str = "") -> bool:
+    """Return True if a process belongs to a web browser whose search/URL fields need real keyboard events."""
+    norm = app_name.strip().lower()
+    if norm in _BROWSER_APP_NAMES or any(norm.startswith(f"{name} ") for name in _BROWSER_APP_NAMES):
+        return True
+    if exe_path:
+        low_exe = exe_path.lower()
+        return any(f"/{name}.app/" in low_exe for name in _BROWSER_APP_NAMES)
+    return False
 
 
 def is_electron_process(app_name: str = "", exe_path: str = "") -> bool:
@@ -292,13 +308,18 @@ class _LiveMacOSAXBackend:
         app_el, focused = ctypes.c_void_p(0), ctypes.c_void_p(0)
         attr_app, attr_el = self._cfstr("AXFocusedApplication"), self._cfstr("AXFocusedUIElement")
         try:
-            pid, electron_enabled = 0, False
+            pid, electron_enabled, browser_input = 0, False, False
             if self._ax.AXUIElementCopyAttributeValue(sys_wide, attr_app, ctypes.byref(app_el)) == 0 and app_el.value:
                 self._set_timeout(app_el.value)
                 c_pid = ctypes.c_int32(0)
                 if self._ax.AXUIElementGetPid(app_el, ctypes.byref(c_pid)) == 0:
                     pid = int(c_pid.value)
                     electron_enabled = self._maybe_enable_electron_ax(app_el, pid)
+                    with contextlib.suppress(Exception):
+                        import psutil
+
+                        proc = psutil.Process(pid)
+                        browser_input = is_browser_process(proc.name(), proc.exe())
                 if self._ax.AXUIElementCopyAttributeValue(app_el, attr_el, ctypes.byref(focused)) != 0:
                     focused = ctypes.c_void_p(0)
             if not focused.value and (
@@ -315,6 +336,7 @@ class _LiveMacOSAXBackend:
                 subrole=subrole,
                 is_secure=(role == "AXSecureTextField" or subrole == "AXSecureTextField"),
                 electron_enabled=electron_enabled,
+                browser_input=browser_input,
             )
         finally:
             for ref in (attr_app, attr_el, app_el.value, sys_wide):
@@ -449,7 +471,7 @@ def inject_text_macos(
     is_secure = focused.is_secure if focused is not None else False
     before_val: str | None = None
     try:
-        if focused is not None and not (focused.electron_enabled and not replace):
+        if focused is not None and not ((focused.electron_enabled or focused.browser_input) and not replace):
             attr = "AXValue" if replace else "AXSelectedText"
             before_val = ax.get_string_attribute(focused.element, "AXValue")
             if ax.is_attribute_settable(focused.element, attr) and ax.set_string_attribute(focused.element, attr, text):

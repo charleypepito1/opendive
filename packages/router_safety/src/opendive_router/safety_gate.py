@@ -81,7 +81,7 @@ DESTRUCTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 MCP_DESTRUCTIVE_TARGET_RE: re.Pattern[str] = re.compile(
-    r"(?i)\b(?:submit|send|delete|erase|wipe|pay|publish|purchase|checkout|confirm\s+order|wire|remove\s+permanently)\b"
+    r"(?i)\b(?:submit(?!\s+(?:the\s+)?(?:search|query|url|address|navigation|lookup)\b)|send|delete|erase|wipe|pay|publish|purchase|checkout|confirm\s+order|wire|remove\s+permanently)\b"
 )
 CLIPBOARD_PASTE_RE: re.Pattern[str] = re.compile(r"(?i)^(?:cmd|command|ctrl|control|meta|super)\+v$")
 _SUBMIT_DESTRUCTIVE_RE: re.Pattern[str] = re.compile(
