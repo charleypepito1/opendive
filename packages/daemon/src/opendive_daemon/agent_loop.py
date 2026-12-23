@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from opendive_daemon import agent_stage_helpers as _ash
+from opendive_daemon import brain_runtime as _br
 from opendive_daemon import fastpath_guards as _fg
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v37_runtime_wiring as _v37
@@ -92,11 +93,13 @@ class LiveAgentLoop:
         mog_grounder: Any | None = None, learning_runtime: Any | None = None,
         desktop_gbuffer: DesktopGBuffer | None = None, direct_hit_resolver: DirectHitResolver | None = None,
         system1_planner: System1GroundedPlanner | None = None,
+        brain: Any | None = None,
         on_event: Callable[[Any], None] | None = None, max_steps: int = 12,
     ) -> None:
         self.config = config or OpenDiveConfig()
         self._planner, self._planner_explicit = planner, planner is not None
         self._visual_planner, self._visual_planner_explicit, self._adapter = visual_planner, visual_planner is not None, adapter
+        self._brain, self._brain_explicit = brain, brain is not None
         has_cloud_vision = visual_planner is not None or resolve_vision_planner_endpoint(self.config, probe_local=False) is not None
         self._form_filler, self._form_filler_explicit = (form_filler if form_filler is not None else CommandFormFiller(allow_cloud_fallback=not has_cloud_vision)), form_filler is not None
         self._ocu, self._playwright, self.browser_bridge = ocu_client, playwright_client, browser_bridge
@@ -209,6 +212,8 @@ class LiveAgentLoop:
         with contextlib.suppress(Exception):
             if self._visual_planner is not None:
                 await self._visual_planner.close()
+            if self._brain is not None and hasattr(self._brain, "close"):
+                await self._brain.close()
             await close_all_codex_clients()
         if self._ocu is not None and self._ocu_started:
             with contextlib.suppress(Exception):
@@ -362,14 +367,17 @@ class LiveAgentLoop:
                 return dh_res
 
         if use_vision and v_planner is not None:
-            eff_max_steps = max(self.max_steps, 18) if multi_step else self.max_steps
+            eff_max_steps = max(self.max_steps, 28) if multi_step else max(self.max_steps, 14)
+            active_brain = self._brain
+            if active_brain is None and not self._visual_planner_explicit and not self._planner_explicit:
+                active_brain = self._brain = _br.maybe_build_brain(self.config)
             return await run_visual_task(
                 goal, probe, visual_planner=v_planner, config=self.config, mode=mode, max_steps=eff_max_steps,
                 observe_fn=self.observe, adapter=self._adapter, change_gate=self.change_gate, telemetry=self.telemetry,
                 emit=self._emit, abort_check=abort_check, human_approved=human_approved, outcome_ledger=self.outcome_ledger,
                 whyline_log=self.whyline_log, win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture,
                 visual_redactor=self.visual_redactor, keyframe_ring=self.keyframe_ring, mog_grounder=self.mog_grounder,
-                desktop_gbuffer=self.desktop_gbuffer, escalation=v37_esc, browser_bridge=self.browser_bridge,
+                desktop_gbuffer=self.desktop_gbuffer, escalation=v37_esc, browser_bridge=self.browser_bridge, brain=active_brain,
             )
 
         planner = self._ensure_planner()

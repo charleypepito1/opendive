@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from PIL import Image
 
+from opendive_daemon import brain_runtime as _br
 from opendive_daemon import noca_controls as _nc
 from opendive_daemon import red_binding as _rb
 from opendive_daemon import v36_runtime_wiring as _v36
@@ -61,10 +62,10 @@ class VisualActionExecutor:
         capture_fn: Callable[[ScreenRect | None], _vt.CapturedWindow] | None = None, action_runner: Callable[..., tuple[bool, str]] | None = None,
         win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None,
         keyframe_ring: Any | None = None, mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None,
-        browser_bridge: Any | None = None, stencil_capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None, max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE,
+        browser_bridge: Any | None = None, brain: Any | None = None, stencil_capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None, max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE,
         batch_delay_s: float = 0.08, step_delay_s: float = 0.18,
     ) -> None:
-        self.visual_planner, self.config, self.adapter = visual_planner, config, adapter
+        self.visual_planner, self.config, self.adapter, self.brain = visual_planner, config, adapter, brain
         self.change_gate, self.telemetry, self._emit = change_gate or _vh.ChangeGate(), telemetry or LatencyLogger(None), emit or (lambda _evt: None)
         self.outcome_ledger, self.whyline_log = outcome_ledger if outcome_ledger is not None else _ver.OutcomeLedger(), whyline_log if whyline_log is not None else _ver.WhylineLog()
         self.epoch_guard, self.gate_check, self.win_native_rpc, self.speculative_capture, self.visual_redactor = epoch_guard, gate_check, win_native_rpc, speculative_capture, visual_redactor
@@ -230,12 +231,23 @@ class VisualActionExecutor:
         """Run a verified screenshot+Native-OS multi-step loop across any desktop or browser app."""
         _ = observe_fn
         resolved_task_id, history, step_ledger = task_id or f"vis-{uuid4().hex[:10]}", [], _nc.CompactStepLedger()
-        plan_tracker, working_memory = _nc.MultiStepPlanTracker.from_goal(goal), _nc.AgentWorkingMemory()
+        plan_tracker, working_memory, brain_state = _nc.MultiStepPlanTracker.from_goal(goal), _nc.AgentWorkingMemory(), _br.BrainSessionState()
         self.last_mog_marks, self.last_temporal_frames = (), []
         verified_major_clicks: dict[str, int] = {}
         last_verified_label, prev_step_was_major_click, prev_nav_action = "", False, False
         live_start = self._active_app_name()
         expected_app = (probe.active_app or "").strip() or (live_start if live_start and "opendive" not in live_start.lower() else "")
+        open_wins: list[str] = []
+        if self.adapter is not None and callable(lw := getattr(self.adapter, "list_open_windows", None)):
+            with contextlib.suppress(Exception):
+                raw_wins = lw()
+                if isinstance(raw_wins, list):
+                    open_wins = [str(w) for w in raw_wins[:12]]
+        max_steps = await _br.run_pretask_brain(
+            brain=self.brain, goal=goal, active_app=expected_app or probe.active_app or "",
+            open_windows=open_wins, plan_tracker=plan_tracker, working_memory=working_memory,
+            emit=self._emit, max_steps=max_steps, state=brain_state,
+        )
         restore_non_hud_focus()
         try:
             step_idx, total_turns, pivot_grants, max_pivot_grants, consecutive_pivots = 1, 0, 0, (4 if max_steps >= 4 else 0), 0
@@ -307,6 +319,14 @@ class VisualActionExecutor:
                         step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action="remember", label=step.label or "memo", outcome=desc, changed=True)
                         batch_prior_actions.append("remember")
                         continue
+                    if step.action == "research":
+                        await _br.execute_research_action(brain=self.brain, query=step.text or step.label or goal, state=brain_state, working_memory=working_memory, history=history, step_ledger=step_ledger, obs_id=state_token.state_id, step_index=step_idx, emit=self._emit, max_steps=max_steps)
+                        batch_prior_actions.append("research")
+                        break
+                    if step.action == "run_cli":
+                        await _br.execute_cli_action(command=step.text or step.label or "", state=brain_state, working_memory=working_memory, history=history, step_ledger=step_ledger, obs_id=state_token.state_id, step_index=step_idx, emit=self._emit, max_steps=max_steps)
+                        batch_prior_actions.append("run_cli")
+                        break
                     if step.action == "zoom":
                         z_step, active_transform, zoom_used, z_err = await _nc.handle_zoom_action(goal=goal, step=step, zoom_used=zoom_used, base_img=cur_img, active_transform=active_transform, window_bounds=cur_bounds or captured.window_bounds, canvas_size=self.config.vision.letterbox_size, encode_fn=self._encode_frame, plan_fn=self._plan_step, history=history, rendered_history=rendered_hist, active_app=self._active_app_name() or probe.active_app)
                         if z_err is not None:
@@ -314,7 +334,7 @@ class VisualActionExecutor:
                         if z_step is None:
                             break
                         step = z_step
-                    if step.action == "done" and (ev_veto := plan_tracker.check_premature_batch_done(step_index=step_idx, max_steps=max_steps, prior_batch_actions=batch_prior_actions, reported_plan_step=step.plan_step) or step_ledger.check_done_evidence(step_index=step_idx, max_steps=max_steps)) is not None:
+                    if step.action == "done" and (ev_veto := plan_tracker.check_premature_batch_done(step_index=step_idx, max_steps=max_steps, prior_batch_actions=batch_prior_actions, reported_plan_step=step.plan_step) or step_ledger.check_done_evidence(step_index=step_idx, max_steps=max_steps) or await _br.maybe_assess_done(brain=self.brain, goal=goal, plan_tracker=plan_tracker, working_memory=working_memory, history=history, active_app=self._active_app_name() or probe.active_app or "", frame_bytes=frame_bytes, image_mime=image_mime, step_index=step_idx, max_steps=max_steps, state=brain_state, emit=self._emit)) is not None:
                         history.append(ev_veto)
                         break
                     if (term := self._terminal_step_result(step, step_idx, history)) is not None:
@@ -376,6 +396,8 @@ class VisualActionExecutor:
                     if (pivot_msg := step_ledger.check_repeated_action_pivot(step, logical_xy)) is not None:
                         self._emit(_ev.StatusUpdateEvent(phase="thinking", detail="Trying a different approach…", step_index=step_idx, total_steps=max_steps))
                         history.append(pivot_msg)
+                        if (replan_note := await _br.maybe_replan_stuck(brain=self.brain, goal=goal, working_memory=working_memory, history=history, active_app=self._active_app_name() or probe.active_app or "", frame_bytes=frame_bytes, image_mime=image_mime, step_index=step_idx, max_steps=max_steps, state=brain_state, emit=self._emit)) is not None:
+                            history.append(replan_note)
                         pivot_blocked = True
                         break
                     if logical_xy is not None and (sv := _v37.verify_visual_click_stencil(cur_img, logical_xy, action=step.action, window_bounds=cur_bounds, config=self.config, win_native_rpc=self.win_native_rpc, capture_fn=self._stencil_capture_fn)) is not None and not sv.passed:
@@ -474,13 +496,13 @@ async def run_visual_task(
     outcome_ledger: _ver.OutcomeLedger | None = None, whyline_log: _ver.WhylineLog | None = None, epoch_guard: Callable[[], bool] | None = None,
     gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None, win_native_rpc: WinNativeRpcClient | None = None,
     speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None, keyframe_ring: Any | None = None,
-    mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None, browser_bridge: Any | None = None, task_id: str | None = None, epoch: int = 0,
+    mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None, browser_bridge: Any | None = None, brain: Any | None = None, task_id: str | None = None, epoch: int = 0,
 ) -> AgentRunResult:
     """Run a universal screenshot+AX multi-step loop across any desktop or browser app."""
     return await VisualActionExecutor(
         visual_planner=visual_planner, config=config, adapter=adapter, change_gate=change_gate, telemetry=telemetry, emit=emit, outcome_ledger=outcome_ledger,
         whyline_log=whyline_log, epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc, speculative_capture=speculative_capture,
-        visual_redactor=visual_redactor, keyframe_ring=keyframe_ring, mog_grounder=mog_grounder, desktop_gbuffer=desktop_gbuffer, escalation=escalation, browser_bridge=browser_bridge,
+        visual_redactor=visual_redactor, keyframe_ring=keyframe_ring, mog_grounder=mog_grounder, desktop_gbuffer=desktop_gbuffer, escalation=escalation, browser_bridge=browser_bridge, brain=brain,
     ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch)
 
 

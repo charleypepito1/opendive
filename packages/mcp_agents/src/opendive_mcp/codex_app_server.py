@@ -278,15 +278,19 @@ class CodexAppServerClient:
         model: str,
         system_prompt: str,
         user_prompt: str,
-        image_bytes: bytes,
+        image_bytes: bytes | None = None,
         image_mime: str = "image/jpeg",
         timeout_s: float = 30.0,
         extra_input_items: Sequence[dict[str, Any]] | None = None,
+        reasoning_effort: str | None = None,
     ) -> str:
-        """Execute one ephemeral visual turn with an inline base64 data-URL screenshot."""
+        """Execute one ephemeral turn with an optional inline base64 data-URL screenshot."""
         await self.start(timeout_s=min(20.0, timeout_s))
-        b64 = base64.b64encode(image_bytes).decode("ascii")
-        data_url = f"data:{image_mime};base64,{b64}"
+        turn_inputs: list[dict[str, Any]] = list(extra_input_items or ())
+        if image_bytes is not None:
+            b64 = base64.b64encode(image_bytes).decode("ascii")
+            turn_inputs.append({"type": "image", "url": f"data:{image_mime};base64,{b64}"})
+        turn_inputs.append({"type": "text", "text": user_prompt, "text_elements": []})
 
         thread_res = await self.request(
             "thread/start",
@@ -319,12 +323,8 @@ class CodexAppServerClient:
                 "turn/start",
                 {
                     "threadId": tid,
-                    "reasoningEffort": codex_reasoning_effort_for(model),
-                    "input": [
-                        *(extra_input_items or ()),
-                        {"type": "image", "url": data_url},
-                        {"type": "text", "text": user_prompt, "text_elements": []},
-                    ],
+                    "reasoningEffort": reasoning_effort or codex_reasoning_effort_for(model),
+                    "input": turn_inputs,
                 },
                 timeout_s=timeout_s,
             )

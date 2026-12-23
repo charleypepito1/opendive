@@ -35,7 +35,7 @@ _NAV_DEFER_DONE_ACTIONS: frozenset[str] = frozenset(
     {"open_url", "open_app", "focus_app", "focus_tab"}
 )
 SELF_EVIDENT_ACTIONS: frozenset[str] = frozenset(
-    {"move", "open_app", "focus_app", "focus_tab", "window_manage", "read_clipboard", "remember", "scroll", "slow_scroll"}
+    {"move", "open_app", "focus_app", "focus_tab", "window_manage", "read_clipboard", "remember", "research", "run_cli", "scroll", "slow_scroll"}
 )
 
 

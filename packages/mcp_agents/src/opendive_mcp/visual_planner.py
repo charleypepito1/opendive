@@ -35,7 +35,7 @@ from opendive_protocol.events import StrictProtocolModel
 from opendive_router.structured_router import scrub_secrets
 
 DEFAULT_OPENAI_VISION_MODEL = "gpt-6.1-terra"
-DEFAULT_CODEX_VISION_MODEL = "gpt-6.1-terra"
+DEFAULT_CODEX_VISION_MODEL = "gpt-6.3-astra"
 DEFAULT_CODEX_ASTRA_MODEL = "gpt-6.3-astra"
 DEFAULT_ANTHROPIC_VISION_MODEL = "claude-haiku-5.5"
 DEFAULT_GEMINI_ESCALATION_MODEL = _fv.DEFAULT_GEMINI_ESCALATION_MODEL
@@ -46,7 +46,8 @@ TOP_VISION_CHOICES: tuple[str, ...] = ("gemini:gemini-helium", "codex:gpt-6.3-as
 
 VisualActionKind = Literal[
     "click", "double_click", "right_click", "drag", "move", "zoom", "type", "press", "scroll", "slow_scroll",
-    "open_url", "focus_tab", "open_app", "focus_app", "window_manage", "read_clipboard", "remember", "wait", "ask_user", "done",
+    "open_url", "focus_tab", "open_app", "focus_app", "window_manage", "read_clipboard", "remember",
+    "research", "run_cli", "wait", "ask_user", "done",
 ]
 
 _VISION_MODEL_HINTS: tuple[str, ...] = (
@@ -61,7 +62,7 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "Choose the best next action (or a short JSON array of up to 4 predictable compound actions, "
     "such as click search box -> type query -> press enter) to accomplish the user's goal. "
     "Respond ONLY with a JSON object or JSON array of objects:\n"
-    '{"action": "click|double_click|right_click|drag|move|zoom|type|press|scroll|slow_scroll|open_url|focus_tab|open_app|focus_app|window_manage|read_clipboard|remember|wait|ask_user|done", '
+    '{"action": "click|double_click|right_click|drag|move|zoom|type|press|scroll|slow_scroll|open_url|focus_tab|open_app|focus_app|window_manage|read_clipboard|remember|research|run_cli|wait|ask_user|done", '
     '"x": number|null, "y": number|null, "end_x": number|null, "end_y": number|null, "target_ref": string|null, '
     '"text": string|null, "direction": "down"|"up"|null, "amount": integer|null, '
     '"submit": boolean, "label": string, "reasoning": string, "is_destructive_ui": boolean, "options": string[], '
@@ -84,6 +85,7 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "- For 'move the pointer/cursor to ...' without clicking, use action='move' with (x, y) and emit a 2-step batch [{\"action\": \"move\", \"x\": ..., \"y\": ..., \"label\": \"...\"}, {\"action\": \"done\", \"text\": \"Moved pointer ...\"}] so it finishes immediately.\n"
     "- For clicking and dragging (selecting text, dragging sliders/scrubbers, moving files/cards, resizing), use action='drag' with start (x, y) and destination (end_x, end_y) in [0, 1000].\n"
     "- If a small icon or crowded button (e.g. tiny '...' menu, close dot, toolbar glyph) is hard to hit accurately, emit action='zoom' with center (x, y) (or box (x, y) to (end_x, end_y)) to inspect a sharp local crop of the same screenshot before clicking.\n"
+    "- RESEARCH & SAFE CLI TOOLS: If you don't know how an app/UI/shortcut works (e.g. AnyDesk connection flow, OBS setup), emit action='research' with text='<concise how-to query>' to look it up first. To gather local facts in 50ms instead of scrolling GUIs (e.g. list Steam games, check installed apps, inspect files/CLI --help), emit action='run_cli' with text='opendive:steam-games' | 'opendive:installed-apps [filter]' | safe read-only command (ls, which, mdfind, head, git status, <tool> --help).\n"
     "- When asking a clarifying question (action='ask_user'), keep text crisp and short (1 sentence) and populate \"options\": [\"Option 1\", \"Option 2\", ...] with 2-4 short clickable/speakable choices.\n"
     "- Set is_destructive_ui=true for send, delete, purchase, pay, submit, publish, or security actions.\n"
     "- DESKTOP APP & WINDOW CONTROL: Check the active app and 'Open desktop windows' BEFORE clicking or launching. If the user names another app/game (e.g. 'open Balatro', 'click Play on GeForce NOW') and it is ALREADY listed in 'Open desktop windows' — OR an 'already running' error dialog is visible — NEVER launch it again (do NOT use Spotlight or click Play again!): dismiss any error dialog (Escape/OK) and emit action='focus_app' with the exact running app name, or emit action='done' if it is already open. Never click random/unrelated Dock or Taskbar icons when unsure — emit action='ask_user' instead. To minimize/maximize/close/tile a window (active or named, e.g. 'minimize PowerShell'), emit a 2-step batch [{\"action\": \"window_manage\", \"text\": \"minimize|maximize|close|tile_left|tile_right\", \"label\": \"<Window Name or empty>\"}, {\"action\": \"done\", \"text\": \"...\"}].\n"
