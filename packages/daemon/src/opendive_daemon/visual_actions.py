@@ -143,7 +143,7 @@ async def fetch_live_browser_tab(browser_bridge: Any | None, *, safety: Any, pro
     if browser_bridge is None or not getattr(browser_bridge, "is_connected", False):
         return ("", "")
     with contextlib.suppress(Exception):
-        res = await browser_bridge.call("get_active_tab", {}, timeout_s=0.45, safety=safety, probe=probe)
+        res = await browser_bridge.call("get_active_tab", {}, timeout_s=0.20, safety=safety, probe=probe)
         if isinstance(res, dict):
             return (str(res.get("title") or "").strip(), str(res.get("url") or "").strip())
     return ("", "")
@@ -180,7 +180,7 @@ async def execute_open_url_turbo(
             return (True, f"Opened {target_url} in {pref.name}")
     if browser_bridge is not None and getattr(browser_bridge, "is_connected", False):
         with contextlib.suppress(Exception):
-            res = await browser_bridge.call("open_url", {"url": target_url}, timeout_s=2.0, safety=safety, probe=probe)
+            res = await browser_bridge.call("open_url", {"url": target_url}, timeout_s=0.75, safety=safety, probe=probe)
             if isinstance(res, dict) and res.get("ok") is not False:
                 await asyncio.to_thread(_focus_opened_browser, adapter, pref)
                 _ve_fn("log_diag", log_diag)("visual_open_url: ok=True via=browser_bridge")
@@ -188,7 +188,7 @@ async def execute_open_url_turbo(
     if adapter is None:
         return (False, "Missing OSAdapter")
     r = await asyncio.to_thread(adapter.open_url, target_url)
-    if r.ok:
+    if r.ok and sys.platform != "darwin":
         await asyncio.to_thread(_focus_opened_browser, adapter, pref)
     _ve_fn("log_diag", log_diag)(f"visual_open_url: ok={r.ok}")
     return (r.ok, f"Opened {target_url}" if r.ok else r.message)

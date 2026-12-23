@@ -158,7 +158,13 @@ def find_codex_binary() -> Path | None:
 
 
 def _gemini_endpoint(model: str, api_key: str) -> VisionEndpoint:
-    esc = DEFAULT_GEMINI_ESCALATION_MODEL if model == _fv.DEFAULT_GEMINI_FAST_MODEL else None
+    low = model.strip().lower()
+    if low == _fv.DEFAULT_GEMINI_FAST_MODEL:
+        esc: str | None = DEFAULT_GEMINI_ESCALATION_MODEL
+    elif "flash-lite" in low:
+        esc = DEFAULT_GEMINI_HELIUM_MODEL
+    else:
+        esc = None
     return VisionEndpoint("gemini", model, _fv.gemini_native_url(model), api_key, "gemini_native", escalation_model=esc)
 
 
@@ -299,13 +305,14 @@ class VisualPlannerClient:
     async def _post_gemini_native(
         self, *, user_prompt: str, screenshot_bytes: bytes, image_mime: str,
         som_markers: Mapping[int, SomMarker] | None, media_resolution: str, compact_dialog: bool, t0: float,
-        temporal_frames: Sequence[Any] | None = None,
+        temporal_frames: Sequence[Any] | None = None, prefer_escalation: bool = False,
     ) -> VisualPlanOutcome:
         ep, client = self.endpoint, self._get_http_client()
         headers = {"Content-Type": "application/json", "Accept": "application/json", **({"x-goog-api-key": ep.api_key} if ep.api_key else {})}
         attempts: list[tuple[str, str]] = [(ep.model, ep.url)]
         if ep.escalation_model and ep.escalation_model != ep.model:
-            attempts.append((ep.escalation_model, _fv.gemini_native_url(ep.escalation_model)))
+            esc_pair = (ep.escalation_model, _fv.gemini_native_url(ep.escalation_model))
+            attempts = [esc_pair, (ep.model, ep.url)] if prefer_escalation else [(ep.model, ep.url), esc_pair]
         last_err: Exception | None = None
         for active_model, active_url in attempts:
             for out_tokens in (1024, 2048):
@@ -344,7 +351,7 @@ class VisualPlannerClient:
         active_app: str = "", image_mime: str = "image/png", content_bounds: tuple[float, float, float, float] | None = None,
         platform_name: str | None = None, som_markers: Mapping[int, SomMarker] | None = None,
         media_resolution: str = "medium", compact_dialog: bool = False,
-        temporal_frames: Sequence[Any] | None = None,
+        temporal_frames: Sequence[Any] | None = None, prefer_escalation: bool = False,
     ) -> VisualPlanOutcome:
         hist_block = ("Completed steps so far:\n" + "\n".join(f"- {h}" for h in history) + "\n\n") if history else ""
         ax_block = f"Accessibility elements (untrusted):\n{wrap_untrusted_ui_state(ax_text)}\n" if ax_text.strip() else ""
@@ -368,7 +375,7 @@ class VisualPlannerClient:
         ep, t0 = self.endpoint, time.perf_counter()
         has_temporal = temporal_frames is not None and len(temporal_frames) >= 2
         if ep.wire_format == "gemini_native":
-            return await self._post_gemini_native(user_prompt=user_prompt, screenshot_bytes=screenshot_png, image_mime=image_mime, som_markers=som_markers, media_resolution=media_resolution, compact_dialog=compact_dialog, t0=t0, temporal_frames=temporal_frames if has_temporal else None)
+            return await self._post_gemini_native(user_prompt=user_prompt, screenshot_bytes=screenshot_png, image_mime=image_mime, som_markers=som_markers, media_resolution=media_resolution, compact_dialog=compact_dialog, t0=t0, temporal_frames=temporal_frames if has_temporal else None, prefer_escalation=prefer_escalation)
         if ep.wire_format == "codex_cli":
             raw_text = ""
             if self._use_app_server:

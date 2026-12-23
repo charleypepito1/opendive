@@ -357,7 +357,10 @@ async def run_ws_server_loop(
             t_cmd.add_done_callback(bg_tasks.discard)
         elif isinstance(event, ev.ConfirmDecisionEvent):
             if audio_runner_ref[0] is not None:
-                await asyncio.to_thread(audio_runner_ref[0].sync_confirm_mic, False)
+                # Close confirm mic asynchronously so clicking "Yes, do it" executes immediately (~0ms vs 2s stall).
+                t_mic = asyncio.create_task(asyncio.to_thread(audio_runner_ref[0].sync_confirm_mic, False))
+                bg_tasks.add(t_mic)
+                t_mic.add_done_callback(bg_tasks.discard)
             await asyncio.to_thread(daemon.confirm_red, event.action_id, approved=(event.decision == "approve"))
             broadcast_runtime_settings()
         elif isinstance(event, ev.AbortRequestEvent):

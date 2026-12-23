@@ -129,7 +129,7 @@ async def test_no_trailing_step_delay_sleep_on_final_step(monkeypatch: pytest.Mo
         max_recrop_retries=0, batch_delay_s=0.0, step_delay_s=0.18,
     )
     res = await ex.run("two clicks", ContextProbe(utterance="two clicks", active_app="App"), max_steps=2)
-    assert res.status == "max_steps_exhausted" and sleeps == [0.42]
+    assert res.status == "max_steps_exhausted" and sleeps == [0.18]
 
 
 @pytest.mark.asyncio

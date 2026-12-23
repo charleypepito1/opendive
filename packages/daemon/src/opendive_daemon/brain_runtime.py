@@ -83,11 +83,11 @@ async def run_pretask_brain(
     if plan.research is not None and plan.research.provider != "unavailable":
         working_memory.add(f"Web research ({plan.research.query}): {plan.research.summary[:700]}", source_app="research")
 
-    # Run Brain-suggested read-only CLI checks in parallel with a tight 1.5s cap so startup stays snappy.
+    # Run Brain-suggested read-only CLI checks in parallel with a tight 0.6s cap so startup stays snappy.
     if plan.suggested_cli:
         cli_cmds = list(plan.suggested_cli[:2])
         results = await asyncio.gather(
-            *(asyncio.to_thread(_cli.run_safe_readonly_cli, cmd, timeout_s=1.5) for cmd in cli_cmds),
+            *(asyncio.to_thread(_cli.run_safe_readonly_cli, cmd, timeout_s=0.6) for cmd in cli_cmds),
             return_exceptions=True,
         )
         for cmd, res in zip(cli_cmds, results, strict=False):

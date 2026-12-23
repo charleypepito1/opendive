@@ -63,7 +63,7 @@ class VisualActionExecutor:
         win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None,
         keyframe_ring: Any | None = None, mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None,
         browser_bridge: Any | None = None, brain: Any | None = None, stencil_capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None, max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE,
-        batch_delay_s: float = 0.08, step_delay_s: float = 0.18,
+        batch_delay_s: float = 0.05, step_delay_s: float = 0.08,
     ) -> None:
         self.visual_planner, self.config, self.adapter, self.brain = visual_planner, config, adapter, brain
         self.change_gate, self.telemetry, self._emit = change_gate or _vh.ChangeGate(), telemetry or LatencyLogger(None), emit or (lambda _evt: None)
@@ -73,12 +73,14 @@ class VisualActionExecutor:
         self.last_mog_marks, self.last_temporal_frames = (), []
         self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _va.execute_visual_action
         self.max_recrop_retries, self.roi_size, self.batch_delay_s, self.step_delay_s = max(0, int(max_recrop_retries)), max(16, int(roi_size)), max(0.0, float(batch_delay_s)), max(0.0, float(step_delay_s))
-        self._supports_content_bounds = self._supports_temporal_frames = self._supports_media_resolution = False
+        self._supports_content_bounds = self._supports_temporal_frames = self._supports_media_resolution = self._supports_prefer_escalation = False
         with contextlib.suppress(TypeError, ValueError):
             fn = getattr(visual_planner, "plan_visual_step", None)
             params = inspect.signature(fn).parameters if callable(fn) else {}
             has_vk = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
-            self._supports_content_bounds, self._supports_temporal_frames, self._supports_media_resolution = ("content_bounds" in params or has_vk, "temporal_frames" in params or has_vk, "media_resolution" in params or has_vk)
+            self._supports_content_bounds, self._supports_temporal_frames, self._supports_media_resolution, self._supports_prefer_escalation = (
+                "content_bounds" in params or has_vk, "temporal_frames" in params or has_vk, "media_resolution" in params or has_vk, "prefer_escalation" in params or has_vk,
+            )
 
     def _active_app_name(self) -> str:
         with contextlib.suppress(Exception):
@@ -134,7 +136,7 @@ class VisualActionExecutor:
         is_stale = "epoch" in reason_str or "stale" in reason_str
         return self._record_gate_veto(status="aborted", message=f"Aborted by actuator gate: {reason_str}", outcome=_ver.OutcomeCode.TARGET_STALE if is_stale else _ver.OutcomeCode.NO_PERMISSION, reason=_ver.WhylineReasonCode.EPOCH_STALE if is_stale else _ver.WhylineReasonCode.UNKNOWN, detail=reason_str, evidence={"gate_reason": reason_str}, task_id=task_id, epoch=epoch, step_idx=step_idx, history=history)
 
-    def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", "")) -> Any:
+    def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", ""), prefer_escalation: bool = False) -> Any:
         ax_ctx = _v37.format_v37_visual_context(self.adapter, self.desktop_gbuffer, self.escalation)
         pref_browser = _va.resolve_effective_browser().name
         header_lines = [f"Default Browser: {pref_browser}"] if pref_browser else []
@@ -147,6 +149,8 @@ class VisualActionExecutor:
             kw["content_bounds"] = _vt.content_bounds_normalized(transform)
         if media_resolution is not None and self._supports_media_resolution:
             kw["media_resolution"] = media_resolution
+        if prefer_escalation and self._supports_prefer_escalation:
+            kw["prefer_escalation"] = True
         if temporal_frames and len(temporal_frames) >= 2:
             kw["temporal_frames" if self._supports_temporal_frames else "history"] = temporal_frames if self._supports_temporal_frames else [f"[Temporal context: {len(temporal_frames)} keyframes]", *kw["history"]]
         return self.visual_planner.plan_visual_step(goal, **kw)
@@ -155,7 +159,7 @@ class VisualActionExecutor:
         rx, ry, aligned_tx = _v38.realign_recrop_transform(base_img, norm_x, norm_y, transform, window_bounds=window_bounds, canvas_size=self.config.vision.letterbox_size)
         zoom_canvas, zoom_tx = _vt.crop_zoom_quadrant(base_img, rx, ry, aligned_tx)
         zoom_bytes, zoom_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(zoom_canvas, zoom_tx))
-        outcome = await self._plan_step(goal, frame_bytes=zoom_bytes, history=[*history, reason_note], active_app=probe.active_app, image_mime=zoom_mime, transform=zoom_tx)
+        outcome = await self._plan_step(goal, frame_bytes=zoom_bytes, history=[*history, reason_note], active_app=probe.active_app, image_mime=zoom_mime, transform=zoom_tx, prefer_escalation=True)
         return (outcome.steps[0] if outcome.steps else outcome.step, zoom_tx)
 
     def _verify_and_record(self, *, before_img: Image.Image, after_cap: _vt.CapturedWindow, after_img: Image.Image, logical_xy: tuple[float, float] | None, task_id: str, epoch: int, step_idx: int, recrop_attempt: int) -> tuple[bool, bool, str]:
@@ -290,9 +294,9 @@ class VisualActionExecutor:
                 live_tab = await _va.fetch_live_browser_tab(self.browser_bridge, safety=self.config.safety, probe=probe)
                 obs_ms, t_inf0 = (time.perf_counter() - t_step) * 1000.0, time.perf_counter()
                 try:
-                    live_app = self._active_app_name() or probe.active_app
+                    live_app = state_token.active_app or probe.active_app
                     rendered_hist = plan_tracker.inject_into_history(step_ledger.render_history(history), working_memory=working_memory)
-                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=rendered_hist, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res, browser_tab=live_tab)
+                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=rendered_hist, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res, browser_tab=live_tab, prefer_escalation=(consecutive_pivots > 0))
                 except Exception as exc:
                     return AgentRunResult(status="error", message=format_friendly_error(scrub_secrets(f"Visual planner failed: {exc}")), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 inf_ms = (time.perf_counter() - t_inf0) * 1000.0
@@ -436,7 +440,7 @@ class VisualActionExecutor:
                     if step.action in _POINTER_VERIFY_ACTIONS or step.action == "open_url" or (step.action == "press" and (("[RETRY:" in goal) or (b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"))):
                         has_trailing_done = b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"
                         if self.batch_delay_s > 0:
-                            await asyncio.sleep(max(self.batch_delay_s, 0.9) if step.action == "open_url" else (max(self.batch_delay_s, 0.25) if has_trailing_done else self.batch_delay_s))
+                            await asyncio.sleep(max(self.batch_delay_s, 0.55) if step.action == "open_url" else (max(self.batch_delay_s, 0.16) if has_trailing_done else self.batch_delay_s))
                         after_cap, after_img = self._capture_screen()
                         changed, major_jump, note = self._verify_and_record(before_img=cur_img, after_cap=after_cap, after_img=after_img, logical_xy=logical_xy, task_id=resolved_task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_used)
                         history[-1] = f"{history[-1]} {note}"
@@ -471,7 +475,7 @@ class VisualActionExecutor:
                     post_url_settle = post_url_settle or (step.action == "open_url")
                     prev_nav_action = prev_nav_action or (step.action in _NAV_ACTIONS)
                 if self.step_delay_s > 0 and step_idx < max_steps and not pivot_blocked:
-                    settle = max(self.step_delay_s, 1.1) if post_url_settle else (max(self.step_delay_s, 0.65) if prev_nav_action else (max(self.step_delay_s, 0.42) if post_click_settle else self.step_delay_s))
+                    settle = max(self.step_delay_s, 0.25) if post_url_settle else (max(self.step_delay_s, 0.32) if prev_nav_action else (max(self.step_delay_s, 0.18) if post_click_settle else self.step_delay_s))
                     await asyncio.sleep(settle)
                 if step_may_shift and (post_app := self._active_app_name()) and "opendive" not in post_app.lower() and (prev_nav_action or (step_pre_app and post_app.lower() != step_pre_app.lower())):
                     expected_app = post_app

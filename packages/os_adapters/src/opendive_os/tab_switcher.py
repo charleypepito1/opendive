@@ -470,34 +470,40 @@ def activate_macos_running_app(
 
 
 def surface_macos_browser(bundle_id: str | None = None) -> None:
-    """Bring the default macOS browser to the front and unminimize any minimized window (zero osascript hang)."""
+    """Bring the default macOS browser to the front in ~15 ms (only spawns ``open -b`` if window is hidden/closed)."""
     if sys.platform != "darwin":
         return
     bid = (bundle_id or resolve_default_browser_bundle_id()).strip()
     if not bid or any(ch in bid for ch in ('"', "\\", "\n", "\r", "\x00")):
         return
+    with contextlib.suppress(TypeError):
+        if activate_macos_running_app(bundle_id=bid, require_visible_window=True) is not None:
+            return
     real_bid = activate_macos_running_app(bundle_id=bid) or bid
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        subprocess.run(["open", "-b", real_bid], capture_output=True, text=True, check=False, timeout=2.0)
+        subprocess.run(["open", "-b", real_bid], capture_output=True, text=True, check=False, timeout=1.5)
     activate_macos_running_app(bundle_id=real_bid)
 
 
 def surface_macos_app(app_name: str) -> None:
-    """Activate and unminimize a macOS app via zero-TCC AppKit + ``open -b/-a``."""
+    """Activate a macOS app in ~15 ms via AppKit, falling back to ``open -b/-a`` only if no visible window exists."""
     if sys.platform != "darwin":
         return
     cleaned = app_name.strip()
     if not cleaned or any(ch in cleaned for ch in ('"', "\\", "\n", "\r", "\x00")):
         return
     stem = Path(cleaned).stem if cleaned.lower().endswith(".app") else cleaned
+    with contextlib.suppress(TypeError):
+        if activate_macos_running_app(app_name=stem, require_visible_window=True) is not None:
+            return
     real_id = activate_macos_running_app(app_name=stem)
     if real_id and "." in real_id:
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            subprocess.run(["open", "-b", real_id], capture_output=True, text=True, check=False, timeout=2.0)
+            subprocess.run(["open", "-b", real_id], capture_output=True, text=True, check=False, timeout=1.5)
         activate_macos_running_app(bundle_id=real_id)
     elif not cleaned.startswith("~") and "/" not in cleaned:
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            subprocess.run(["open", "-a", cleaned], capture_output=True, text=True, check=False, timeout=2.0)
+            subprocess.run(["open", "-a", cleaned], capture_output=True, text=True, check=False, timeout=1.5)
         activate_macos_running_app(app_name=stem)
 
 
