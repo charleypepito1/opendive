@@ -61,8 +61,14 @@ async def run_direct_hit_stage_for_loop(
         probe=active_probe,
         timeout_s=0.14,
     )
-    sys1 = loop._system1_planner or (
-        v_planner if (use_vision and isinstance(v_planner, VisualPlannerClient)) else None
+    tiny_router = getattr(loop, "tiny_router", None)
+    use_tiny_router = tiny_router is not None and getattr(tiny_router, "enabled", False)
+    # When local tiny router is active (and no explicit System-1 planner was injected), skip redundant
+    # cloud System-1 inside Direct-Hit so literal Direct-Hit (<20ms) -> local TinyRouter (~250ms, $0) -> Vision!
+    sys1 = (
+        loop._system1_planner
+        if loop._system1_planner is not None
+        else (None if use_tiny_router else (v_planner if (use_vision and isinstance(v_planner, VisualPlannerClient)) else None))
     )
     dh_res, v37_esc = await _v37.try_direct_hit_stage(
         utterance,
@@ -79,6 +85,25 @@ async def run_direct_hit_stage_for_loop(
         system1_planner=sys1,
         on_focus_changed=_on_focus_changed,
     )
+    if dh_res is not None:
+        return (dh_res, v37_esc, active_probe)
+
+    if use_tiny_router and tiny_router is not None:
+        snap = loop.desktop_gbuffer.snapshot()
+        tr_res = await tiny_router.try_route_and_execute(
+            utterance,
+            active_probe,
+            gbuffer=loop.desktop_gbuffer,
+            snap=snap,
+            config=loop.config,
+            adapter=loop._adapter,
+            win_native_rpc=loop.win_native_rpc,
+            mode=mode,
+            emit=loop._emit,
+        )
+        if tr_res is not None:
+            return (tr_res, None, active_probe)
+
     return (dh_res, v37_esc, active_probe)
 
 

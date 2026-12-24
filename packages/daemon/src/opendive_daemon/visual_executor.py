@@ -14,6 +14,7 @@ from PIL import Image
 
 from opendive_daemon import brain_runtime as _br
 from opendive_daemon import gbuffer_live as _gl
+from opendive_daemon import icon_cache as _ic
 from opendive_daemon import noca_controls as _nc
 from opendive_daemon import red_binding as _rb
 from opendive_daemon import v36_runtime_wiring as _v36
@@ -90,10 +91,10 @@ class VisualActionExecutor:
         capture_fn: Callable[[ScreenRect | None], _vt.CapturedWindow] | None = None, action_runner: Callable[..., tuple[bool, str]] | None = None,
         win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None,
         keyframe_ring: Any | None = None, mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None,
-        browser_bridge: Any | None = None, brain: Any | None = None, stencil_capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None, max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE,
+        browser_bridge: Any | None = None, brain: Any | None = None, icon_cache: Any | None = None, stencil_capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None, max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE,
         batch_delay_s: float = 0.05, step_delay_s: float = 0.08,
     ) -> None:
-        self.visual_planner, self.config, self.adapter, self.brain = visual_planner, config, adapter, brain
+        self.visual_planner, self.config, self.adapter, self.brain, self.icon_cache = visual_planner, config, adapter, brain, icon_cache
         self.change_gate, self.telemetry, self._emit = change_gate or _vh.ChangeGate(), telemetry or LatencyLogger(None), emit or (lambda _evt: None)
         self.outcome_ledger, self.whyline_log = outcome_ledger if outcome_ledger is not None else _ver.OutcomeLedger(), whyline_log if whyline_log is not None else _ver.WhylineLog()
         self.epoch_guard, self.gate_check, self.win_native_rpc, self.speculative_capture, self.visual_redactor = epoch_guard, gate_check, win_native_rpc, speculative_capture, visual_redactor
@@ -503,8 +504,16 @@ class VisualActionExecutor:
                     if _should_verify_step_action(step, goal, has_trailing_done):
                         if self.batch_delay_s > 0:
                             await asyncio.sleep(max(self.batch_delay_s, 0.55) if (step.action == "open_url" or (has_trailing_done and step.action in _RECROP_CLICK_ACTIONS)) else (max(self.batch_delay_s, 0.16) if has_trailing_done else self.batch_delay_s))
+                        before_click_img, before_click_bounds = cur_img, cur_bounds
                         after_cap, after_img = self._capture_screen()
                         changed, major_jump, note = self._verify_and_record(before_img=cur_img, after_cap=after_cap, after_img=after_img, logical_xy=logical_xy, task_id=resolved_task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_used)
+                        if changed and self.icon_cache is not None and logical_xy is not None:
+                            _ic.maybe_learn_verified_icon_click(
+                                self.icon_cache, app_id=self._active_app_name() or probe.active_app or "",
+                                label=step.label or "", before_img=before_click_img, logical_xy=logical_xy,
+                                window_bounds=(before_click_bounds.x, before_click_bounds.y, before_click_bounds.width, before_click_bounds.height) if before_click_bounds is not None else None,
+                                gbuffer_elements=self.desktop_gbuffer.snapshot().elements if self.desktop_gbuffer is not None else (),
+                            )
                         history[-1] = f"{history[-1]} {note}"
                         cur_img, cur_bounds = after_img, after_cap.window_bounds
                         hit_major, hit_lbl = self._record_major_click(step, "", major_jump, verified_major_clicks, history)
@@ -579,13 +588,13 @@ async def run_visual_task(
     outcome_ledger: _ver.OutcomeLedger | None = None, whyline_log: _ver.WhylineLog | None = None, epoch_guard: Callable[[], bool] | None = None,
     gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None, win_native_rpc: WinNativeRpcClient | None = None,
     speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None, keyframe_ring: Any | None = None,
-    mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None, browser_bridge: Any | None = None, brain: Any | None = None, task_id: str | None = None, epoch: int = 0,
+    mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None, browser_bridge: Any | None = None, brain: Any | None = None, icon_cache: Any | None = None, task_id: str | None = None, epoch: int = 0,
 ) -> AgentRunResult:
     """Run a universal screenshot+AX multi-step loop across any desktop or browser app."""
     return await VisualActionExecutor(
         visual_planner=visual_planner, config=config, adapter=adapter, change_gate=change_gate, telemetry=telemetry, emit=emit, outcome_ledger=outcome_ledger,
         whyline_log=whyline_log, epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc, speculative_capture=speculative_capture,
-        visual_redactor=visual_redactor, keyframe_ring=keyframe_ring, mog_grounder=mog_grounder, desktop_gbuffer=desktop_gbuffer, escalation=escalation, browser_bridge=browser_bridge, brain=brain,
+        visual_redactor=visual_redactor, keyframe_ring=keyframe_ring, mog_grounder=mog_grounder, desktop_gbuffer=desktop_gbuffer, escalation=escalation, browser_bridge=browser_bridge, brain=brain, icon_cache=icon_cache,
     ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch)
 
 

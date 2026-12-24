@@ -29,8 +29,10 @@ from opendive_daemon.browser_bridge import BrowserBridgeServer
 from opendive_daemon.desktop_gbuffer import DesktopGBuffer
 from opendive_daemon.direct_hit_resolver import DirectHitResolver
 from opendive_daemon.form_executor import _utterance_targets_other_app, run_command_form_stage
+from opendive_daemon.icon_cache import IconCacheStore
 from opendive_daemon.speculative_capture import SpeculativeCaptureBuffer, capture_via_win_rpc
 from opendive_daemon.telemetry import LatencyLogger
+from opendive_daemon.tiny_router_runtime import TinyRouterRuntime, discover_tiny_router_gguf
 from opendive_daemon.verification import OutcomeLedger, WhylineLog
 from opendive_daemon.visual_executor import run_visual_task
 from opendive_mcp import brain_planner as _bp
@@ -95,6 +97,8 @@ class LiveAgentLoop:
         mog_grounder: Any | None = None, learning_runtime: Any | None = None,
         desktop_gbuffer: DesktopGBuffer | None = None, direct_hit_resolver: DirectHitResolver | None = None,
         system1_planner: System1GroundedPlanner | None = None,
+        tiny_router: TinyRouterRuntime | None = None,
+        icon_cache: IconCacheStore | None = None,
         brain: Any | None = None,
         on_event: Callable[[Any], None] | None = None, max_steps: int = 12,
     ) -> None:
@@ -121,6 +125,19 @@ class LiveAgentLoop:
         self._system1_planner, self._gbuffer_refresh_lock, self._last_gbuffer_refresh_thread = system1_planner, threading.Lock(), None
         self.speculative_capture = SpeculativeCaptureBuffer(keyframe_ring=keyframe_ring, keyframe_watcher=keyframe_watcher, mog_grounder=mog_grounder)
         self.visual_redactor: VisualRedactor | None = visual_redactor if visual_redactor is not None else build_visual_redactor(self.config)
+        self.icon_cache: IconCacheStore | None = icon_cache
+        if tiny_router is not None:
+            self.tiny_router: TinyRouterRuntime | None = tiny_router
+        elif (
+            os.environ.get("OPENDIVE_TEST_MODE") != "1"
+            and "PYTEST_CURRENT_TEST" not in os.environ
+            and os.environ.get("OPENDIVE_TINY_ROUTER", "1").strip().lower() not in {"0", "false", "off"}
+            and discover_tiny_router_gguf() is not None
+        ):
+            self.icon_cache = self.icon_cache or IconCacheStore()
+            self.tiny_router = TinyRouterRuntime(icon_cache=self.icon_cache)
+        else:
+            self.tiny_router = None
 
     @property
     def visual_redactor_ready(self) -> bool:
@@ -201,9 +218,12 @@ class LiveAgentLoop:
         return _v36.handle_override_v36(self.learning_runtime, reason, chord, turn, self._emit, blindfold_active=blindfold_active)
 
     async def warm_start_vision(self) -> bool:
-        """Pre-warm persistent vision pool and Windows DXGI/UIA/OCR G-Buffer in background."""
+        """Pre-warm persistent vision pool, trained local tiny router, and OS G-Buffer in background."""
         if self.win_native_rpc is not None:
             _v38.start_speculative_gbuffer_refresh(self.desktop_gbuffer, None, config=self.config, adapter=self._adapter, win_native_rpc=self.win_native_rpc, visual_redactor_ready=self.visual_redactor_ready)
+        if self.tiny_router is not None and self.tiny_router.enabled:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self.tiny_router.start)
         ok, warmed = await _v37.warm_start_vision_client(self.config, self._visual_planner)
         if warmed is not None and self._visual_planner is None and not self._planner_explicit:
             self._visual_planner = warmed
@@ -211,6 +231,9 @@ class LiveAgentLoop:
 
     async def close(self) -> None:
         self.speculative_capture.clear()
+        if self.tiny_router is not None:
+            with contextlib.suppress(Exception):
+                self.tiny_router.stop()
         with contextlib.suppress(Exception):
             if self._visual_planner is not None:
                 await self._visual_planner.close()
@@ -361,7 +384,8 @@ class LiveAgentLoop:
         use_vision = self.config.vision.enabled or self._visual_planner_explicit
         v_planner = await _ash.ensure_visual_planner_async(self, use_vision=use_vision, builder_fn=build_visual_planner_client)
         v37_esc = None
-        if not is_vision_retry and not multi_step and not self._planner_explicit and (self.win_native_rpc is not None or self.desktop_gbuffer.snapshot().elements):
+        has_tiny_router = self.tiny_router is not None and self.tiny_router.enabled
+        if not is_vision_retry and not multi_step and not self._planner_explicit and (self.win_native_rpc is not None or self.desktop_gbuffer.snapshot().elements or has_tiny_router):
             dh_res, v37_esc, probe = await _ash.run_direct_hit_stage_for_loop(
                 self, utterance, probe, use_vision=use_vision, v_planner=v_planner, mode=mode, human_approved=human_approved,
             )
@@ -379,7 +403,7 @@ class LiveAgentLoop:
                 emit=self._emit, abort_check=abort_check, human_approved=human_approved, outcome_ledger=self.outcome_ledger,
                 whyline_log=self.whyline_log, win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture,
                 visual_redactor=self.visual_redactor, keyframe_ring=self.keyframe_ring, mog_grounder=self.mog_grounder,
-                desktop_gbuffer=self.desktop_gbuffer, escalation=v37_esc, browser_bridge=self.browser_bridge, brain=active_brain,
+                desktop_gbuffer=self.desktop_gbuffer, escalation=v37_esc, browser_bridge=self.browser_bridge, brain=active_brain, icon_cache=self.icon_cache,
             )
 
         planner = self._ensure_planner()
