@@ -22,6 +22,7 @@ macros.toml
 *.bin
 !tests/fixtures/audio/*.json
 scripts/tiny_router/data/
+scripts/tiny_router/data_v2/
 
 # Node / Tauri / Rust
 node_modules/

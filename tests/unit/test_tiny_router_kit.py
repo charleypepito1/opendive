@@ -20,6 +20,8 @@ if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
 from tiny_router.build_dataset import UNSEEN_APPS, UNSEEN_CREATORS, UNSEEN_SITES, build_all  # noqa: E402
+from tiny_router.build_dataset_v2 import build_v2  # noqa: E402
+from tiny_router.eval_adversarial import build_adversarial_suite  # noqa: E402
 from tiny_router.noise_augment import apply_stt_noise, make_self_repair  # noqa: E402
 from tiny_router.schema import (  # noqa: E402
     EvalCase,
@@ -115,6 +117,52 @@ def test_pre_grammar_confidence_detects_masked_uncertainty_and_garbled_arg() -> 
     conf_garbled = extract_pre_grammar_confidence(garbled_slot_body)
     assert conf_garbled.action_prob > 0.90
     assert conf_garbled.min_arg_prob < 0.25
+
+
+    # Case 3: BPE-split tokens (`","`, `r`, `":"`, `e`, `12`) still capture min_arg_prob!
+    bpe_split_body = {
+        "completion_probabilities": [
+            {"token": '{"', "logprob": -0.01},
+            {"token": 'a":"', "logprob": -0.01},
+            {
+                "token": "click",
+                "logprob": math.log(0.96),
+                "top_logprobs": [
+                    {"token": "click", "logprob": math.log(0.96)},
+                    {"token": "vis", "logprob": math.log(0.02)},
+                ],
+            },
+            {"token": '","', "logprob": -0.01},
+            {"token": "r", "logprob": -0.01},
+            {"token": '":"', "logprob": -0.01},
+            {"token": "e", "logprob": math.log(0.95)},
+            {"token": "12", "logprob": math.log(0.22)},
+            {"token": '"}', "logprob": -0.01},
+        ]
+    }
+    conf_split = extract_pre_grammar_confidence(bpe_split_body)
+    assert conf_split.action_prob > 0.92
+    assert 0.18 < conf_split.min_arg_prob < 0.28
+
+
+def test_build_v2_and_adversarial_suite_invariants(tmp_path: Path) -> None:
+    adv = build_adversarial_suite()
+    assert len(adv) == 40
+    stats = build_v2(tmp_path, stage1_total=320, stage2_total=120, seed=77)
+    assert stats["eval_golden_v2"] == 200
+    assert stats["calib_platt"] == 400
+    assert stats["train_stage2_tio"] == 120
+    s1 = [json.loads(ln) for ln in (tmp_path / "train_stage1_sft.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    # Verify background i* icons now appear as distractors on non-icon click/type/abstain screens!
+    has_bg_icon_distractor = any(
+        r["category"] != "icon_cache" and any(e["src"] == "icon" for e in r["elements"])
+        for r in s1
+    )
+    assert has_bg_icon_distractor
+    # Verify visible dangerous-button abstentions are present!
+    assert any(r["id"].startswith("v2dng-") and r["expected"]["a"] == "vis" for r in s1)
+    # Zero unseen apps/creators leaked into train_stage1_sft!
+    assert all(r["unseen"] is False for r in s1)
 
 
 def test_fit_confidence_gate_caps_false_local_rate() -> None:

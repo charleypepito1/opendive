@@ -25,6 +25,7 @@ VALID_ACTIONS: frozenset[str] = frozenset({
 })
 _BROWSER_NAMES: frozenset[str] = frozenset({"brave", "brave browser", "chrome", "google chrome", "safari", "firefox", "arc", "edge"})
 _URL_PREFIX_RE = re.compile(r"^https?://", re.I)
+_IN_ARG_VALUE_RE = re.compile(r',"(?:r|t|d|w|q)":"[^"]*$')
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,17 +226,19 @@ def extract_pre_grammar_confidence(body: Mapping[str, Any]) -> PreGrammarConfide
     if action_idx < 0:
         return PreGrammarConfidence(action_prob=1.0, action_margin=10.0, min_arg_prob=1.0)
 
-    # Scan argument value tokens after the first comma (skip punctuation-only tokens).
+    # Scan argument value tokens after the action token using running prefix (handles BPE splits).
     arg_probs: list[float] = []
-    seen_arg_key = False
+    running = prefix_so_far
     for raw_entry in seq[action_idx + 1 :]:
         if not isinstance(raw_entry, Mapping):
             continue
         tok = str(raw_entry.get("token") or raw_entry.get("content") or raw_entry.get("tok_str") or "")
-        if any(k in tok for k in ('"r"', '"t"', '"d"', '"w"', '"q"')):
-            seen_arg_key = True
+        in_val = bool(_IN_ARG_VALUE_RE.search(running))
+        running += tok
+        if not in_val:
             continue
-        if not seen_arg_key or not tok.strip('":{}, \n'):
+        stripped = tok.strip('":{}, \n')
+        if not stripped:
             continue
         lp = _entry_logprob(raw_entry)
         if lp is not None:
