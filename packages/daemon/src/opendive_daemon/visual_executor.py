@@ -58,8 +58,11 @@ _extract_question_options = _v38.extract_question_options
 def _resolve_enter_focus_xy(
     step: VisualPlanStep, logical_xy: tuple[float, float] | None, typed_focus: list[tuple[float, float] | None], b_idx: int
 ) -> tuple[float, float] | None:
-    if logical_xy is None and b_idx == 0 and typed_focus[0] is not None and step.action == "press" and (step.text or "").strip().lower() in _ENTER_KEYS:
-        return typed_focus[0]
+    if logical_xy is None and typed_focus[0] is not None:
+        if step.action == "type":
+            return typed_focus[0]
+        if b_idx == 0 and step.action == "press" and (step.text or "").strip().lower() in _ENTER_KEYS:
+            return typed_focus[0]
     return logical_xy
 
 
@@ -76,7 +79,9 @@ def _record_enter_hint_and_typed_focus(
     if not changed and ((step.action == "type" and step.submit) or (step.action == "press" and (step.text or "").strip().lower() in _ENTER_KEYS)):
         history.append("[ENTER DID NOT SUBMIT: re-click inside the search/URL input and press Enter, or click the visible Search/magnifying-glass/Go button directly!]")
     if step.action == "type":
-        typed_focus[0] = logical_xy if logical_xy is not None else last_batch_click_xy
+        typed_focus[0] = logical_xy if logical_xy is not None else (last_batch_click_xy or typed_focus[0])
+    elif step.action in {"click", "double_click"} and logical_xy is not None:
+        typed_focus[0] = logical_xy
     elif step.action in _NAV_ACTIONS:
         typed_focus[0] = None
 
@@ -459,7 +464,7 @@ class VisualActionExecutor:
 
                     logical_xy = _resolve_enter_focus_xy(step, logical_xy, typed_focus, b_idx)
                     end_xy = _v38.unmap_drag_end(step, active_transform)
-                    pending_xy = logical_xy if logical_xy is not None else (last_batch_click_xy if step.action == "type" else None)
+                    pending_xy = logical_xy if logical_xy is not None else ((last_batch_click_xy or typed_focus[0]) if step.action in {"type", "press"} else None)
                     focus_xy = end_xy if (step.action == "drag" and end_xy is not None) else pending_xy
                     target_bounds = ScreenRect(x=focus_xy[0] - 18.0, y=focus_xy[1] - 18.0, width=36.0, height=36.0) if focus_xy is not None else None
                     _v38.emit_action_animation(self._emit, step.action, bounds=target_bounds, logical_xy=focus_xy, arrow_from=logical_xy if step.action == "drag" else None, window_bounds=cur_bounds, label=(step.text or step.label or step.action) if step.action == "window_manage" else (step.label or step.text or step.action), direction=step.direction, target_id=f"vis-{step_idx}-{b_idx}", step_index=step_idx, total_steps=max_steps, dry_run=(mode == ExecutionMode.DRY_RUN))

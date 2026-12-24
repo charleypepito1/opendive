@@ -19,13 +19,13 @@ const PLAN_AND_HOLD_HTML = `
       <button type="button" id="btn-hold-resume">Resume</button>
     </div>
   </section>
-  <section id="plan-card" class="hud-sheet" role="dialog" tabindex="-1" aria-labelledby="plan-risk plan-title" hidden>
+  <section id="plan-card" class="hud-sheet" role="dialog" tabindex="-1" aria-labelledby="plan-risk plan-title" aria-describedby="plan-summary" hidden>
     <header class="hud-row plan-head">
       <strong id="plan-risk"></strong>
-      <h2 id="plan-title">Do you want to do this?</h2>
+      <h2 id="plan-title">Approve this action?</h2>
       <time id="plan-expiry"></time>
     </header>
-    <div class="plan-compact">
+    <div id="plan-preview" class="plan-compact" tabindex="0">
       <p id="plan-summary"></p>
       <span id="plan-scope-chip"></span>
     </div>
@@ -51,28 +51,28 @@ const PLAN_AND_HOLD_HTML = `
         </div>
       </div>
       <div class="plan-row" data-slot="pending_change">
-        <span class="plan-label">Pending Change</span>
+        <span class="plan-label">Change</span>
         <div class="plan-val">
           <span id="plan-pending-change"></span>
           <div id="plan-edit-pending_change" class="plan-edit-wrap" hidden>
-            <input id="plan-input-pending_change" class="plan-slot-input" aria-label="Edit Pending Change" spellcheck="false">
+            <textarea id="plan-input-pending_change" rows="5" class="plan-slot-input" aria-label="Edit Pending Change" spellcheck="false"></textarea>
             <button type="button" id="plan-save-pending_change" class="plan-save-btn">Apply</button>
           </div>
         </div>
       </div>
       <div class="plan-row" data-slot="verified_evidence">
-        <span class="plan-label">Verified Evidence</span>
+        <span class="plan-label">Evidence</span>
         <div class="plan-val"><span id="plan-verified-evidence"></span></div>
       </div>
     </div>
     <div class="hud-row plan-actions">
-      <button type="button" id="btn-plan-details" class="plan-details-btn">Edit</button>
-      <button type="button" id="btn-plan-cancel">Cancel</button>
+      <button type="button" id="btn-plan-details" aria-controls="plan-details" aria-expanded="false">Edit</button>
+      <button type="button" id="btn-plan-cancel">Cancel <kbd>Esc</kbd></button>
       <button type="button" id="btn-plan-approve">Yes, do it</button>
     </div>
   </section>`;
 
-function createPlanAndHoldController(stage, client, timers, onChange) {
+function createPlanAndHoldController(stage, client, timers, onChange, setHudFocus) {
   const $ = (id) => stage.querySelector("#" + id);
   const setText = (id, val) => { const el = $(id); if (el) el.textContent = val; };
   const setHidden = (id, flag) => { const el = $(id); if (el) el.hidden = Boolean(flag); };
@@ -148,8 +148,15 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
   }
 
   function onPlanCard(event) {
-    const sameRevision = Boolean(plan && plan.task_id === event.task_id && plan.epoch === event.epoch);
-    if (!sameRevision) { dirtySlots.clear(); detailsOpen = false; }
+    const sameRevision = Boolean(plan && plan.task_id === event.task_id && plan.epoch === event.epoch && plan.approval_id === event.approval_id);
+    if (!sameRevision) {
+      dirtySlots.clear();
+      detailsOpen = false;
+      for (const id of ["plan-preview", "plan-details"]) {
+        const body = $(id);
+        if (body) body.scrollTop = 0;
+      }
+    }
     const editable = Array.isArray(event.editable_slots) ? event.editable_slots : ["target", "pending_change"];
     const risk = String(event.risk || "red").toLowerCase();
     plan = {
@@ -167,7 +174,7 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
     const card = $("plan-card");
     if (card) card.dataset.risk = risk;
     setText("plan-risk", risk.toUpperCase());
-    setText("plan-title", risk === "red" ? "Do you actually want to do this?" : "Confirm this step?");
+    setText("plan-title", risk === "red" ? "Approve this action?" : "Confirm this step?");
     setText("plan-scope", plan.scope);
     setText("plan-target", plan.target);
     setText("plan-pending-change", plan.pending_change);
@@ -180,6 +187,7 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
       const inp = $(`plan-input-${slot}`);
       if (inp && (!sameRevision || !dirtySlots.has(slot))) {
         inp.value = plan[slot] || "";
+        delete inp.dataset.dirty;
       }
     }
     updateExpiryLabel();
@@ -194,6 +202,8 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
     if (client.sendRevisePlan(plan.task_id, plan.epoch, slot, val)) {
       plan[slot] = val;
       dirtySlots.delete(slot);
+      inp.value = val;
+      delete inp.dataset.dirty;
       setText(slot === "pending_change" ? "plan-pending-change" : `plan-${slot}`, val);
       syncPlanSummary();
       onChange();
@@ -212,35 +222,21 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
     return false;
   }
 
-  function releaseHudFocus() {
-    const inv = globalThis.window?.__TAURI__?.core?.invoke ?? globalThis.window?.__TAURI_INTERNALS__?.invoke;
-    if (typeof inv === "function") Promise.resolve(inv("set_hud_focus", { focused: false })).catch(() => {});
-  }
-
-  function approvePlan() {
-    if (!plan || isPlanExpired()) {
+  function decidePlan(decision) {
+    if (!plan || (decision === "approve" && isPlanExpired())) {
       updateExpiryLabel();
       return false;
     }
-    releaseHudFocus();
-    if (typeof client.sendConfirmDecision === "function" && client.sendConfirmDecision(plan.approval_id, "approve")) {
+    setHudFocus(false);
+    if (client.sendConfirmDecision?.(plan.approval_id, decision)) {
       clearPlan();
       onChange();
       return true;
     }
     return false;
   }
-
-  function cancelPlan() {
-    if (!plan) return false;
-    releaseHudFocus();
-    if (typeof client.sendConfirmDecision === "function" && client.sendConfirmDecision(plan.approval_id, "cancel")) {
-      clearPlan();
-      onChange();
-      return true;
-    }
-    return false;
-  }
+  const approvePlan = () => decidePlan("approve");
+  const cancelPlan = () => decidePlan("cancel");
 
   function clearHold() { hold = null; }
   function clearPlan() { clearExpiryTimer(); plan = null; detailsOpen = false; dirtySlots.clear(); }
@@ -249,9 +245,13 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
   function render(paused) {
     setHidden("hold-card", !hold || paused);
     setHidden("plan-card", !plan || paused || Boolean(hold));
+    setHidden("plan-preview", detailsOpen);
     setHidden("plan-details", !detailsOpen);
     const btnDetails = $("btn-plan-details");
-    if (btnDetails) btnDetails.textContent = detailsOpen ? "Less" : "Edit";
+    if (btnDetails) {
+      btnDetails.textContent = detailsOpen ? "Back" : plan?.editable_slots.length ? "Edit" : "Details";
+      btnDetails.setAttribute("aria-expanded", String(detailsOpen));
+    }
   }
 
   function bindEvents() {
@@ -271,13 +271,15 @@ function createPlanAndHoldController(stage, client, timers, onChange) {
       const saveBtn = $(`plan-save-${slot}`);
       if (saveBtn) saveBtn.onclick = () => submitRevision(slot);
       if (inp) {
-        inp.onfocus = () => {
-          const inv = globalThis.window?.__TAURI__?.core?.invoke ?? globalThis.window?.__TAURI_INTERNALS__?.invoke;
-          if (typeof inv === "function") Promise.resolve(inv("set_hud_focus", { focused: true })).catch(() => {});
+        inp.onfocus = () => setHudFocus(true);
+        inp.oninput = () => {
+          const dirty = inp.value !== plan?.[slot];
+          if (dirty) dirtySlots.add(slot);
+          else dirtySlots.delete(slot);
+          inp.dataset.dirty = String(dirty);
         };
-        inp.oninput = () => { dirtySlots.add(slot); };
         inp.onkeydown = (ev) => {
-          if (ev.key === "Enter") {
+          if (ev.key === "Enter" && !ev.isComposing && !(ev.shiftKey && slot === "pending_change")) {
             ev.preventDefault();
             ev.stopPropagation?.();
             submitRevision(slot);

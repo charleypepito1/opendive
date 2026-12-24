@@ -238,6 +238,32 @@ def _execute_click_payload(
     return (bool(res.ok), f"{click_act} '{action.label}'" if res.ok else str(res.message))
 
 
+def _resolve_approved_xy(action: PendingDirectAction) -> tuple[float, float] | None:
+    """Recover target click/input coordinates from ``logical_xy`` or ``target_bounds`` center."""
+    if action.logical_xy is not None:
+        return action.logical_xy
+    if action.target_bounds is not None and action.target_bounds.width > 0 and action.target_bounds.height > 0:
+        tb = action.target_bounds
+        return (tb.x + tb.width * 0.5, tb.y + tb.height * 0.5)
+    return None
+
+
+def _restore_target_app_focus_for_red(adapter: Any | None, preferred_app: str | None) -> None:
+    """Re-activate the target desktop app after approval so HUD dismissal never leaves focus stranded."""
+    if adapter is None or not preferred_app:
+        return
+    is_live_adapter = getattr(adapter, "_runner", "stub") is None
+    if sys.platform == "darwin":
+        from opendive_os.native_actions import restore_non_hud_focus
+
+        restore_non_hud_focus(preferred_app=preferred_app)
+        if is_live_adapter:
+            time.sleep(0.12)
+    elif is_live_adapter:
+        adapter.focus_app(preferred_app)
+        time.sleep(0.10)
+
+
 def execute_pending_direct_action(
     daemon: HeadlessDaemon,
     pending: BoundConfirmation,
@@ -285,11 +311,9 @@ def execute_pending_direct_action(
                         or win.url != pending.probe.active_url
                     ):
                         return (False, "approval_target_changed")
-                    # On macOS, a non-activating NSPanel click can keep key-window keyboard focus
-                    # without changing frontmostApplication; re-focus once and settle briefly.
-                    if sys.platform == "darwin" and pending.probe.active_app and getattr(daemon.adapter, "_runner", "stub") is None:
-                        restore_non_hud_focus(preferred_app=pending.probe.active_app)
-                        time.sleep(0.03)
+                    # Always re-focus the target app after approval (HUD cards resign/steal key focus
+                    # across macOS NSPanels and Windows/Linux popups) before dispatching input.
+                    _restore_target_app_focus_for_red(daemon.adapter, pending.probe.active_app)
                 loop = daemon.agent_loop
                 gbuffer = getattr(loop, "desktop_gbuffer", None) if loop is not None else None
                 ring = getattr(loop, "keyframe_ring", None) if loop is not None else None
@@ -316,66 +340,64 @@ def execute_pending_direct_action(
                     from opendive_daemon import verification as _ver
                     from opendive_daemon import visual_executor as _ve
                     from opendive_daemon.diag_log import log_diag
+                    from opendive_daemon.speculative_capture import capture_via_win_rpc
                     from opendive_mcp.vision_tier3 import capture_active_window_ram
 
                     vstep = VisualPlanStep.model_validate(action.visual_step)
+                    effective_xy = _resolve_approved_xy(action)
+                    rpc = getattr(loop, "win_native_rpc", None) if loop is not None else None
+
+                    def _cap_now() -> Any | None:
+                        try:
+                            return capture_via_win_rpc(rpc, daemon.config) or capture_active_window_ram(None)
+                        except Exception:
+                            return None
+
                     should_verify = (
                         vstep.action in {"click", "double_click", "type", "press"}
                         and daemon.adapter is not None
                         and getattr(daemon.adapter, "_runner", "stub") is None
                     )
-                    before_cap = None
-                    if should_verify:
-                        try:
-                            before_cap = await asyncio.to_thread(capture_active_window_ram, None)
-                        except Exception:
-                            before_cap = None
+                    before_cap = await asyncio.to_thread(_cap_now) if should_verify else None
                     ok_v, msg_v = await asyncio.to_thread(
                         _ve._execute_visual_action,
                         vstep,
-                        logical_xy=action.logical_xy,
+                        logical_xy=effective_xy,
                         end_xy=action.end_xy,
                         adapter=daemon.adapter,
                         abort_check=abort_fn,
                     )
                     if ok_v and before_cap is not None:
                         await asyncio.sleep(0.22)
-                        after_cap = None
-                        try:
-                            after_cap = await asyncio.to_thread(capture_active_window_ram, None)
-                        except Exception:
-                            after_cap = None
+                        after_cap = await asyncio.to_thread(_cap_now)
                         if after_cap is not None:
                             verif = _ver.verify_visual_transition(
                                 before_cap.image, after_cap.image,
-                                focus_xy=action.logical_xy, window_bounds=after_cap.window_bounds,
+                                focus_xy=effective_xy, window_bounds=after_cap.window_bounds,
                             )
-                            if not verif.changed and vstep.action == "press" and (vstep.text or "").strip().lower() in {"enter", "return"}:
-                                if pending.probe.active_app:
-                                    from opendive_os.native_actions import restore_non_hud_focus
-
-                                    await asyncio.to_thread(restore_non_hud_focus, preferred_app=pending.probe.active_app)
-                                await asyncio.to_thread(
+                            retryable_input = vstep.action == "type" or (
+                                vstep.action == "press" and (vstep.text or "").strip().lower() in {"enter", "return"}
+                            )
+                            if not verif.changed and retryable_input:
+                                await asyncio.to_thread(_restore_target_app_focus_for_red, daemon.adapter, pending.probe.active_app)
+                                ok_v, msg_v = await asyncio.to_thread(
                                     _ve._execute_visual_action, vstep,
-                                    logical_xy=action.logical_xy, end_xy=action.end_xy,
+                                    logical_xy=effective_xy, end_xy=action.end_xy,
                                     adapter=daemon.adapter, abort_check=abort_fn,
                                 )
                                 await asyncio.sleep(0.22)
-                                try:
-                                    after_cap2 = await asyncio.to_thread(capture_active_window_ram, None)
+                                if (after_cap2 := await asyncio.to_thread(_cap_now)) is not None:
                                     verif = _ver.verify_visual_transition(
                                         before_cap.image, after_cap2.image,
-                                        focus_xy=action.logical_xy, window_bounds=after_cap2.window_bounds,
+                                        focus_xy=effective_xy, window_bounds=after_cap2.window_bounds,
                                     )
-                                except Exception:
-                                    pass
                             log_diag(f"red_verify: act={vstep.action} changed={verif.changed} mad={verif.global_mad:.1f} roi={verif.roi_mad:.1f}")
                             if not verif.changed:
                                 ok_v = False
-                                msg_v = f"Ran {vstep.action} ({vstep.label or vstep.text or 'action'}), but nothing changed on screen — please verify it went through"
+                                msg_v = f"Ran {vstep.action} ({vstep.label or vstep.text or 'action'}), but nothing changed on screen - please verify it went through"
                             else:
                                 msg_v = f"{msg_v} (verified)"
-                    log_diag(f"red_exec: act={vstep.action} has_xy={action.logical_xy is not None} submit={vstep.submit} ok={ok_v}")
+                    log_diag(f"red_exec: act={vstep.action} has_xy={effective_xy is not None} submit={vstep.submit} ok={ok_v}")
                     if ok_v and gbuffer is not None:
                         gbuffer.invalidate()
                     return (ok_v, msg_v)

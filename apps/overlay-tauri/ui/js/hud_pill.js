@@ -2,13 +2,12 @@
 function createHud(stage, client, timers = window) {
   const states = {
     IDLE: "", ARMED: "Listening", ROUTING: "Thinking", EXECUTING: "On it",
-    AWAITING_CONFIRM: "Listening — Yes or Cancel", HELD: "On hold", DICTATING: "Dictating",
+    AWAITING_CONFIRM: "Listening - Yes or Cancel", HELD: "On hold", DICTATING: "Dictating",
   };
   const sources = { ax: "Accessibility", dom: "DOM", vision: "Vision", general: "General" };
   const reduced = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : { matches: true };
   const $ = id => stage.querySelector("#" + id);
-  const { OpenDivePlanCard: planMod, OpenDiveA2uiCards: a2uiMod, OpenDiveV34Surfaces: v34Mod } =
-    typeof globalThis !== "undefined" ? globalThis : window;
+  const { OpenDivePlanCard: planMod, OpenDiveA2uiCards: a2uiMod, OpenDiveV34Surfaces: v34Mod } = globalThis;
   const ua = typeof navigator === "undefined" ? "" : navigator.platform || navigator.userAgent || "";
   const isMac = /mac/i.test(ua), isWin = /win/i.test(ua);
   const modKey = isMac ? "⌘D" : "Click";
@@ -30,8 +29,7 @@ function createHud(stage, client, timers = window) {
     <form id="command-bar" class="hud-sheet" autocomplete="off" hidden>
       <div class="hud-row cmd-main">
         <button type="button" id="btn-mode" title="Click to switch trust mode (Dry-run / Background / Guide)">BG</button>
-        <kbd>${modKey}</kbd>
-        <input id="command-input" aria-label="Command" placeholder="Type a command or speak" spellcheck="false">
+        <kbd>${modKey}</kbd><input id="command-input" aria-label="Command" placeholder="Type a command or speak" spellcheck="false">
         <button type="submit">Run <kbd>↵</kbd></button>
         <button type="button" id="command-close" aria-label="Close command bar"><kbd>Esc</kbd></button>
       </div>
@@ -42,22 +40,13 @@ function createHud(stage, client, timers = window) {
         <span id="bridge-dot" class="bridge-dot" data-connected="false" title="Chrome Bridge: Offline">Bridge</span>
       </div>
     </form>
-    <section id="confirm-card" class="hud-sheet" role="alertdialog" tabindex="-1"
-             aria-labelledby="confirm-risk confirm-title" aria-describedby="confirm-summary confirm-details" hidden>
-      <div class="confirm-copy" tabindex="0">
-        <header class="hud-row">
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10 3q2-2 4 0l7 7q2 2 0 4l-7 7q-2 2-4 0l-7-7q-2-2 0-4Z M12 7v6m0 2v2"/></svg>
-          <strong id="confirm-risk"></strong>
-          <time id="countdown-label"></time>
-        </header>
-        <h2 id="confirm-title"></h2>
-        <p id="confirm-summary"></p>
-        <pre id="confirm-details"></pre>
-      </div>
+    <section id="confirm-card" class="hud-sheet" role="alertdialog" tabindex="-1" aria-labelledby="confirm-risk confirm-title" aria-describedby="confirm-summary confirm-details" hidden>
+      <header class="hud-row confirm-head"><strong id="confirm-risk"></strong><h2 id="confirm-title"></h2><time id="countdown-label"></time></header>
+      <div class="confirm-copy" tabindex="0"><p id="confirm-summary"></p><pre id="confirm-details"></pre></div>
       <div class="hud-row confirm-actions">
         <button type="button" id="btn-veto">Veto <kbd>Esc</kbd></button>
         <button type="button" id="btn-cancel">Cancel <kbd>Esc</kbd></button>
-        <button type="button" id="btn-approve">Approve <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
+        <button type="button" id="btn-approve">Yes, do it</button>
       </div>
       <div id="countdown-track"><div id="countdown-fill"></div></div>
     </section>
@@ -82,7 +71,7 @@ function createHud(stage, client, timers = window) {
   let rt = { mic_privacy_mode: "mic_only_on_trigger", mic_hardware_open: false, live_mode_enabled: false, active_brain: "", browser_bridge_connected: false, global_hotkey: "" };
   const modeLabels = { dry_run: "DRY-RUN", background: "BG", drive: "DRIVE", guide: "GUIDE" };
   let focused = document.hasFocus(), lastEscHook = false, clickthroughTimer = null, lastWinW = 0, lastWinH = 0;
-  const planCtrl = planMod ? planMod.createPlanAndHoldController(stage, client, timers, () => render()) : null;
+  const planCtrl = planMod?.createPlanAndHoldController(stage, client, timers, render, setHudFocus);
   const surfaceCtrl = a2uiMod ? a2uiMod.createSurfaceCardController(stage, () => render()) : null;
   const v34Ctrl = v34Mod ? v34Mod.createV34SurfacesController(stage, client, timers, () => render()) : null;
   const prefs = typeof createHudPrefs === "function" ? createHudPrefs(stage, timers, callTauri) : null;
@@ -91,11 +80,36 @@ function createHud(stage, client, timers = window) {
     try { return await (window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke)?.(cmd, args); }
     catch { return null; }
   }
+  function setHudFocus(value) {
+    if (!value) focused = false;
+    callTauri("set_hud_focus", { focused: value });
+  }
   function syncWindowSize(width, height) {
     if (prefs) ({ width, height } = prefs.size(width, height));
     if (width === lastWinW && height === lastWinH) return;
     lastWinW = width; lastWinH = height;
     callTauri("resize_hud_pill", { width, height });
+  }
+
+  let sheet, sheetWidth, resizeFrame;
+  function scheduleMeasure() {
+    if (!sheet || resizeFrame != null) return;
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = null;
+      if (!sheet || sheet.hidden) return;
+      // Measure at the destination width before the old window can squeeze the body.
+      stage.style.width = `min(${sheetWidth}px, 620px / var(--hud-scale, 1))`;
+      stage.style.maxHeight = "min(428px, 440px / var(--hud-scale, 1))";
+      const context = $("context-strip");
+      const height = sheet.scrollHeight + 20 + (context.hidden ? 0 : context.offsetHeight + parseFloat(getComputedStyle(context).marginTop));
+      stage.style.width = stage.style.maxHeight = "";
+      syncWindowSize(sheetWidth, Math.max(148, Math.min(428, height)));
+    });
+  }
+  if (typeof ResizeObserver === "function") {
+    const observer = new ResizeObserver(scheduleMeasure);
+    stage.querySelectorAll("#context-strip, #plan-card, #confirm-card, #qa-card, .plan-compact > *, .plan-row, .confirm-copy > *, .qa-body > *")
+      .forEach(el => observer.observe(el));
   }
 
   function render() {
@@ -145,15 +159,18 @@ function createHud(stage, client, timers = window) {
     const streaming = partial && listening;
     transcript.scrollLeft = streaming ? transcript.scrollWidth : 0;
     transcript.classList.toggle("scrolled", streaming && transcript.scrollLeft > 0);
-    const planExpanded = Boolean(planCtrl?.isPlanExpanded?.());
-    const sheetHeight = paused || pending ? 240 : hasHold ? 220 : hasPlan ? (planExpanded ? 316 : 152) : hasSurface ? 360 : answer ? 320 : 0;
-    const sheetWidth = hasPlan && !planExpanded ? 420 : hasPlan ? 480 : 540;
+    sheet = !paused && !hasHold && (hasPlan ? $("plan-card") : pending ? $("confirm-card") :
+      !$("qa-card").hidden && $("qa-card").dataset.kind === "question" && $("qa-card"));
+    sheetWidth = hasPlan ? (planCtrl.isPlanExpanded() ? 480 : 420) : 540;
     const idleDot = theme === "orb" && (prefs?.isDot() || prefs?.isFollow());
     const barW = prefs?.isCompact() ? 360 : listening ? 510 : theme === "orb" ? 384 : 430;
     const barH = theme === "orb" ? (listening ? 126 : 90) : (listening ? 60 : 56);
     if (isIdle) syncWindowSize(idleDot ? 36 : 160, idleDot ? 36 : 32);
     else if (command) syncWindowSize(524, 90);
-    else if (sheetHeight) syncWindowSize(sheetWidth, sheetHeight);
+    else if (sheet && "scrollHeight" in sheet) scheduleMeasure();
+    // Hosts without a layout engine use the original plan size hints.
+    else if (hasPlan && sheet) syncWindowSize(sheetWidth, planCtrl.isPlanExpanded() ? 316 : 152);
+    else if (paused || hasHold || hasSurface || answer) syncWindowSize(540, paused ? 240 : hasHold ? 220 : hasSurface ? 360 : 320);
     else if (active) syncWindowSize(barW, barH);
     else if (v34H || feedbackError) syncWindowSize(540, v34H + (feedback ? feedbackError ? 132 : 52 : 0));
     else syncWindowSize(prefs?.isCompact() ? 360 : 524, 52);
@@ -172,16 +189,14 @@ function createHud(stage, client, timers = window) {
     callTauri("set_hud_focus", { focused: false }); callTauri("set_hud_clickthrough", { enabled: true });
     clickthroughTimer = timers.setTimeout(() => { clickthroughTimer = null; callTauri("set_hud_clickthrough", { enabled: false }); }, 1800);
   }
-
   function clearConfirm() { timers.clearTimeout(countdownTimer); pending = null; }
   function confirm(event) {
-    clearConfirm();
     pending = event;
-    command = answer = feedback = false;
     const red = event.risk === "red";
     $("confirm-card").dataset.risk = event.risk;
-    $("confirm-risk").textContent = red ? "Approval required" : "Auto-run";
-    $("confirm-title").textContent = red ? event.title.replace(/^Confirm\s+/i, "") : event.title;
+    $("confirm-risk").textContent = event.risk.toUpperCase();
+    $("confirm-title").textContent = /^Confirm (red|yellow) action$/i.test(event.title)
+      ? (red ? "Approve this action?" : "Running shortly") : event.title;
     $("confirm-summary").textContent = event.summary;
     $("confirm-details").textContent = event.details || "";
     $("confirm-details").hidden = !event.details;
@@ -189,21 +204,19 @@ function createHud(stage, client, timers = window) {
     $("btn-veto").hidden = $("countdown-track").hidden = $("countdown-label").hidden = red;
     stage.querySelector(".confirm-copy").scrollTop = 0;
     if (red) return;
-    const duration = event.countdown_ms ?? 2000;
-    const end = performance.now() + duration;
+    const duration = event.countdown_ms ?? 2000, end = performance.now() + duration;
     function tick() {
       const left = Math.max(0, end - performance.now());
-      $("countdown-label").textContent = (Math.ceil(left / 100) / 10).toFixed(1) + "s";
+      $("countdown-label").textContent = "Runs in " + (Math.ceil(left / 100) / 10).toFixed(1) + "s";
       $("countdown-fill").style.transform = `scaleX(${duration ? left / duration : 0})`;
       // The daemon owns execution. Expiry never sends an approval.
       if (left > 0) countdownTimer = timers.setTimeout(tick, reduced.matches ? 100 : 32);
     }
     tick();
   }
-
   function decide(decision) {
     if (!pending || paused) return;
-    callTauri("set_hud_focus", { focused: false });
+    setHudFocus(false);
     if (client.sendConfirmDecision(pending.action_id, decision)) { clearConfirm(); render(); }
   }
 
@@ -224,22 +237,18 @@ function createHud(stage, client, timers = window) {
     };
     return row;
   }
-
   function questionOption(value, index) {
-    const btn = document.createElement("button");
+    const btn = document.createElement("button"), num = document.createElement("span");
     btn.type = "button"; btn.className = "qa-option-btn";
-    const num = document.createElement("span");
     num.className = "qa-option-num"; num.textContent = `[${String(index + 1).padStart(2, "0")}]`;
     btn.appendChild(num); btn.appendChild(document.createTextNode(value));
     btn.onclick = () => {
       client.sendTypedCommand(value, "hud_pill");
-      clearProgress();
-      answer = partial = finished = false; phaseLabel = "Thinking"; state = "ROUTING"; text = value;
+      clearProgress(); answer = partial = finished = false; phaseLabel = "Thinking"; state = "ROUTING"; text = value;
       render();
     };
     return btn;
   }
-
   function blindfold(active, app, message) {
     if (active) {
       if (!paused) reset();
@@ -248,17 +257,10 @@ function createHud(stage, client, timers = window) {
     }
     paused = active;
   }
-
-  function clearProgress() {
-    step = highlight = null;
-    phaseLabel = statusDetail = "";
-    timers.clearTimeout(stepTimer);
-  }
-
+  function clearProgress() { step = highlight = null; phaseLabel = statusDetail = ""; timers.clearTimeout(stepTimer); }
   function reset() {
     clearConfirm(); clearProgress(); planCtrl?.reset(); surfaceCtrl?.reset(); v34Ctrl?.reset(); timers.clearTimeout(resultTimer);
-    state = "IDLE";
-    command = answer = feedback = feedbackError = paused = partial = finished = false;
+    state = "IDLE"; command = answer = feedback = feedbackError = paused = partial = finished = false;
     lastEsc = -Infinity; text = input.value = "";
     render();
   }
@@ -290,12 +292,16 @@ function createHud(stage, client, timers = window) {
         if (event.held) { clearConfirm(); command = answer = feedback = finished = false; state = "HELD"; }
         else if (state === "HELD") state = "IDLE";
         break;
-      case "plan_card":
+      case "confirm_request":
+      case "plan_card": {
+        const isPlan = event.type === "plan_card";
         clearConfirm(); command = answer = feedback = false;
-        planCtrl?.onPlanCard(event);
+        if (isPlan) planCtrl?.onPlanCard(event);
+        else confirm(event);
         render();
-        if (focused) $("plan-card")?.focus({ preventScroll: true });
+        if (focused) $(isPlan ? "plan-card" : "confirm-card")?.focus({ preventScroll: true });
         return;
+      }
       case "status_update":
         phaseLabel = event.phase ? event.phase[0].toUpperCase() + event.phase.slice(1) : "";
         statusDetail = event.detail || "";
@@ -312,10 +318,6 @@ function createHud(stage, client, timers = window) {
         if (event.target_id == null || event.target_id === highlight?.target_id) highlight = null;
         clearTopClickthrough();
         break;
-      case "confirm_request":
-        confirm(event); render();
-        if (focused) $("confirm-card").focus({ preventScroll: true });
-        return;
       case "qa_answer": {
         const isQuestion = typeof event.query === "string" && event.query.startsWith("Question");
         answer = finished = true;
@@ -379,7 +381,6 @@ function createHud(stage, client, timers = window) {
     render();
     if (open) input.focus();
   }
-
   function dismiss() {
     const wasQ = answer && $("qa-card").dataset.kind === "question";
     answer = feedback = false;
@@ -423,10 +424,8 @@ function createHud(stage, client, timers = window) {
     event.preventDefault();
     const value = input.value.trim(); if (!value) return;
     if (client.sendTypedCommand(value, "hud_pill")) {
-      clearProgress();
-      text = value; partial = answer = feedback = finished = false;
-      phaseLabel = "Thinking"; state = "ROUTING";
-      setCommand(false, { clear: true });
+      clearProgress(); text = value; partial = answer = feedback = finished = false;
+      phaseLabel = "Thinking"; state = "ROUTING"; setCommand(false, { clear: true });
     }
     else { setCommand(false); feedback = true; $("result-message").textContent = "Daemon not connected - open Tray → Setup & Doctor"; $("result-meta").textContent = "offline"; render(); timers.clearTimeout(resultTimer); resultTimer = timers.setTimeout(() => { feedback = false; render(); }, 3500); }
   };
@@ -437,7 +436,6 @@ function createHud(stage, client, timers = window) {
     if ((focused || state === "ARMED") && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d") { event.preventDefault(); setCommand(!command); }
     else if (event.key === "Escape") { event.preventDefault(); handleEscape(); }
   });
-
   reset();
   if (!isMac) callTauri("show_hud_pill");
   return { client, dispatchEvent, reset, focus, resignKey, setCommand, handleEscape, getState: () => ({
