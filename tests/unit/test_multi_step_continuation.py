@@ -75,16 +75,28 @@ def test_batch_goal_detection_and_continuation_policy() -> None:
     )
     assert should_continue_after_red(single_reply) is False
 
-    # Batch email sweep MUST resume after approving Email #1.
+    # Batch email sweep MUST resume after approving Email #1 even if approval took 10+ minutes.
     batch_cont = VisualContinuationState(
         goal="open my email and answer all new emails",
         plan_steps=("Open Mail", "Reply to unread emails"),
         plan_current_step=2,
         steps_taken=4,
         max_steps=DEFAULT_BATCH_MAX_STEPS,
+        model_requests_used=4,
+        max_model_requests=120,
+        started_monotonic=1.0,
         batch_goal=True,
     )
-    assert should_continue_after_red(batch_cont) is True
+    assert should_continue_after_red(batch_cont, now_monotonic=9999.0) is True
+    exhausted_reqs = VisualContinuationState(
+        goal="open my email and answer all new emails",
+        steps_taken=4,
+        max_steps=DEFAULT_BATCH_MAX_STEPS,
+        model_requests_used=120,
+        max_model_requests=120,
+        batch_goal=True,
+    )
+    assert should_continue_after_red(exhausted_reqs) is False
 
     # Multi-step plan with remaining steps MUST resume after mid-plan RED step.
     mid_plan = VisualContinuationState(
@@ -237,7 +249,7 @@ def test_batch_email_sweep_resumes_across_multiple_red_approvals(
     assert "both unread emails" in out3.message.lower()
 
 
-def test_visual_executor_wall_clock_guard_stops_cleanly() -> None:
+def test_visual_executor_noca_request_budget_stops_honestly() -> None:
     class _NeverDonePlanner:
         async def plan_visual_step(self, goal: str, **kw: Any) -> VisualPlanOutcome:
             return VisualPlanOutcome(
@@ -258,8 +270,9 @@ def test_visual_executor_wall_clock_guard_stops_cleanly() -> None:
         goal="open my email and answer all new emails",
         steps_taken=2,
         max_steps=72,
+        model_requests_used=5,
+        max_model_requests=5,
         started_monotonic=1.0,
-        wall_clock_limit_s=1.0,
         batch_goal=True,
     )
     res = asyncio.run(
@@ -269,8 +282,7 @@ def test_visual_executor_wall_clock_guard_stops_cleanly() -> None:
             mode=ExecutionMode.BACKGROUND,
             max_steps=72,
             continuation=cont,
-            wall_clock_limit_s=1.0,
         )
     )
     assert res.status == "max_steps_exhausted"
-    assert "run limit" in res.message.lower()
+    assert "request budget" in res.message.lower()

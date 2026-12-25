@@ -57,6 +57,16 @@ _ENTER_KEYS: frozenset[str] = frozenset({"enter", "return"})
 _extract_question_options = _v38.extract_question_options
 
 
+def _check_run_budget(
+    *, step_idx: int, model_requests_used: int, max_model_requests: int, run_started: float, wall_clock_limit_s: float, history: list[str]
+) -> AgentRunResult | None:
+    if max_model_requests > 0 and model_requests_used >= max_model_requests:
+        return AgentRunResult(status="max_steps_exhausted", message=f"Paused after reaching the AI request budget ({model_requests_used}/{max_model_requests} calls, {step_idx - 1} steps completed)", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
+    if wall_clock_limit_s > 0 and (time.monotonic() - run_started) >= wall_clock_limit_s:
+        return AgentRunResult(status="max_steps_exhausted", message=f"Paused after reaching the {int(wall_clock_limit_s // 60)}-minute run limit ({step_idx - 1} steps completed)", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
+    return None
+
+
 def _sanitize_step_for_reply(step: VisualPlanStep, goal: str, active_app: str) -> VisualPlanStep:
     if step.action == "type" and step.text and _ws.is_reply_or_writing_context(goal, active_app, step.label):
         cleaned = _ws.sanitize_reply_text(step.text)
@@ -115,6 +125,7 @@ class VisualActionExecutor:
         self.epoch_guard, self.gate_check, self.win_native_rpc, self.speculative_capture, self.visual_redactor = epoch_guard, gate_check, win_native_rpc, speculative_capture, visual_redactor
         self.keyframe_ring, self.mog_grounder, self.desktop_gbuffer, self.escalation, self.browser_bridge, self._stencil_capture_fn = keyframe_ring, mog_grounder, desktop_gbuffer, escalation, browser_bridge, stencil_capture_fn
         self.last_mog_marks, self.last_temporal_frames = (), []
+        self._run_model_requests = 0
         self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _va.execute_visual_action
         self.max_recrop_retries, self.roi_size, self.batch_delay_s, self.step_delay_s = max(0, int(max_recrop_retries)), max(16, int(roi_size)), max(0.0, float(batch_delay_s)), max(0.0, float(step_delay_s))
         self._supports_content_bounds = self._supports_temporal_frames = self._supports_media_resolution = self._supports_prefer_escalation = False
@@ -182,6 +193,7 @@ class VisualActionExecutor:
         return self._record_gate_veto(status="aborted", message=f"Aborted by actuator gate: {reason_str}", outcome=_ver.OutcomeCode.TARGET_STALE if is_stale else _ver.OutcomeCode.NO_PERMISSION, reason=_ver.WhylineReasonCode.EPOCH_STALE if is_stale else _ver.WhylineReasonCode.UNKNOWN, detail=reason_str, evidence={"gate_reason": reason_str}, task_id=task_id, epoch=epoch, step_idx=step_idx, history=history)
 
     def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", ""), prefer_escalation: bool = False) -> Any:
+        self._run_model_requests += 1
         ax_ctx = _gl.format_gbuffer_for_vlm(self.adapter, self.desktop_gbuffer, self.escalation, transform=transform)
         pref_browser = _va.resolve_effective_browser().name
         header_lines = [f"Default Browser: {pref_browser}"] if pref_browser else []
@@ -295,7 +307,10 @@ class VisualActionExecutor:
             wall_clock_limit_s = continuation.wall_clock_limit_s
         batch_goal = bool(continuation.batch_goal) if continuation is not None else _tc.is_batch_or_long_multi_step_goal(goal)
         run_started = (continuation.started_monotonic if (continuation is not None and continuation.started_monotonic > 0) else time.monotonic())
+        self._run_model_requests = continuation.model_requests_used if continuation is not None else 0
+        max_model_requests = (continuation.max_model_requests if (continuation is not None and continuation.max_model_requests > 0) else _tc.default_max_model_requests(max_steps, batch_goal=batch_goal))
         self.last_mog_marks, self.last_temporal_frames = (), []
+        self._run_model_requests = 0
         verified_major_clicks: dict[str, int] = {}
         last_verified_label, prev_step_was_major_click, prev_nav_action = "", False, False
         typed_focus: list[tuple[float, float] | None] = [None]
@@ -321,7 +336,8 @@ class VisualActionExecutor:
                     goal=goal, plan_steps=plan_tracker.steps, plan_current_step=plan_tracker.current_step,
                     plan_llm_owned=plan_tracker.llm_owned, working_memory_notes=working_memory.notes,
                     history=tuple(history[-_tc.MAX_CONTINUATION_HISTORY:]), steps_taken=max(0, cur_step_idx - 1),
-                    max_steps=max_steps, started_monotonic=run_started, wall_clock_limit_s=wall_clock_limit_s,
+                    max_steps=max_steps, model_requests_used=self._run_model_requests, max_model_requests=max_model_requests,
+                    started_monotonic=run_started, wall_clock_limit_s=wall_clock_limit_s,
                     trigger_source=probe.trigger_source, batch_goal=batch_goal,
                 )
             return res
@@ -330,8 +346,8 @@ class VisualActionExecutor:
             step_idx = (continuation.steps_taken + 1) if continuation is not None else 1
             total_turns, pivot_grants, max_pivot_grants, consecutive_pivots = 0, 0, (4 if max_steps >= 4 else 0), 0
             while step_idx <= max_steps and total_turns < (max_steps + max_pivot_grants):
-                if wall_clock_limit_s > 0 and (time.monotonic() - run_started) >= wall_clock_limit_s:
-                    return AgentRunResult(status="max_steps_exhausted", message=f"Paused after reaching the {int(wall_clock_limit_s // 60)}-minute run limit ({step_idx - 1} steps completed)", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
+                if (budget_stop := _check_run_budget(step_idx=step_idx, model_requests_used=self._run_model_requests, max_model_requests=max_model_requests, run_started=run_started, wall_clock_limit_s=wall_clock_limit_s, history=history)) is not None:
+                    return budget_stop
                 total_turns += 1
                 pivot_blocked = False
                 if (veto := self._check_control_gates(step=None, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:

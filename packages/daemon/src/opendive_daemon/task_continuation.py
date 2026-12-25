@@ -11,7 +11,7 @@ from opendive_daemon.fastpath_guards import decompose_multi_step_plan
 from opendive_protocol.events import TriggerSource
 
 DEFAULT_BATCH_MAX_STEPS = 72
-DEFAULT_WALL_CLOCK_LIMIT_S = 300.0
+DEFAULT_WALL_CLOCK_LIMIT_S = 0.0
 MULTI_STEP_APPROVAL_TTL_MS = 180_000
 MAX_CONTINUATION_HISTORY = 14
 MAX_CONTINUATION_NOTES = 24
@@ -47,10 +47,19 @@ class VisualContinuationState:
     history: tuple[str, ...] = ()
     steps_taken: int = 0
     max_steps: int = 28
+    model_requests_used: int = 0
+    max_model_requests: int = 0
     started_monotonic: float = 0.0
     wall_clock_limit_s: float = DEFAULT_WALL_CLOCK_LIMIT_S
     trigger_source: TriggerSource = TriggerSource.VOICE
     batch_goal: bool = False
+
+
+def default_max_model_requests(max_steps: int, *, batch_goal: bool = False) -> int:
+    """Compute NOCA-style carried-over LLM request budget (no arbitrary wall-clock timer)."""
+    if batch_goal:
+        return max(120, int(max_steps) * 2)
+    return max(24, int(max_steps * 1.75))
 
 
 def is_batch_or_long_multi_step_goal(goal: str) -> bool:
@@ -70,6 +79,8 @@ def should_continue_after_red(
 ) -> bool:
     """Decide whether an approved RED step should resume the multi-step visual loop."""
     if cont is None or cont.steps_taken >= cont.max_steps:
+        return False
+    if cont.max_model_requests > 0 and cont.model_requests_used >= cont.max_model_requests:
         return False
     now = time.monotonic() if now_monotonic is None else now_monotonic
     if cont.wall_clock_limit_s > 0 and cont.started_monotonic > 0 and (now - cont.started_monotonic) >= cont.wall_clock_limit_s:
@@ -102,6 +113,8 @@ def advance_continuation(
         history=hist,
         steps_taken=cont.steps_taken + 1,
         max_steps=cont.max_steps,
+        model_requests_used=cont.model_requests_used,
+        max_model_requests=cont.max_model_requests,
         started_monotonic=cont.started_monotonic,
         wall_clock_limit_s=cont.wall_clock_limit_s,
         trigger_source=cont.trigger_source,
@@ -165,6 +178,7 @@ __all__ = [
     "MULTI_STEP_APPROVAL_TTL_MS",
     "VisualContinuationState",
     "advance_continuation",
+    "default_max_model_requests",
     "format_visual_red_summary",
     "is_batch_or_long_multi_step_goal",
     "should_continue_after_red",
