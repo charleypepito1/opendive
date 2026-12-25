@@ -21,6 +21,7 @@ from opendive_daemon import repeat_escalation as _re
 from opendive_daemon import self_ui_and_teach as _st
 from opendive_daemon import task_queue as _tq
 from opendive_daemon import v36_runtime_wiring as _v36
+from opendive_daemon import writing_style as _ws
 from opendive_daemon.agent_loop import LiveAgentLoop
 from opendive_daemon.control_plane import ControlPlane, PlanRevisionResult, RevisionSlot
 from opendive_daemon.dispatch_helpers import DispatchOutcome, KeytermTarget, PendingConfirmation
@@ -331,6 +332,9 @@ class HeadlessDaemon:
             self._pending_gated_step.target_ref = value
         if self.pending_confirmation is not None:
             pending = self.pending_confirmation
+            if slot == "pending_change" and self._pending_direct_action is not None:
+                self._pending_direct_action = _ws.apply_revised_visual_text(self._pending_direct_action, value)
+                _ws.learn_from_reply_edit(value, original_draft=pending.plan.summary, active_app=pending.probe.active_app, goal=pending.plan.utterance, blindfolded=pending.decision.blocked_by_blindfold)
             new_probe = pending.probe.model_copy(update={"active_app": value}) if slot == "scope" else pending.probe
             new_plan = pending.plan.model_copy(update={"action_id": rev.approval.approval_id, "summary": value if slot == "pending_change" else pending.plan.summary})
             self.pending_confirmation = _rb.rebind_confirmation(pending, rev.approval, plan=new_plan, probe=new_probe, step=self._pending_gated_step, pending_action=self._pending_direct_action)
@@ -434,8 +438,13 @@ class HeadlessDaemon:
 
         probe = self._build_probe(cleaned, effective_source)
         t_route = time.perf_counter()
-        if not skip_fastpath and getattr(self._pending_question, "mode", None) != "teach" and (pref_out := _opv.try_dispatch_overlay_pref(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
-            return pref_out
+        if not skip_fastpath and getattr(self._pending_question, "mode", None) != "teach":
+            if (pref_out := _opv.try_dispatch_overlay_pref(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
+                return pref_out
+            if (style_msg := _ws.try_apply_voice_style_rule(cleaned)) is not None:
+                self._emit(self.fsm.complete("style_rule_saved"))
+                self._emit(ev.ActionResultEvent(action_id=f"style-{int(time.time() * 1000)}", status="ok", message=style_msg, tier=ExecutionTier.TIER0, latency_ms=max(0.0, (time.perf_counter() - started) * 1000.0)))
+                return DispatchOutcome(status="executed", state=self.fsm.state, tier="tier0", message=style_msg, total_ms=(time.perf_counter() - started) * 1000.0)
         if (pq := self._pending_question) is not None:
             self._pending_question = None
             if (time.monotonic() - pq.asked_at) <= 90.0:

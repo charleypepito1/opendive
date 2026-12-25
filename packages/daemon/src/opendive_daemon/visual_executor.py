@@ -23,6 +23,7 @@ from opendive_daemon import v37_runtime_wiring as _v37
 from opendive_daemon import v38_overlay_feedback as _v38
 from opendive_daemon import verification as _ver
 from opendive_daemon import visual_actions as _va
+from opendive_daemon import writing_style as _ws
 from opendive_daemon.agent_backends import AgentRunResult, ObservationSnapshot
 from opendive_daemon.diag_log import log_diag
 from opendive_daemon.human_tone import format_friendly_error, format_seeing_status
@@ -54,6 +55,14 @@ _NAV_ACTIONS: frozenset[str] = frozenset({"open_url", "focus_tab", "open_app", "
 _FOCUS_SHIFT_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "drag", "press", "type", "open_url", "focus_tab", "open_app", "focus_app", "window_manage"})
 _ENTER_KEYS: frozenset[str] = frozenset({"enter", "return"})
 _extract_question_options = _v38.extract_question_options
+
+
+def _sanitize_step_for_reply(step: VisualPlanStep, goal: str, active_app: str) -> VisualPlanStep:
+    if step.action == "type" and step.text and _ws.is_reply_or_writing_context(goal, active_app, step.label):
+        cleaned = _ws.sanitize_reply_text(step.text)
+        if cleaned != step.text:
+            return step.model_copy(update={"text": cleaned})
+    return step
 
 
 def _resolve_enter_focus_xy(
@@ -178,6 +187,8 @@ class VisualActionExecutor:
         header_lines = [f"Default Browser: {pref_browser}"] if pref_browser else []
         if browser_tab[0] or browser_tab[1]:
             header_lines.append(f"Live Browser Tab: {browser_tab[0][:80]} | URL: {browser_tab[1][:140]}".strip(" |"))
+        if style_block := _ws.format_style_for_planner(goal=goal, active_app=active_app):
+            header_lines.append(style_block)
         if header_lines:
             ax_ctx = "\n".join([*header_lines, ax_ctx]).strip()
         kw: dict[str, Any] = {"screenshot_png": frame_bytes, "ax_text": ax_ctx, "history": list(history), "active_app": active_app, "image_mime": image_mime}
@@ -493,6 +504,7 @@ class VisualActionExecutor:
                                         break
 
                     logical_xy = _resolve_enter_focus_xy(step, logical_xy, typed_focus, b_idx)
+                    step = _sanitize_step_for_reply(step, goal, probe.active_app or self._active_app_name())
                     end_xy = _v38.unmap_drag_end(step, active_transform)
                     pending_xy = logical_xy if logical_xy is not None else ((last_batch_click_xy or typed_focus[0]) if step.action in {"type", "press"} else None)
                     focus_xy = end_xy if (step.action == "drag" and end_xy is not None) else pending_xy
