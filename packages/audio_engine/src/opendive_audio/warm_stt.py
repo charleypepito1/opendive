@@ -56,7 +56,7 @@ def is_allowlisted_stt_model_path(path: Path | str, *, license_spdx: str | None 
 
 
 def find_whisper_server_binary(override: Path | None = None) -> Path | None:
-    """Locate ``whisper-server`` across OpenDive, Homebrew (``/opt/homebrew/bin``, ``/usr/local/bin``), Switchboard, and PATH."""
+    """Locate ``whisper-server`` across OpenDive, Homebrew (``/opt/homebrew/bin``, ``/usr/local/bin``), and PATH."""
     return _whisper_stt.find_whisper_server_binary(override=override)
 
 

@@ -27,7 +27,7 @@
           <span>Doctor</span>
           <span class="pill-count mono" id="doctor-pill-count" hidden>0</span>
         </button>
-        <button id="btn-rescan" class="btn-secondary" type="button">Rescan PC</button>
+        <button id="btn-rescan" class="btn-secondary" type="button">Rescan</button>
       </div>
     </header>
 
@@ -35,7 +35,7 @@
       <!-- ==================== CONCEPT A: RECOMMENDATION SHEET (FIRST-RUN) ==================== -->
       <section class="summary-view" id="view-summary" aria-label="Recommended Setup">
         <div class="rec-banner hero-verdict" id="rec-banner">
-          <span class="rec-tag">Recommended Best Setup for Your PC</span>
+          <span class="rec-tag">Recommended Setup for Your Computer</span>
           <strong class="verdict-h1" id="best-headline">Scanning your hardware…</strong>
           <p class="verdict-lead" id="rec-rationale"></p>
           <div class="verdict-meta">
@@ -253,7 +253,7 @@
             <div class="panel-head"><h2 class="pane-h2" id="h-writing">Your Writing Voice</h2><span class="badge ok" id="style-status-badge">Anti-Slop On</span></div>
             <p class="muted">Paste up to <strong>15 of your recent messages or emails</strong> so OpenDive learns how <em>you</em> write. Stored 100% locally in your personal config - never hardcoded or uploaded.</p>
             <div class="drive-box">
-              <div class="panel-head"><span class="field-label">Paste Your Latest Messages (up to 15, one per line or blank-line separated)</span><span class="badge mono" id="style-count-badge">0 / 15</span></div>
+              <div class="panel-head"><label class="field-label" for="style-samples-input">Paste Your Latest Messages (up to 15, one per line or blank-line separated)</label><span class="badge mono" id="style-count-badge">0 / 15 pasted</span></div>
               <textarea id="style-samples-input" rows="6" style="width:100%;resize:vertical;padding:9px 11px;border-radius:6px;background:var(--bg);border:1px solid var(--line-2);color:var(--tx);font:13px/1.45 var(--font);box-sizing:border-box;" placeholder="yo sounds good, see you at 9&#10;Hey Alex, looks good for Friday, thanks!&#10;ouais parfait on se parle demain"></textarea>
               <div class="secrets-box mt-8">
                 <label class="field"><span class="field-label">Applies To</span><select id="style-channel-select"><option value="auto">Auto-detect (Chat &amp; Emails)</option><option value="chat">Chat &amp; DMs (Discord, Messages, Slack)</option><option value="email">Emails (Mail, Gmail, Outlook)</option></select></label>
@@ -380,7 +380,7 @@
                 <div id="redactor-options" hidden>
                   <label class="field mt-8">
                     <span class="field-label">BYO ONNX Weights Folder (drop your own <code>.onnx</code> files here)</span>
-                    <input id="redactor-dir-input" type="text" placeholder="e.g. E:\OpenDive\models\visual_redactor" autocomplete="off">
+                    <input id="redactor-dir-input" type="text" placeholder="e.g. ~/.cache/opendive/models/visual_redactor" autocomplete="off">
                   </label>
                   <label class="check-row" id="relax-blindfold-row">
                     <input type="checkbox" id="chk-relax-blindfold">

@@ -394,7 +394,8 @@ pub fn run() {
             tray::setup_tray(handle)?;
             crate::panel_macos::request_macos_permissions(false);
             if let Err((hotkey, err)) = register_global_hotkey(handle) {
-                let payload = serde_json::json!({"hotkey": hotkey, "error": err, "fallback": "Win+Alt+Space"});
+                let fb = if cfg!(target_os = "macos") { "Option+Space" } else if cfg!(target_os = "windows") { "Win+Alt+Space" } else { "Ctrl+Space" };
+                let payload = serde_json::json!({"hotkey": hotkey, "error": err, "fallback": fb});
                 eprintln!("[opendive-overlay] global shortcut conflict warning: {}", payload);
                 handle.state::<HotkeyConflictState>().set(payload.clone());
                 let _ = handle.emit_to(HUD_PILL_LABEL, GLOBAL_HOTKEY_CONFLICT_EVENT, payload);

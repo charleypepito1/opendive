@@ -168,11 +168,7 @@ def analyze_messages_into_style(
     if messages:
         resolved_ch = _infer_channel(messages, channel)
         voice_summary, _ = _synthesize_voice_summary(messages)
-        if channel == "auto":
-            prof.chat_style = voice_summary
-            if resolved_ch == "email":
-                prof.email_style = voice_summary
-        elif resolved_ch == "email":
+        if resolved_ch == "email":
             prof.email_style = voice_summary
         else:
             prof.chat_style = voice_summary

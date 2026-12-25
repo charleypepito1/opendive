@@ -251,11 +251,21 @@ def _resolve_approved_xy(action: PendingDirectAction) -> tuple[float, float] | N
     return None
 
 
+def _is_live_adapter(adapter: Any | None) -> bool:
+    """Return True when ``adapter`` is a real OSAdapter (macOS/Windows/Linux), not a test stub."""
+    if adapter is None:
+        return False
+    runner = getattr(adapter, "_runner", "stub")
+    if runner is None:
+        return True
+    return callable(runner) and getattr(runner, "__name__", "") == "_default_runner"
+
+
 def _restore_target_app_focus_for_red(adapter: Any | None, preferred_app: str | None) -> None:
     """Re-activate the target desktop app after approval so HUD dismissal never leaves focus stranded."""
     if adapter is None or not preferred_app:
         return
-    is_live_adapter = getattr(adapter, "_runner", "stub") is None
+    is_live_adapter = _is_live_adapter(adapter)
     if sys.platform == "darwin":
         from opendive_os.native_actions import restore_non_hud_focus
 
@@ -358,8 +368,7 @@ def execute_pending_direct_action(
 
                     should_verify = (
                         vstep.action in {"click", "double_click", "type", "press"}
-                        and daemon.adapter is not None
-                        and getattr(daemon.adapter, "_runner", "stub") is None
+                        and _is_live_adapter(daemon.adapter)
                     )
                     before_cap = await asyncio.to_thread(_cap_now) if should_verify else None
                     ok_v, msg_v = await asyncio.to_thread(

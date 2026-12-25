@@ -339,6 +339,9 @@ class TinyRouterRuntime:
         )
         if dec is None:
             return None
+        scoped_ok, scoped_reason = _sg.check_scoped_app(probe, config.safety)
+        if not scoped_ok:
+            return AgentRunResult(status="blocked", message=scoped_reason or "scoped_app_blocked", tier=ExecutionTier.TIER1_5)
         bf_msg, _ = _v38.check_live_blindfold_and_purge(probe, config=config, adapter=adapter, desktop_gbuffer=gbuffer)
         if bf_msg is not None:
             return AgentRunResult(status="blocked", message=bf_msg, tier=ExecutionTier.TIER1_5)
@@ -379,7 +382,7 @@ class TinyRouterRuntime:
 
         if dec.action == "type" and dec.ref in elem_map and dec.target and adapter is not None:
             el = elem_map[dec.ref]
-            if _sg.check_name_floor_override(el.label) or _sg.is_denied_shell_text(dec.target):
+            if _sg.is_destructive_target(el.label, action="type", submit=True) or _sg.is_denied_shell_text(dec.target):
                 return None
             tb = ScreenRect(x=el.bounds[0], y=el.bounds[1], width=max(1.0, el.bounds[2]), height=max(1.0, el.bounds[3]))
             _v38.emit_action_animation(emit, "type", bounds=tb, label=dec.target[:40], target_id="tiny-type", direct_hit=True)

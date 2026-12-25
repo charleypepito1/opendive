@@ -21,17 +21,19 @@
   }
 
   function updateCounter() {
-    if (countBadge) countBadge.textContent = `${countPasted()} / 15`;
+    if (countBadge) countBadge.textContent = `${countPasted()} / 15 pasted`;
   }
 
   function applyStyleSnapshot(data) {
     if (!data || typeof data !== "object") return;
     const exCount = Number(data.examples_count || 0);
-    if ($("chk-style-noslop") && data.no_ai_slop !== undefined) $("chk-style-noslop").checked = Boolean(data.no_ai_slop);
-    if ($("chk-style-nodash") && data.no_em_dashes !== undefined) $("chk-style-nodash").checked = Boolean(data.no_em_dashes);
+    const noSlop = data.no_ai_slop !== undefined ? Boolean(data.no_ai_slop) : true;
+    const noDash = data.no_em_dashes !== undefined ? Boolean(data.no_em_dashes) : true;
+    if ($("chk-style-noslop")) $("chk-style-noslop").checked = noSlop;
+    if ($("chk-style-nodash")) $("chk-style-nodash").checked = noDash;
     if ($("style-signoff-input") && data.sign_off_email !== undefined) $("style-signoff-input").value = String(data.sign_off_email || "");
     if (statusBadge) {
-      statusBadge.textContent = exCount > 0 ? `Trained (${exCount} samples)` : "Anti-Slop On";
+      statusBadge.textContent = exCount > 0 ? `Trained (${exCount} samples)` : (noSlop ? "Anti-Slop On" : (noDash ? "No Dashes" : "Custom"));
       statusBadge.className = "badge ok";
     }
     if ($("rec-style-val")) {

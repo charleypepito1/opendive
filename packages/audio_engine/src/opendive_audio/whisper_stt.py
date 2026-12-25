@@ -1,10 +1,9 @@
-"""Local ``whisper.cpp`` (``whisper-cli``) STT backend - same high-accuracy engine as Switchboard.
+"""Local ``whisper.cpp`` (``whisper-cli``) STT backend.
 
 Auto-discovers ``whisper-cli`` / ``whisper-cli.exe`` and GGML models (preferring
 ``ggml-large-v3-turbo-q5_0.bin`` -> ``ggml-small.en.bin`` -> ``ggml-base.en.bin``)
-from OpenDive's cache, PATH, and existing local voice installs (such as Switchboard's
-``%LOCALAPPDATA%\\Switchboard\\voice`` on Windows). Zero extra Python dependencies,
-MIT-compatible, zero idle RAM between utterances.
+from OpenDive's cache, PATH, Homebrew, and standard local Whisper directories.
+Zero extra Python dependencies, MIT-compatible, zero idle RAM between utterances.
 """
 
 from __future__ import annotations
@@ -53,16 +52,17 @@ def _search_dirs() -> list[Path]:
     dirs: list[Path] = [cache_models_root() / "whisper"]
     if sys.platform == "win32":
         if local_app := os.environ.get("LOCALAPPDATA", "").strip():
-            dirs.extend((Path(local_app) / "Switchboard" / "voice", Path(local_app) / "whisper.cpp"))
+            dirs.append(Path(local_app) / "whisper.cpp")
         dirs.extend((home / ".cache" / "whisper", home / ".cache" / "whisper.cpp"))
     elif sys.platform == "darwin":
         dirs.extend((
-            home / "Library" / "Application Support" / "Switchboard" / "voice",
             home / ".cache" / "whisper",
             home / ".cache" / "whisper.cpp",
             home / ".local" / "share" / "whisper",
             Path("/opt/homebrew/share/whisper.cpp"),
+            Path("/opt/homebrew/share/whisper-cpp"),
             Path("/usr/local/share/whisper.cpp"),
+            Path("/usr/local/share/whisper-cpp"),
             Path("/opt/homebrew/bin"),
             Path("/usr/local/bin"),
         ))
@@ -114,7 +114,7 @@ def _find_binary_in_search_dirs(exe_names: Sequence[str], *, override: Path | No
 
 
 def find_whisper_server_binary(override: Path | None = None) -> Path | None:
-    """Locate ``whisper-server`` / ``whisper-server.exe`` across OpenDive, Homebrew, Switchboard, and PATH."""
+    """Locate ``whisper-server`` / ``whisper-server.exe`` across OpenDive, Homebrew, and PATH."""
     names = ("whisper-server.exe", "whisper-server") if sys.platform == "win32" else ("whisper-server",)
     return _find_binary_in_search_dirs(names, override=override)
 

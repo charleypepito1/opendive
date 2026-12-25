@@ -428,10 +428,14 @@ def run_setup_install(
         relax_blindfold_with_visual_redactor=relax_blindfold_with_visual_redactor, visual_redactor_model_dir=visual_redactor_model_dir,
         cache_root=cache_root if cache_dir is not None else None, config_path=config_path, secrets=secrets,
     )
-    _persist_audio_stt_settings(written_cfg, stt_engine=persisted_stt, stt_language="auto")
+    eff_stt = persisted_stt
+    if wants_whisper and isinstance(whisper_res, dict) and not whisper_res.get("ok"):
+        emit({"type": "stage", "stage": "whisper", "message": f"Whisper setup note: {whisper_res.get('error') or 'unavailable'} - falling back to auto STT"})
+        eff_stt = "moonshine" if wants_moonshine else "auto"
+    _persist_audio_stt_settings(written_cfg, stt_engine=eff_stt, stt_language="auto")
     summary = {
         "type": "done", "ok": True, "profile": profile, "moonshine": moonshine_variant,
-        "voice_engine": persisted_stt, "stt_language": "auto", "include_moonshine": wants_moonshine,
+        "voice_engine": eff_stt, "stt_language": "auto", "include_moonshine": wants_moonshine,
         "whisper": whisper_res, "config_path": str(written_cfg), "models_dir": str(models_dir), "ocu": ocu_note,
     }
     emit(summary)

@@ -229,9 +229,9 @@ async def test_system1_rejects_hallucinated_unrequested_safari_open_app() -> Non
 
     gbuffer = DesktopGBuffer()
     snap = gbuffer.update_from_sources(
-        app_id="Switchboard",
-        window_title="Switchboard",
-        open_windows=["Switchboard", "Brave Browser"],
+        app_id="Dashboard",
+        window_title="Dashboard",
+        open_windows=["Dashboard", "Brave Browser"],
         ocr_elements=(OcrElement(text="Chat", x=20.0, y=20.0, width=60.0, height=20.0, confidence=0.99),),
     )
 
@@ -247,12 +247,12 @@ async def test_system1_rejects_hallucinated_unrequested_safari_open_app() -> Non
             return type("R", (), {"ok": True, "message": f"Opened {name}"})()
 
         def get_active_window(self) -> Any:
-            return type("W", (), {"app_name": "Switchboard", "window_title": "Switchboard", "url": None})()
+            return type("W", (), {"app_name": "Dashboard", "window_title": "Dashboard", "url": None})()
 
     # Must reject unrequested 'Safari' when user asked about YouTube history -> hands off to Vision!
     res, esc = await try_system1_grounded_stage(
         "open my youtube history",
-        ContextProbe(utterance="open my youtube history", active_app="Switchboard"),
+        ContextProbe(utterance="open my youtube history", active_app="Dashboard"),
         gbuffer=gbuffer,
         snap=snap,
         config=OpenDiveConfig(),

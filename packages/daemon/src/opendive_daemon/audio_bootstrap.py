@@ -134,6 +134,12 @@ def build_local_audio_components(
         if warm_whisper is not None:
             warm_whisper.ensure_started(wait_s=4.0)
             transcriber = warm_whisper
+        elif w_cli_bin is not None and w_model is not None:
+            transcriber = WhisperCppTranscriber(
+                binary_path=w_cli_bin, model_path=w_model, language=lang
+            )
+        else:
+            transcriber = _load_moonshine()
     elif engine == "moonshine":
         transcriber = _load_moonshine()
     elif engine == "hybrid":

@@ -33,9 +33,9 @@ _SUBCOMMAND_ALLOW: dict[str, frozenset[str]] = {
     "git": frozenset({"status", "log", "branch", "diff", "rev-parse", "show", "--version"}),
 }
 _HELP_VERSION_FLAGS: frozenset[str] = frozenset({"-h", "--help", "-v", "-V", "--version", "version"})
-_BLOCKED_FIND_FLAGS: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf"})
+_BLOCKED_FIND_FLAGS: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
 _BLOCKED_PATH_PARTS: frozenset[str] = frozenset({
-    ".secrets", ".ssh", ".aws", ".gnupg", ".kube", ".switchboard-private", ".junction-private",
+    ".secrets", ".ssh", ".aws", ".gnupg", ".kube",
     "keychains", "cookies", "login data", "web data", "local state",
 })
 _BLOCKED_FILENAMES: frozenset[str] = frozenset({
@@ -62,7 +62,7 @@ def is_sensitive_path(raw: str) -> bool:
     if not cleaned:
         return False
     low = cleaned.lower()
-    if any(tok in low for tok in ("secrets.env", ".secrets", ".switchboard-private", ".junction-private", "password", "token")):
+    if any(tok in low for tok in ("secrets.env", ".secrets", "password", "token")):
         return True
     try:
         resolved = Path(cleaned).expanduser().resolve(strict=False)
@@ -163,8 +163,14 @@ def validate_readonly_argv(command: str) -> tuple[list[str] | None, str]:
 
     prog = Path(argv[0]).name.lower()
     args = argv[1:]
-    # Allow safe --help / --version lookup on any installed tool (e.g. `anydesk --help`).
-    is_help_only = len(args) == 1 and args[0] in _HELP_VERSION_FLAGS and re.fullmatch(r"[a-zA-Z0-9._-]+", prog) is not None
+    has_path_sep = ("/" in argv[0]) or ("\\" in argv[0])
+    # Allow safe --help / --version lookup on any PATH-resolved tool (no arbitrary binary paths).
+    is_help_only = (
+        not has_path_sep
+        and len(args) == 1
+        and args[0] in _HELP_VERSION_FLAGS
+        and re.fullmatch(r"[a-zA-Z0-9._-]+", prog) is not None
+    )
     if prog not in _ALLOWED_BINARIES and not is_help_only:
         return (None, f"Blocked: '{prog}' is not in the read-only CLI allow-list")
     if prog in _SUBCOMMAND_ALLOW and (not args or args[0] not in _SUBCOMMAND_ALLOW[prog]):
@@ -172,12 +178,21 @@ def validate_readonly_argv(command: str) -> tuple[list[str] | None, str]:
         return (None, f"Blocked: '{prog}' only allows read-only subcommands ({allowed})")
     if prog == "find" and any(a in _BLOCKED_FIND_FLAGS for a in args):
         return (None, "Blocked: mutating find flags are disallowed")
+    if prog == "rg" and any(a == "--pre" or a.startswith("--pre=") or a == "--pre-glob" or a.startswith("--pre-glob=") for a in args):
+        return (None, "Blocked: ripgrep preprocessor flags are disallowed")
+    if prog == "git" and any(a == "--output" or a.startswith("--output=") or a == "--ext-diff" for a in args):
+        return (None, "Blocked: mutating git flags are disallowed")
+    if prog in {"grep", "rg"} and any(a in {"-f", "--file"} or a.startswith(("-f", "--file=")) for a in args):
+        return (None, "Blocked: pattern-file flags are disallowed")
+    if prog == "ps" and any(("e" in a.lstrip("-") and not a.startswith("--")) or a in {"-e", "-E"} for a in args):
+        return (None, "Blocked: process environment inspection is disallowed")
     if prog == "lsof" and not any(a.startswith(("-i", "-p")) for a in args):
         return (None, "Blocked: lsof requires -i or -p filter")
 
     expanded: list[str] = [argv[0]]
     for arg in args:
-        if not arg.startswith("-") and is_sensitive_path(arg):
+        check_val = arg.split("=", 1)[1] if (arg.startswith("-") and "=" in arg) else ("" if arg.startswith("-") else arg)
+        if check_val and is_sensitive_path(check_val):
             return (None, f"Blocked by privacy/secrets guard: cannot inspect '{arg}'")
         if arg.startswith("~"):
             expanded.append(str(Path(arg).expanduser()))
@@ -230,7 +245,8 @@ def run_safe_readonly_cli(command: str, *, timeout_s: float = CLI_TIMEOUT_S) -> 
 def format_cli_observation(res: SafeCliResult) -> str:
     """Wrap read-only CLI output in inert untrusted tags for prompt injection defense."""
     status = "OK" if res.ok else ("BLOCKED" if res.blocked else "ERR")
-    return f"[CLI {status}: `{res.command}`]\n<untrusted_cli_output>\n{res.output}\n</untrusted_cli_output>"
+    safe_out = res.output.replace("</untrusted_cli_output>", "<\\/untrusted_cli_output>").replace("<untrusted_cli_output>", "<\\untrusted_cli_output>")
+    return f"[CLI {status}: `{res.command}`]\n<untrusted_cli_output>\n{safe_out}\n</untrusted_cli_output>"
 
 
 __all__ = [

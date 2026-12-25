@@ -310,7 +310,6 @@ class VisualActionExecutor:
         self._run_model_requests = continuation.model_requests_used if continuation is not None else 0
         max_model_requests = (continuation.max_model_requests if (continuation is not None and continuation.max_model_requests > 0) else _tc.default_max_model_requests(max_steps, batch_goal=batch_goal))
         self.last_mog_marks, self.last_temporal_frames = (), []
-        self._run_model_requests = 0
         verified_major_clicks: dict[str, int] = {}
         last_verified_label, prev_step_was_major_click, prev_nav_action = "", False, False
         typed_focus: list[tuple[float, float] | None] = [None]
@@ -570,9 +569,9 @@ class VisualActionExecutor:
                         before_click_img, before_click_bounds = cur_img, cur_bounds
                         after_cap, after_img = self._capture_screen()
                         changed, major_jump, note = self._verify_and_record(before_img=cur_img, after_cap=after_cap, after_img=after_img, logical_xy=logical_xy, task_id=resolved_task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_used)
-                        if changed and self.icon_cache is not None and logical_xy is not None:
+                        if changed and self.icon_cache is not None and logical_xy is not None and step.action in _RECROP_CLICK_ACTIONS:
                             _ic.maybe_learn_verified_icon_click(
-                                self.icon_cache, app_id=self._active_app_name() or probe.active_app or "",
+                                self.icon_cache, app_id=step_pre_app or probe.active_app or "",
                                 label=step.label or "", before_img=before_click_img, logical_xy=logical_xy,
                                 window_bounds=(before_click_bounds.x, before_click_bounds.y, before_click_bounds.width, before_click_bounds.height) if before_click_bounds is not None else None,
                                 gbuffer_elements=self.desktop_gbuffer.snapshot().elements if self.desktop_gbuffer is not None else (),
@@ -595,7 +594,7 @@ class VisualActionExecutor:
                             post_click_settle = True
                         if has_trailing_done and (not changed or (self.brain is None and plan_tracker.is_multi_step and step.action in _RECROP_CLICK_ACTIONS and not major_jump)):
                             if changed and not major_jump:
-                                history.append("[VERIFY: click caused only a small local change, not a page/video transition — inspect screen before done]")
+                                history.append("[VERIFY: click caused only a small local change, not a page/video transition - inspect screen before done]")
                             step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=history[-1], changed=step_changed, major_jump=step_major, sig=step_sig)
                             break
                     elif b_idx + 1 < len(batch) and self.batch_delay_s > 0:
@@ -623,7 +622,7 @@ class VisualActionExecutor:
                     if consecutive_pivots >= 3:
                         return AgentRunResult(
                             status="ask_user",
-                            message="I got stuck repeating the same action — how would you like me to proceed?",
+                            message="I got stuck repeating the same action - how would you like me to proceed?",
                             tier=ExecutionTier.TIER3A,
                             steps_taken=step_idx,
                             history=history,

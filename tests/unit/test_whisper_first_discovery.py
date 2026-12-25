@@ -32,7 +32,7 @@ from opendive_daemon.doctor import (
 from opendive_protocol.config import AudioConfig, OpenDiveConfig
 
 
-def test_search_dirs_covers_homebrew_switchboard_and_cache_per_platform(
+def test_search_dirs_covers_homebrew_and_cache_per_platform(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_home = tmp_path / "home"
@@ -40,16 +40,15 @@ def test_search_dirs_covers_homebrew_switchboard_and_cache_per_platform(
     monkeypatch.setenv("OPENDIVE_CACHE_DIR", str(fake_cache))
     monkeypatch.setattr(Path, "home", staticmethod(lambda: fake_home))
 
-    # macOS (.app bundle without PATH still finds Homebrew & Switchboard)
+    # macOS (.app bundle without PATH still finds Homebrew & standard caches)
     monkeypatch.setattr(sys, "platform", "darwin")
     mac_dirs = _search_dirs()
     assert fake_cache / "models" / "whisper" in mac_dirs
-    assert fake_home / "Library" / "Application Support" / "Switchboard" / "voice" in mac_dirs
     assert fake_home / ".cache" / "whisper" in mac_dirs
     assert fake_home / ".cache" / "whisper.cpp" in mac_dirs
     assert fake_home / ".local" / "share" / "whisper" in mac_dirs
     assert Path("/opt/homebrew/share/whisper.cpp") in mac_dirs
-    assert Path("/opt/homebrew/share/whisper-cpp") not in mac_dirs
+    assert Path("/opt/homebrew/share/whisper-cpp") in mac_dirs
     assert Path("/usr/local/share/whisper.cpp") in mac_dirs
     assert Path("/opt/homebrew/bin") in mac_dirs
     assert Path("/usr/local/bin") in mac_dirs
@@ -58,7 +57,6 @@ def test_search_dirs_covers_homebrew_switchboard_and_cache_per_platform(
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
     win_dirs = _search_dirs()
-    assert tmp_path / "LocalAppData" / "Switchboard" / "voice" in win_dirs
     assert tmp_path / "LocalAppData" / "whisper.cpp" in win_dirs
     assert fake_home / ".cache" / "whisper" in win_dirs
     assert fake_home / ".cache" / "whisper.cpp" in win_dirs
@@ -122,11 +120,11 @@ def test_discovery_ignores_for_tests_and_tiny_fixtures_but_picks_real_models(
     assert found_real == real_tiny
 
     # Preferred large-v3-turbo in another search dir wins over ggml-tiny.bin.
-    switchboard = tmp_path / "switchboard"
-    switchboard.mkdir()
-    turbo = switchboard / "ggml-large-v3-turbo-q5_0.bin"
+    local_models = tmp_path / "local_models"
+    local_models.mkdir()
+    turbo = local_models / "ggml-large-v3-turbo-q5_0.bin"
     turbo.write_bytes(b"turbo")
-    monkeypatch.setattr(whisper_stt, "_search_dirs", lambda: [brew_share, switchboard, brew_bin])
+    monkeypatch.setattr(whisper_stt, "_search_dirs", lambda: [brew_share, local_models, brew_bin])
 
     info_ready = detect_whisper_installation()
     assert info_ready["server_binary"] == srv

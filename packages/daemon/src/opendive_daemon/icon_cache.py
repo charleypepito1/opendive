@@ -132,7 +132,7 @@ def match_icon_in_image(
     entry: CachedIconEntry,
     *,
     window_bounds: tuple[float, float, float, float] | None = None,
-    scales: Sequence[float] = (1.0, 1.25, 1.5),
+    scales: Sequence[float] = (0.75, 1.0, 1.25, 1.5, 2.0),
     roi_margin_frac: float = 0.14,
 ) -> IconMatchResult:
     """Relocate ``entry`` inside ``screen_img`` across Light/Dark flips and DPI scales (< 40 ms)."""

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tomllib
@@ -17,20 +18,10 @@ MAX_RULE_CHARS = 180
 MAX_EXAMPLE_CHARS = 240
 
 DEFAULT_BANNED_PHRASES: tuple[str, ...] = (
-    "I hope this email finds you well",
-    "I hope this message finds you well",
-    "I hope you are doing well",
-    "Thank you for reaching out",
-    "Thanks for reaching out",
-    "Please don't hesitate to",
-    "Please let me know if you have any questions",
-    "I'd be happy to",
-    "Certainly",
-    "Absolutely",
-    "Delve",
-    "Best regards",
-    "Warm regards",
-    "Kind regards",
+    "I hope this email finds you well", "I hope this message finds you well", "I hope you are doing well",
+    "Thank you for reaching out", "Thanks for reaching out", "Please don't hesitate to",
+    "Please let me know if you have any questions", "I'd be happy to", "Certainly", "Absolutely",
+    "Delve", "Best regards", "Warm regards", "Kind regards",
 )
 
 DEFAULT_TONE_RULES: tuple[str, ...] = (
@@ -92,19 +83,21 @@ class WritingStyleProfile:
 
 
 def resolve_writing_style_path() -> Path:
-    """Return the local user config path for ``writing_style.toml`` (isolated by env/HOME)."""
+    """Return the local user config path for ``writing_style.toml`` (isolated by env/XDG/HOME)."""
     override = os.environ.get("OPENDIVE_WRITING_STYLE_PATH", "").strip()
     if override:
         return Path(override).expanduser()
     cfg_dir = os.environ.get("OPENDIVE_CONFIG_DIR", "").strip()
     if cfg_dir:
         return Path(cfg_dir).expanduser() / "writing_style.toml"
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg:
+        return Path(xdg).expanduser() / "opendive" / "writing_style.toml"
     return Path.home() / ".config" / "opendive" / "writing_style.toml"
 
 
 def _toml_quote(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "")
-    return f'"{escaped}"'
+    return json.dumps(value.replace("\r", ""), ensure_ascii=False)
 
 
 def _serialize_style_toml(profile: WritingStyleProfile) -> str:
@@ -163,12 +156,24 @@ def load_writing_style(path: Path | None = None) -> WritingStyleProfile:
 
 
 def save_writing_style(profile: WritingStyleProfile, path: Path | None = None) -> Path:
-    """Persist ``WritingStyleProfile`` atomically to ``writing_style.toml``."""
+    """Persist ``WritingStyleProfile`` atomically with ``0600`` POSIX permissions."""
     target = path or resolve_writing_style_path()
     target.parent.mkdir(parents=True, exist_ok=True)
+    body = _serialize_style_toml(profile)
     tmp = target.with_suffix(".toml.tmp")
-    tmp.write_text(_serialize_style_toml(profile), encoding="utf-8")
-    tmp.replace(target)
+    if os.name == "posix":
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(body)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        tmp.replace(target)
+        os.chmod(target, 0o600)
+    else:
+        tmp.write_text(body, encoding="utf-8")
+        tmp.replace(target)
     return target
 
 
@@ -273,7 +278,7 @@ def learn_from_reply_edit(
     path: Path | None = None,
 ) -> bool:
     """Persist a user-edited reply into ``writing_style.toml`` so OpenDive learns their real voice."""
-    if blindfolded:
+    if blindfolded or not is_reply_or_writing_context(goal, active_app):
         return False
     clean_reply = scrub_secrets(extract_reply_text_from_change(edited_reply)).strip()
     if len(clean_reply) < 3 or _URL_OR_CMD_RE.match(clean_reply):
@@ -421,25 +426,9 @@ def run_style_cli(args: Any) -> int:
 
 
 __all__ = [
-    "DEFAULT_BANNED_PHRASES",
-    "DEFAULT_CHAT_STYLE",
-    "DEFAULT_EMAIL_STYLE",
-    "DEFAULT_TONE_RULES",
-    "StyleExample",
-    "WritingStyleProfile",
-    "add_style_example",
-    "add_style_rule",
-    "apply_revised_visual_text",
-    "detect_writing_channel",
-    "extract_reply_text_from_change",
-    "format_style_for_planner",
-    "is_reply_or_writing_context",
-    "learn_from_reply_edit",
-    "load_writing_style",
-    "register_style_subparser",
-    "resolve_writing_style_path",
-    "run_style_cli",
-    "sanitize_reply_text",
-    "save_writing_style",
-    "try_apply_voice_style_rule",
+    "DEFAULT_BANNED_PHRASES", "DEFAULT_CHAT_STYLE", "DEFAULT_EMAIL_STYLE", "DEFAULT_TONE_RULES",
+    "StyleExample", "WritingStyleProfile", "add_style_example", "add_style_rule", "apply_revised_visual_text",
+    "detect_writing_channel", "extract_reply_text_from_change", "format_style_for_planner",
+    "is_reply_or_writing_context", "learn_from_reply_edit", "load_writing_style", "register_style_subparser",
+    "resolve_writing_style_path", "run_style_cli", "sanitize_reply_text", "save_writing_style", "try_apply_voice_style_rule",
 ]

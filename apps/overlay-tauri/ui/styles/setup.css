@@ -27,7 +27,7 @@
 }
 
 .setup-body button:focus-visible, .setup-body select:focus-visible,
-.setup-body input:focus-visible, .setup-body [tabindex]:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.setup-body input:focus-visible, .setup-body textarea:focus-visible, .setup-body [tabindex]:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
 
 .setup-shell { display: flex; flex-direction: column; height: 100vh; width: 100%; margin: 0 auto; background: var(--obsidian); overflow-x: hidden; }
 

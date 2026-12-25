@@ -1,7 +1,7 @@
 """Smart 1-click installer & detector for ``whisper.cpp`` (``whisper-server`` / ``whisper-cli``).
 
 Reuses any already-installed ``whisper-server`` or ``whisper-cli`` binary (including
-``/opt/homebrew/bin``, ``/usr/local/bin``, PATH, and Switchboard directories) and skips dummy
+``/opt/homebrew/bin``, ``/usr/local/bin``, standard caches, and PATH) and skips dummy
 ``for-tests-*`` GGML files. Downloads the hardware-matched MIT GGML Whisper model into
 ``<cache_dir>/models/whisper/`` when missing, and returns ``already_installed=True`` immediately
 when both binary and model are already present.
@@ -78,15 +78,17 @@ def is_real_ggml_model(path: Path) -> bool:
 def _system_dirs(*, for_models: bool) -> list[Path]:
     if sys.platform == "darwin":
         base = [
-            Path.home() / "Library" / "Application Support" / "Switchboard" / "voice",
+            Path.home() / ".cache" / "whisper",
+            Path.home() / ".cache" / "whisper.cpp",
             Path.home() / ".local" / "share" / "whisper",
         ]
         if for_models:
-            return [*base, Path("/opt/homebrew/share/whisper-cpp"), Path("/usr/local/share/whisper-cpp")]
+            return [*base, Path("/opt/homebrew/share/whisper-cpp"), Path("/opt/homebrew/share/whisper.cpp"), Path("/usr/local/share/whisper-cpp"), Path("/usr/local/share/whisper.cpp")]
         return [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), *base]
     if sys.platform == "win32":
         local_app = os.environ.get("LOCALAPPDATA", "").strip()
-        return [Path(local_app) / "Switchboard" / "voice", Path(local_app) / "whisper.cpp"] if local_app else []
+        extra = [Path.home() / ".cache" / "whisper", Path.home() / ".cache" / "whisper.cpp"]
+        return ([Path(local_app) / "whisper.cpp"] if local_app else []) + extra
     if for_models:
         return [
             Path.home() / ".local" / "share" / "whisper",
@@ -242,9 +244,13 @@ def _stream_download(
     label: str,
     log: Callable[[str], None],
     on_progress: Callable[[int, int, str], None] | None = None,
+    expected_sha256: str | None = None,
 ) -> None:
+    import hashlib
+
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
+    hasher = hashlib.sha256() if expected_sha256 else None
     try:
         with client.stream("GET", url, follow_redirects=True) as resp:
             resp.raise_for_status()
@@ -257,12 +263,18 @@ def _stream_download(
                     if not chunk:
                         continue
                     fh.write(chunk)
+                    if hasher is not None:
+                        hasher.update(chunk)
                     done += len(chunk)
                     if on_progress is not None:
                         on_progress(done, total or done, "downloading")
                     if total > 0 and (pct := int((done * 100) / total)) >= last_pct + 10:
                         last_pct = pct
                         log(f"  {label}: {pct}% ({done // (1024 * 1024)} / {total // (1024 * 1024)} MB)")
+        if hasher is not None and expected_sha256:
+            actual = hasher.hexdigest().lower()
+            if actual != expected_sha256.strip().lower():
+                raise ValueError(f"SHA-256 mismatch for {label}: expected {expected_sha256[:12]}..., got {actual[:12]}...")
         tmp.replace(dest)
         if on_progress is not None:
             size = dest.stat().st_size
@@ -286,16 +298,11 @@ def _install_whisper_binary(
 ) -> tuple[Path | None, str | None]:
     if sys.platform == "win32":
         gpu_plan = probe_gpu_runtime()
-        log(
-            f"Fetching latest ggml-org/whisper.cpp Windows x64 binary release "
-            f"(GPU plan: {gpu_plan.backend} -> {gpu_plan.whisper_gpu_backend})..."
-        )
+        log(f"Fetching latest ggml-org/whisper.cpp Windows x64 binary release (GPU plan: {gpu_plan.backend} -> {gpu_plan.whisper_gpu_backend})...")
         rel_resp = http.get(WHISPER_RELEASES_API)
         rel_resp.raise_for_status()
         releases = rel_resp.json()
-        found = _find_windows_asset_url(
-            releases if isinstance(releases, list) else [], gpu_plan=gpu_plan
-        )
+        found = _find_windows_asset_url(releases if isinstance(releases, list) else [], gpu_plan=gpu_plan)
         if found is None:
             return None, "Could not locate Windows x64 zip asset in recent whisper.cpp releases"
         tag, zip_url = found
@@ -304,12 +311,10 @@ def _install_whisper_binary(
         zip_resp.raise_for_status()
         with zipfile.ZipFile(io.BytesIO(zip_resp.content)) as zf:
             for info in zf.infolist():
-                if info.is_dir():
-                    continue
-                fname = Path(info.filename).name
-                low = fname.lower()
-                if low in {"whisper-server.exe", "whisper-cli.exe"} or low.endswith(".dll"):
-                    (whisper_dir / fname).write_bytes(zf.read(info))
+                if not info.is_dir():
+                    fname = Path(info.filename).name
+                    if fname.lower() in {"whisper-server.exe", "whisper-cli.exe"} or fname.lower().endswith(".dll"):
+                        (whisper_dir / fname).write_bytes(zf.read(info))
         for exe in ("whisper-server.exe", "whisper-cli.exe"):
             if (cand := whisper_dir / exe).is_file():
                 log(f"Installed {exe} -> {cand}")
@@ -317,7 +322,7 @@ def _install_whisper_binary(
         return None, "whisper-server.exe / whisper-cli.exe missing inside downloaded archive"
     if sys.platform == "darwin" and (brew := _find_brew_binary()) is not None:
         log("Installing whisper-cpp via Homebrew...")
-        subprocess.run([brew, "install", "whisper-cpp"], check=False)
+        subprocess.run([brew, "install", "whisper-cpp"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
         if bin_path := find_existing_whisper_binary(cache_dir=cache_dir, check_system=check_system):
             return bin_path, None
         return None, "Homebrew whisper-cpp install completed but whisper-server/whisper-cli was not found"
@@ -334,6 +339,7 @@ def install_whisper_cpp(
     model_override: Path | None = None,
     check_system: bool = True,
     recommended_model: RecommendedWhisperModel | None = None,
+    verify_sha256: bool | None = None,
 ) -> dict[str, Any]:
     """Reuse existing ``whisper-server``/``whisper-cli`` and install the hardware-matched MIT Whisper model."""
     gpu_plan = probe_gpu_runtime() if sys.platform != "darwin" else None
@@ -402,8 +408,10 @@ def install_whisper_cpp(
         if model_path is None:
             dest_model = whisper_dir / rec.filename
             log(f"Downloading {rec.filename} (~{rec.size_mb} MB, {rec.expected_ms_label}) into {whisper_dir} ...")
+            should_verify = (client is None) if verify_sha256 is None else bool(verify_sha256)
             _stream_download(
-                http, rec.url, dest_model, label=rec.filename, log=log, on_progress=on_progress
+                http, rec.url, dest_model, label=rec.filename, log=log, on_progress=on_progress,
+                expected_sha256=(getattr(rec, "sha256", None) or None) if should_verify else None,
             )
             model_path = dest_model
             log(f"Installed Whisper model -> {model_path}")
@@ -430,16 +438,8 @@ def install_whisper_cpp(
 install_whisper_local = install_whisper_cpp
 
 __all__ = [
-    "DEFAULT_WHISPER_MODEL",
-    "DEFAULT_WHISPER_MODEL_URL",
-    "PREFERRED_WHISPER_MODELS",
-    "WHISPER_FULL_DOWNLOAD_MB",
-    "WHISPER_MODEL_DOWNLOAD_MB",
-    "find_existing_whisper_binary",
-    "find_existing_whisper_model",
-    "install_whisper_cpp",
-    "install_whisper_local",
-    "is_real_ggml_model",
-    "is_whisper_cuda_binary",
-    "probe_whisper_installation",
+    "DEFAULT_WHISPER_MODEL", "DEFAULT_WHISPER_MODEL_URL", "PREFERRED_WHISPER_MODELS",
+    "WHISPER_FULL_DOWNLOAD_MB", "WHISPER_MODEL_DOWNLOAD_MB", "find_existing_whisper_binary",
+    "find_existing_whisper_model", "install_whisper_cpp", "install_whisper_local",
+    "is_real_ggml_model", "is_whisper_cuda_binary", "probe_whisper_installation",
 ]

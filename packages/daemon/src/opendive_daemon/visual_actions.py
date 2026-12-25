@@ -135,7 +135,12 @@ def execute_visual_action(
         if adapter is None:
             return (False, "No OSAdapter available to read clipboard")
         r = adapter.clipboard_read()
-        return (r.ok, f"Clipboard content: {(r.message or '').strip()[:800]}" if r.ok else r.message)
+        if not r.ok:
+            return (False, r.message)
+        from opendive_router.structured_router import scrub_secrets
+
+        clip_txt = scrub_secrets(str((r.data or {}).get("text") or "").strip())[:800]
+        return (True, f"Clipboard content: {clip_txt}" if clip_txt else "Clipboard is empty")
     if act == "remember":
         note = (step.text or step.memo or step.label or "").strip()
         return (True, f"Remembered: {note[:120]}" if note else "Remembered note")
@@ -219,7 +224,7 @@ def build_screen_diagnosis_note(
         where = f" (currently on '{live_title[:50]}' | {live_url[:60]})" if (live_title or live_url) else ""
         return (
             f"[SCREEN DIAGNOSIS: '{desc[:80]}' produced NO visual change{where}. "
-            "Check WHERE you are on the current screenshot and WHY it didn't work before retrying — use a visible link/tab/shortcut on screen if available.]"
+            "Check WHERE you are on the current screenshot and WHY it didn't work before retrying - use a visible link/tab/shortcut on screen if available.]"
         )
     return None
 

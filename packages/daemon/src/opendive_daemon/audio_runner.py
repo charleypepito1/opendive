@@ -148,7 +148,7 @@ class AudioPipelineRunner:
                 return False
         self._confirm_since_monotonic = time.monotonic()
         if self.daemon.on_event is not None:
-            self.daemon.on_event(StatusUpdateEvent(phase="listening", detail="Listening — say 'Yes, do it' or 'Cancel'…"))
+            self.daemon.on_event(StatusUpdateEvent(phase="listening", detail="Listening - say 'Yes, do it' or 'Cancel'…"))
         return True
 
     def sync_executing_mic(self, state: DaemonState) -> bool:

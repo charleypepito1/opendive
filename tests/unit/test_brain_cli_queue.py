@@ -154,7 +154,7 @@ def test_safe_readonly_cli_allows_safe_and_blocks_dangerous_or_secrets(tmp_path:
         "find /tmp -delete",
         "cat ~/.config/opendive/secrets.env",
         "cat ~/.ssh/id_ed25519",
-        "cat /Users/charley/.secrets/keys.json",
+        "cat /home/user/.secrets/keys.json",
         "head /tmp/.env",
     ]
     for bad in blocked_cmds:
@@ -162,7 +162,7 @@ def test_safe_readonly_cli_allows_safe_and_blocks_dangerous_or_secrets(tmp_path:
         assert not r.ok and r.blocked, f"Expected BLOCKED for {bad!r}, got {r}"
 
     assert is_sensitive_path("~/.ssh/id_rsa")
-    assert is_sensitive_path("/Users/charley/project/.switchboard-private/foo.txt")
+    assert is_sensitive_path("/home/user/project/.secrets/foo.txt")
     assert not is_sensitive_path(str(sample))
 
 

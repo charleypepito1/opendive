@@ -5,7 +5,7 @@
 
 ## Critical Invariants
 - Keep Rust + JS source files modular (`<=450` lines target; `scripts/check_sizes.py` enforces hard cap).
-- Preserve single-instance tray behavior on Windows (`teardown_tray()` + mutex) and keep both Orb and Precision Rail themes intact unless Charley asks to change a theme.
+- Preserve single-instance tray behavior on Windows (`teardown_tray()` + mutex) and keep both Orb and Precision Rail themes intact unless explicitly requested to change a theme.
 - Never hardcode personal paths, live keys, or fixed ports in frontend or Rust config.
 
 ## Fast Verification

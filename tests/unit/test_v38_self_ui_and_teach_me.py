@@ -26,7 +26,7 @@ from opendive_protocol.overlay_prefs import OverlayPrefs
 def test_directional_hud_move_and_resize_match_tier0_directly() -> None:
     base = OverlayPrefs()
 
-    # Exact utterances Charley spoke live on Windows:
+    # Real utterances spoken live on Windows:
     down = parse_overlay_pref_command("can you move your HUD down", base)
     assert down is not None and down[0].hud_anchor == "bottom_center"
 

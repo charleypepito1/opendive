@@ -1,4 +1,4 @@
-﻿# 1-Click Installer for Switchboard-grade Local Whisper (whisper.cpp + large-v3-turbo-q5_0)
+﻿# 1-Click Installer for High-Accuracy Local Whisper (whisper.cpp + large-v3-turbo-q5_0)
 # Probes GPU cascade: CUDA 13 (driver >= 580) -> CUDA 12.6 (sm_75, driver >= 525) -> Vulkan -> CPU
 # Installs whisper-server.exe, whisper-cli.exe, runtime DLLs, and ggml-large-v3-turbo-q5_0.bin (~574 MB, MIT)
 # into OpenDive's models folder ($OPENDIVE_CACHE_DIR\models\whisper\ or %USERPROFILE%\.cache\opendive\models\whisper\).
@@ -128,7 +128,7 @@ if ($Force -or $needsCudaUpgrade -or (-not ((Test-Path $whisperServerExe) -and (
     Write-Host "whisper-server.exe and whisper-cli.exe already installed -> $whisperDir"
 }
 
-# 2. Download ggml-large-v3-turbo-q5_0.bin (~574 MB, same model Switchboard uses).
+# 2. Download ggml-large-v3-turbo-q5_0.bin (~574 MB, fast multilingual Whisper model).
 $modelName = "ggml-large-v3-turbo-q5_0.bin"
 $modelPath = Join-Path $whisperDir $modelName
 if (-not (Test-Path $modelPath)) {

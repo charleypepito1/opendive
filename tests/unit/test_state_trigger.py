@@ -123,7 +123,7 @@ def test_attach_listeners_webnavigation_and_incognito_no_inject() -> None:
     assert out["execCalls"] == 2
     assert {e["reason"] for e in out["emitted"]} == {"tab_activated", "spa_nav", "nav_completed", "focus_change"}
     incog = next(e for e in out["emitted"] if e["tab_id"] == 2)
-    assert incog["is_incognito"] is True and incog["etld_plus_1"] == "example.com"
+    assert incog["is_incognito"] is True and incog["etld_plus_1"] == "" and incog["url"] == "" and incog["title"] == ""
 
 
 def test_attach_listeners_fallback_to_tabs_onupdated() -> None:

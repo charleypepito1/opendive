@@ -210,7 +210,7 @@ def try_dispatch_self_ui_or_teach(
                 surface_macos_browser(resolved.bundle_id)
             elif (adapter := getattr(daemon, "adapter", None)) is not None:
                 adapter.focus_app(resolved.name)
-            msg = f"Saved {resolved.name} as your preferred browser — I'll use it from now on"
+            msg = f"Saved {resolved.name} as your preferred browser - I'll use it from now on"
         aid = f"bpref-{uuid4().hex[:8]}"
         total_ms = stt_ms + (time.perf_counter() - started) * 1000.0
         if daemon.fsm.state != DaemonState.IDLE:

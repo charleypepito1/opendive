@@ -400,7 +400,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 return EXIT_OK
             except Exception as exc:
-                print(_json.dumps({"type": "error", "message": str(exc)}), flush=True)
+                from opendive_router.structured_router import scrub_secrets
+
+                print(_json.dumps({"type": "error", "message": scrub_secrets(str(exc))}), flush=True)
                 return EXIT_ERROR
 
         report = scan_pc(config_path=args.config, cache_dir=args.cache_dir)

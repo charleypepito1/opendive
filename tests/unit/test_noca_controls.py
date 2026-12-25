@@ -289,7 +289,7 @@ async def test_multi_step_plan_tracker_defers_premature_done_after_open_url() ->
 
     planner = _BatchScriptedPlanner(
         [
-            # Step 1: planner batches [open_url, done] — Plan Gate MUST defer done and continue to Step 2!
+            # Step 1: planner batches [open_url, done] - Plan Gate MUST defer done and continue to Step 2!
             (
                 VisualPlanStep(action="open_url", text="https://www.youtube.com/feed/history", label="YouTube History"),
                 VisualPlanStep(action="done", text="Opened history"),

@@ -318,7 +318,7 @@ opendive/
 
 ## 6. Phase-Gated Implementation Roadmap (Post-Spikes)
 
-- **Pre-Phase (Spikes S1–S6):** Run the 6 deep technical spikes in [SPIKE_PLAN.md](file:///Users/charley/.gemini-gemini-pro-2/antigravity-cli/brain/0380c68e-3516-4a5b-9923-4a5226adc09a/SPIKE_PLAN.md) to eliminate all hardware/API unknowns before committing production code.
+- **Pre-Phase (Spikes S1-S6):** Run the 6 deep technical spikes to eliminate all hardware/API unknowns before committing production code.
 - **Phase 0 - Bootstrap & Frozen Contracts:** `~/opendive` uv workspace, `shared_protocol`, `config.example.toml`, `download_models.py` (SHA256-pinned), `make check`. **Gate 0:** 100% schema/config/license checks pass.
 - **Phase 1 - OS Adapters + App Index + Tier 0/1.5 Fast-Path:** macOS + Windows + Linux adapters, startup app scanner (`rapidfuzz`), TOML macros, `opendive exec`. **Gate 1:** `"open Twitter"`, `"search YouTube for lo-fi"`, `"mute"` execute in `<100 ms` offline; all 3 OS adapters unit-tested.
 - **Phase 2 - System-1 Router + Safety Gate + Eval Harness:** `systemone_client.py` (Cloudflare / Jev / OpenRouter / local Ollama+llama-server), confidence+margin gate, Green/Yellow/Red policy, sensitive-app blindfold, 40+ case eval harness. **Gate 2:** Offline + live eval reports accuracy, OOS rejection `>= 95%`, and Red actions NEVER fire without confirmation.

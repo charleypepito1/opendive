@@ -306,6 +306,9 @@ class OpenDiveMcpServer:
             if mode == ExecutionMode.DRY_RUN:
                 return {"ok": True, "dry_run": True, "message": f"[dry-run] Would {action} {target_ref or ''}".strip()}
             obs = await loop.observe(probe)
+            resolved_el = obs.snapshot.resolve_target(str(target_ref)) if target_ref is not None else None
+            if resolved_el is not None and check_name_floor_override(resolved_el.label):
+                return {"error": "Action requires explicit human RED confirmation in GUI", "requires_confirmation": True}
             step = PlannerStep(
                 action=action,  # type: ignore[arg-type]
                 target_ref=str(target_ref) if target_ref is not None else None,

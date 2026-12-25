@@ -126,7 +126,9 @@ frontier_burst_strikes = 2
 # Loopback-only authenticated WebSocket IPC (port=0 picks an ephemeral port)
 ws_host = "127.0.0.1"
 ws_port = 0
-global_hotkey = "Ctrl+Space"
-type_toggle_hotkey = "Cmd+D"
+# Leave global_hotkey commented out to use OS-safe defaults:
+#   macOS: Option+Space | Windows: Win+Alt+Space | Linux: Ctrl+Space
+# global_hotkey = "Option+Space"
+# type_toggle_hotkey = "Cmd+D"
 enable_nspanel = true
 highlight_ttl_ms = 3000

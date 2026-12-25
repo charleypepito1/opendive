@@ -249,7 +249,7 @@ def test_setup_ui_whisper_first_banner_selector_and_adaptive_cta_in_node() -> No
     setup_html = (UI_DIR / "setup.html").read_text(encoding="utf-8")
     setup_css = (UI_DIR / "styles" / "setup.css").read_text(encoding="utf-8")
     setup_js = (UI_DIR / "js" / "setup.js").read_text(encoding="utf-8")
-    assert "data-moonshine=" not in setup_html and "Recommended Best Setup for Your PC" in setup_html
+    assert "data-moonshine=" not in setup_html and "Recommended Setup for Your Computer" in setup_html
     assert 'id="btn-demo"' not in setup_html and "Try Guided Demo" not in setup_html
     assert 'id="h-router">AI Brain</h2>' in setup_html
     assert "overflow-x: hidden" in setup_css and ".header-actions" in setup_css

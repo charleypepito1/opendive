@@ -24,17 +24,18 @@ function extractEtldPlusOne(urlStr) {
 function buildTriggerPayload(reason, tab, pageState) {
   const ps = pageState && typeof pageState === "object" ? pageState : {};
   const t = tab && typeof tab === "object" ? tab : {};
-  const url = String(t.url || ps.url || "");
+  const isIncognito = Boolean(t.incognito ?? ps.is_incognito ?? false);
+  const url = isIncognito ? "" : String(t.url || ps.url || "");
   return {
     type: "browser_state_trigger",
     reason: String(reason || "nav"),
     tab_id: Number.isInteger(t.id) ? t.id : (Number.isInteger(ps.tab_id) ? ps.tab_id : null),
-    etld_plus_1: extractEtldPlusOne(url),
-    is_incognito: Boolean(t.incognito ?? ps.is_incognito ?? false),
-    active_element_editable: Boolean(ps.active_element_editable),
-    has_password_field: Boolean(ps.has_password_field),
+    etld_plus_1: isIncognito ? "" : extractEtldPlusOne(url),
+    is_incognito: isIncognito,
+    active_element_editable: isIncognito ? false : Boolean(ps.active_element_editable),
+    has_password_field: isIncognito ? false : Boolean(ps.has_password_field),
     url,
-    title: String(t.title || ps.title || ""),
+    title: isIncognito ? "" : String(t.title || ps.title || ""),
   };
 }
 

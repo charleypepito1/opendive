@@ -61,7 +61,7 @@ def _pivot_guidance(action: str, label: str) -> str:
     if act in {"click", "double_click", "right_click"}:
         return f"[STRATEGY PIVOT: {desc} at the same spot already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT click the same spot again! Try zoom to inspect exact pixels, a keyboard shortcut, scroll, focus_app, or a different element.]"
     if act in {"open_app", "focus_app", "focus_tab"}:
-        return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without progress. Check 'Open desktop windows' first — if the target app is already running (or an 'already running' dialog is shown), do NOT launch it again; dismiss any error popup and focus it, or emit ask_user.]"
+        return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without progress. Check 'Open desktop windows' first - if the target app is already running (or an 'already running' dialog is shown), do NOT launch it again; dismiss any error popup and focus it, or emit ask_user.]"
     return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT repeat the same action! Try a completely different approach or emit ask_user.]"
 
 
@@ -139,7 +139,7 @@ class MultiStepPlanTracker:
             items = [f"{idx}. {step}" for idx, step in enumerate(self.steps, start=1)]
             hdr = f"{len(self.steps)} steps"
         return (
-            f"[MULTI-STEP PLAN ({hdr}): {' | '.join(items)} — "
+            f"[MULTI-STEP PLAN ({hdr}): {' | '.join(items)} - "
             "Follow ALL steps in order. Do NOT emit action='done' until EVERY step is visibly complete on screen.]"
         )
 

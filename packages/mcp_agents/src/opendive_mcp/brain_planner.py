@@ -85,7 +85,7 @@ _ASSESSOR_SYSTEM = (
     "- passed=true ONLY if every part of the user's goal is visibly satisfied or confirmed in working memory.\n"
     "- When the goal asked to open a specific item from a feed/channel/list (e.g. latest video, top result) "
     "and the ledger confirms navigating to that source and clicking the target item, and the current screenshot "
-    "shows that item open/playing/loaded from the right creator or source, set passed=true — do NOT force "
+    "shows that item open/playing/loaded from the right creator or source, set passed=true - do NOT force "
     "navigating back to the list just to re-check ordering.\n"
     "- If any step was skipped, still on the list/search page instead of the opened target, blocked by an "
     "error/popup, or left incomplete, set passed=false, explain briefly in missing (<=140 chars), and give "

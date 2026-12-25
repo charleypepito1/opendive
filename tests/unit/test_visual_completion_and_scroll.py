@@ -288,7 +288,7 @@ async def test_visual_executor_pauses_cleanly_when_user_switches_app_mid_task(
 
     class _SwitchAdapter:
         def get_active_window(self) -> Any:
-            return type("W", (), {"app_name": "Switchboard", "window_title": "Switchboard", "url": None})()
+            return type("W", (), {"app_name": "Notes", "window_title": "Notes", "url": None})()
 
     frames = [f0, f1]
     planner = _ScriptedPlanner([
@@ -301,5 +301,5 @@ async def test_visual_executor_pauses_cleanly_when_user_switches_app_mid_task(
         action_runner=lambda s, **__: (True, f"{s.action} {s.label}"),
         max_recrop_retries=0, batch_delay_s=0.0, step_delay_s=0.0,
     ).run("open history", ContextProbe(utterance="open history", active_app="Brave Browser"), max_steps=4)
-    assert res.status == "ok" and "switched to Switchboard" in res.message
+    assert res.status == "ok" and "switched to Notes" in res.message
     assert len(planner.histories) == 1
