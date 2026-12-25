@@ -159,21 +159,13 @@ pub mod commands {
         #[cfg(target_os = "windows")] { return crate::panel_win::set_overlay_canvas_visible_win(&app, visible); }
         #[cfg(not(target_os = "windows"))] { let _ = (app, visible); Ok(()) }
     }
-    #[tauri::command]
-    pub async fn scan_pc_setup(cache_dir: Option<String>) -> Result<serde_json::Value, String> {
-        tauri::async_runtime::spawn_blocking(move || run_pc_scan(cache_dir)).await.map_err(|err| format!("pc scan task failed: {}", err))?
-    }
-    #[tauri::command]
-    pub async fn test_microphone(input_device: Option<String>) -> Result<serde_json::Value, String> {
-        tauri::async_runtime::spawn_blocking(move || run_mic_test(input_device)).await.map_err(|err| format!("mic test task failed: {}", err))?
-    }
-
-    #[tauri::command]
-    pub fn start_setup_install(app: AppHandle, request: SetupInstallRequest) -> Result<(), String> { spawn_setup_install(app, request) }
-    #[tauri::command]
-    pub fn open_setup_wizard(app: AppHandle) -> Result<(), String> { open_setup_window(&app) }
-    #[tauri::command]
-    pub fn open_setup_link(target: String) -> Result<(), String> { crate::setup::open_setup_link(&target) }
+    #[tauri::command] pub async fn scan_pc_setup(cache_dir: Option<String>) -> Result<serde_json::Value, String> { tauri::async_runtime::spawn_blocking(move || run_pc_scan(cache_dir)).await.map_err(|err| format!("pc scan task failed: {}", err))? }
+    #[tauri::command] pub async fn test_microphone(input_device: Option<String>) -> Result<serde_json::Value, String> { tauri::async_runtime::spawn_blocking(move || run_mic_test(input_device)).await.map_err(|err| format!("mic test task failed: {}", err))? }
+    #[tauri::command] pub fn start_setup_install(app: AppHandle, request: SetupInstallRequest) -> Result<(), String> { spawn_setup_install(app, request) }
+    #[tauri::command] pub fn open_setup_wizard(app: AppHandle) -> Result<(), String> { open_setup_window(&app) }
+    #[tauri::command] pub fn open_setup_link(target: String) -> Result<(), String> { crate::setup::open_setup_link(&target) }
+    #[tauri::command] pub async fn get_writing_style() -> Result<serde_json::Value, String> { tauri::async_runtime::spawn_blocking(crate::setup::get_writing_style).await.map_err(|e| format!("style load failed: {}", e))? }
+    #[tauri::command] pub async fn train_writing_style(payload: serde_json::Value) -> Result<serde_json::Value, String> { tauri::async_runtime::spawn_blocking(move || crate::setup::train_writing_style(payload)).await.map_err(|e| format!("style train failed: {}", e))? }
 
     /// Restart the daemon sidecar with newly installed models/config, close Setup, and show HUD.
     /// Fails honestly without closing Setup or emitting `sidecar-restarted` if sidecar restart fails.
@@ -391,7 +383,7 @@ pub fn run() {
             commands::get_browser_pairing_token, commands::show_hud_pill, commands::hide_hud_pill,
             commands::set_hud_focus, commands::set_hud_clickthrough, commands::resize_hud_pill, commands::set_hud_anchor, commands::set_escape_dismiss, commands::set_overlay_visible,
             commands::scan_pc_setup, commands::test_microphone, commands::start_setup_install,
-            commands::open_setup_wizard, commands::open_setup_link, commands::finish_setup_and_launch
+            commands::open_setup_wizard, commands::open_setup_link, commands::finish_setup_and_launch, commands::get_writing_style, commands::train_writing_style
         ])
         .setup(|app| {
             let handle = app.handle();

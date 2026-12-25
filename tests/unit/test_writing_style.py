@@ -20,6 +20,11 @@ from opendive_daemon.writing_style import (
     load_writing_style,
     sanitize_reply_text,
 )
+from opendive_daemon.writing_style_trainer import (
+    analyze_messages_into_style,
+    parse_pasted_messages,
+    reset_writing_style,
+)
 from opendive_mcp.vision_tier3 import CapturedWindow
 from opendive_mcp.visual_planner import VisualPlanOutcome, VisualPlanStep
 from opendive_os.base import ActiveWindowInfo, AdapterResult
@@ -212,3 +217,61 @@ def test_blindfold_prevents_learning_and_voice_and_cli_style_commands_work(
     assert any(ex.reply == "sounds good, see you tomorrow" for ex in prof.examples)
     assert "per my last email" in prof.banned_phrases
     assert "Writing style file:" in capsys.readouterr().out
+
+
+def test_per_user_15_message_trainer_adapts_to_any_user_and_resets(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    import io
+    import json
+
+    # Verify parsing caps at 15 messages and strips timestamps/prefixes.
+    raw_20 = "\n".join(f"[9:{i:02d} PM] You: yo message number {i}" for i in range(1, 21))
+    parsed = parse_pasted_messages(raw_20)
+    assert len(parsed) == 15
+    assert parsed[0] == "yo message number 1"
+
+    # User A (casual lowercase bilingual EN/FR) vs User B (formal English email) in separate homes.
+    user_a = tmp_path / "user_a.toml"
+    res_a = analyze_messages_into_style(
+        "\n".join([
+            "yo sounds good see u at 9",
+            "ouais parfait merci bcp",
+            "haha yeah im down",
+            "salut on se parle demain",
+            "cool got it thanks",
+        ]),
+        channel="auto",
+        path=user_a,
+    )
+    assert res_a["trained_count"] == 5
+    assert "lowercase" in res_a["voice_summary"]
+    assert "bilingual" in res_a["voice_summary"]
+
+    user_b = tmp_path / "user_b.toml"
+    res_b = analyze_messages_into_style(
+        "\n\n".join([
+            "Hi Sam, thanks for sending the slides over before the review meeting tomorrow afternoon. Everything on page four looks solid.",
+            "Hello Jordan, please confirm whether the budget numbers for Q3 are final before we send the deck to finance.",
+        ]),
+        channel="auto",
+        sign_off_email="- Jordan",
+        path=user_b,
+    )
+    assert res_b["detected_channel"] == "email"
+    assert "standard capitalization" in res_b["voice_summary"]
+    assert load_writing_style(user_b).sign_off_email == "- Jordan"
+
+    # Verify Tauri stdin JSON contract + reset cleanly.
+    monkeypatch.setenv("OPENDIVE_WRITING_STYLE_PATH", str(user_a))
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"messages_text": "hey\nsounds good\nsee ya", "channel": "chat", "replace_examples": True})))
+    assert cli_main(["style", "--train-json-stdin"]) == 0
+    out_json = json.loads(capsys.readouterr().out)
+    assert out_json["ok"] is True
+    assert out_json["trained_count"] == 3
+    assert out_json["examples_count"] == 3
+
+    reset_res = reset_writing_style(user_a)
+    assert reset_res["examples_count"] == 0
+    assert reset_res["sign_off_email"] == ""
+

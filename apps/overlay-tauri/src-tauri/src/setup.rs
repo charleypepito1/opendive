@@ -369,6 +369,39 @@ pub fn open_setup_link(target: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Read the current user's local `writing_style.toml` snapshot as JSON via `opendive style --json`.
+pub fn get_writing_style() -> Result<serde_json::Value, String> {
+    let bin = resolve_daemon_bin();
+    let mut cmd = Command::new(&bin);
+    cmd.args(["style", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    configure_hidden_command(&mut cmd);
+    let output = cmd.output().map_err(|err| format!("failed to read writing style: {}", err))?;
+    if !output.status.success() {
+        return Err(format!("writing style load failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .map_err(|err| format!("invalid JSON from writing style: {}", err))
+}
+
+/// Analyze up to 15 pasted messages locally and save per-user `writing_style.toml` via stdin JSON.
+pub fn train_writing_style(payload: serde_json::Value) -> Result<serde_json::Value, String> {
+    let bin = resolve_daemon_bin();
+    let mut cmd = Command::new(&bin);
+    cmd.args(["style", "--train-json-stdin"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    configure_hidden_command(&mut cmd);
+    let mut child = cmd.spawn().map_err(|err| format!("failed to launch style trainer: {}", err))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let encoded = serde_json::to_vec(&payload).map_err(|err| format!("encode style payload failed: {}", err))?;
+        let _ = stdin.write_all(&encoded);
+    }
+    let output = child.wait_with_output().map_err(|err| format!("style trainer failed: {}", err))?;
+    if !output.status.success() {
+        return Err(format!("style training failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .map_err(|err| format!("invalid JSON from style trainer: {}", err))
+}
+
 #[cfg(test)]
 mod tests {
     use super::resolve_setup_link;

@@ -19,7 +19,7 @@
   ];
   const BYOM_LABELS = { gemini: "Gemini API Key (GEMINI_API_KEY)", anthropic: "Anthropic API Key (ANTHROPIC_API_KEY)", openai: "OpenAI API Key (OPENAI_API_KEY)", openrouter: "OpenRouter API Key (OPENROUTER_API_KEY)" };
   const BYOM_ENV_KEYS = { gemini: "GEMINI_API_KEY", anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY" };
-  const WB_TABS = ["overview", "voice", "brain", "browser", "doctor", "storage"];
+  const WB_TABS = ["overview", "voice", "brain", "writing", "browser", "doctor", "storage"];
 
   let scan = null, selectedProfile = "free_hybrid", selectedVoiceEngine = "whisper_server";
   let selectedMoonshine = "small", includeMoonshine = false, selectedRouter = "local_ai";

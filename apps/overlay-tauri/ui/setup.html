@@ -78,6 +78,11 @@
             <div class="r-mid"><span class="r-v mono" id="rec-drive-val">~/.cache/opendive/models</span><span class="r-sub" id="rec-drive-sub">Checking free space…</span></div>
             <button class="btn-secondary" type="button" data-open-tab="storage">Change</button>
           </div>
+          <div class="r-row">
+            <span class="r-k">Writing voice</span>
+            <div class="r-mid"><span class="r-v" id="rec-style-val">Anti-slop · No em-dashes</span><span class="r-sub" id="rec-style-sub">Paste up to 15 of your recent messages so replies sound like you</span></div>
+            <button class="btn-secondary" type="button" data-open-tab="writing">Train</button>
+          </div>
         </div>
 
         <div class="summary-subactions">
@@ -92,6 +97,7 @@
           <button class="wb-nav active" type="button" data-tab="overview"><span>Overview</span></button>
           <button class="wb-nav" type="button" data-tab="voice"><span>Voice &amp; mic</span></button>
           <button class="wb-nav" type="button" data-tab="brain"><span>AI brain</span></button>
+          <button class="wb-nav" type="button" data-tab="writing"><span>Writing voice</span></button>
           <button class="wb-nav" type="button" data-tab="browser"><span>Browser Turbo</span></button>
           <button class="wb-nav" type="button" data-tab="doctor">
             <span>Doctor</span>
@@ -240,6 +246,25 @@
               <strong>What Leaves Your Computer:</strong>
               Audio (mic, clap, VAD, Whisper STT, TTS) &amp; everyday local commands stay <strong>100% local on-device with zero quota</strong>.
             </div>
+          </section>
+
+          <!-- TAB: WRITING VOICE (PER-USER 15-MESSAGE TRAINER) -->
+          <section class="wb-pane" id="tab-writing" hidden aria-labelledby="h-writing">
+            <div class="panel-head"><h2 class="pane-h2" id="h-writing">Your Writing Voice</h2><span class="badge ok" id="style-status-badge">Anti-Slop On</span></div>
+            <p class="muted">Paste up to <strong>15 of your recent messages or emails</strong> so OpenDive learns how <em>you</em> write. Stored 100% locally in your personal config - never hardcoded or uploaded.</p>
+            <div class="drive-box">
+              <div class="panel-head"><span class="field-label">Paste Your Latest Messages (up to 15, one per line or blank-line separated)</span><span class="badge mono" id="style-count-badge">0 / 15</span></div>
+              <textarea id="style-samples-input" rows="6" style="width:100%;resize:vertical;padding:9px 11px;border-radius:6px;background:var(--bg);border:1px solid var(--line-2);color:var(--tx);font:13px/1.45 var(--font);box-sizing:border-box;" placeholder="yo sounds good, see you at 9&#10;Hey Alex, looks good for Friday, thanks!&#10;ouais parfait on se parle demain"></textarea>
+              <div class="secrets-box mt-8">
+                <label class="field"><span class="field-label">Applies To</span><select id="style-channel-select"><option value="auto">Auto-detect (Chat &amp; Emails)</option><option value="chat">Chat &amp; DMs (Discord, Messages, Slack)</option><option value="email">Emails (Mail, Gmail, Outlook)</option></select></label>
+                <label class="field"><span class="field-label">Optional Email Sign-Off (leave blank for none)</span><input id="style-signoff-input" type="text" placeholder="e.g. Thanks, Alex (or leave empty)" autocomplete="off"></label>
+              </div>
+              <label class="check-row mt-8"><input type="checkbox" id="chk-style-noslop" checked><span class="check-row-label">No AI slop (blocks robotic openers like "I hope this email finds you well", "Certainly", stiff sign-offs)</span></label>
+              <label class="check-row"><input type="checkbox" id="chk-style-nodash" checked><span class="check-row-label">No em-dashes or en-dashes (replaces them cleanly before sending)</span></label>
+              <div class="footer-actions mt-8 wrap-actions"><button id="btn-style-train" class="btn-primary" type="button">Analyze &amp; Save My Voice</button><button id="btn-style-reset" class="btn-secondary" type="button">Reset to Defaults</button></div>
+              <div class="note-banner mt-8" id="style-result-banner" hidden><strong id="style-result-title"></strong> <span id="style-result-detail"></span></div>
+            </div>
+            <div class="note-banner"><strong>Learns automatically too:</strong> Anytime you click <strong>Edit</strong> on a permission card and rewrite a draft in your own words, OpenDive learns from that edit locally.</div>
           </section>
 
           <!-- TAB: BROWSER TURBO -->
@@ -397,5 +422,6 @@
   </div>
   <script src="./js/setup.js"></script>
   <script src="./js/setup_polish.js"></script>
+  <script src="./js/setup_style.js"></script>
 </body>
 </html>

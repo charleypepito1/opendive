@@ -11,8 +11,8 @@ from typing import Any, Literal
 
 from opendive_router.structured_router import scrub_secrets
 
-MAX_STYLE_EXAMPLES = 16
-MAX_PROMPT_EXAMPLES = 4
+MAX_STYLE_EXAMPLES = 20
+MAX_PROMPT_EXAMPLES = 5
 MAX_RULE_CHARS = 180
 MAX_EXAMPLE_CHARS = 240
 
@@ -109,33 +109,22 @@ def _toml_quote(value: str) -> str:
 
 def _serialize_style_toml(profile: WritingStyleProfile) -> str:
     lines = [
-        "# OpenDive Personal Writing Style (local-only, never uploaded)",
-        "# Edit rules or add [[examples]] of your real emails/messages so OpenDive writes like you.",
+        "# OpenDive Personal Writing Style (per-user, local-only, never uploaded)",
         f"enabled = {'true' if profile.enabled else 'false'}",
         f"no_ai_slop = {'true' if profile.no_ai_slop else 'false'}",
         f"no_em_dashes = {'true' if profile.no_em_dashes else 'false'}",
         f"chat_style = {_toml_quote(profile.chat_style)}",
         f"email_style = {_toml_quote(profile.email_style)}",
         f"sign_off_email = {_toml_quote(profile.sign_off_email)}",
-        "",
         "tone_rules = [",
         *(f"  {_toml_quote(r[:MAX_RULE_CHARS])}," for r in profile.tone_rules if r.strip()),
         "]",
-        "",
         "banned_phrases = [",
         *(f"  {_toml_quote(p[:100])}," for p in profile.banned_phrases if p.strip()),
         "]",
     ]
     for ex in profile.examples[-MAX_STYLE_EXAMPLES:]:
-        lines.extend(
-            [
-                "",
-                "[[examples]]",
-                f"channel = {_toml_quote(ex.channel)}",
-                f"context = {_toml_quote(ex.context[:120])}",
-                f"reply = {_toml_quote(ex.reply[:MAX_EXAMPLE_CHARS])}",
-            ]
-        )
+        lines.extend(["", "[[examples]]", f"channel = {_toml_quote(ex.channel)}", f"context = {_toml_quote(ex.context[:120])}", f"reply = {_toml_quote(ex.reply[:MAX_EXAMPLE_CHARS])}"])
     return "\n".join(lines) + "\n"
 
 
@@ -381,19 +370,28 @@ def register_style_subparser(subparsers: Any) -> None:
     sp = subparsers.add_parser("style", help="View or train your personal writing style (no AI slop, no em-dashes)")
     sp.add_argument("--show", action="store_true", help="Print current writing_style.toml path and settings")
     sp.add_argument("--add-example", default=None, help="Add a real email/chat reply example written by you")
-    sp.add_argument("--channel", choices=["email", "chat"], default="email", help="Channel for --add-example")
+    sp.add_argument("--channel", choices=["auto", "email", "chat"], default="auto", help="Channel for examples or training")
     sp.add_argument("--context", default="", help="Optional short context for --add-example")
     sp.add_argument("--add-rule", default=None, help="Add a personal writing rule")
     sp.add_argument("--ban", default=None, help="Ban a cliché/slop phrase")
     sp.add_argument("--sign-off", default=None, help="Set your email sign-off (empty string for none)")
+    sp.add_argument("--train-file", default=None, help="Analyze up to 15 pasted messages from a text file")
+    sp.add_argument("--train-json-stdin", action="store_true", help="Train/update style from JSON payload on stdin")
+    sp.add_argument("--reset", action="store_true", help="Reset writing style to neutral defaults")
+    sp.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
 
 
 def run_style_cli(args: Any) -> int:
     """Execute ``opendive style`` subcommand."""
+    from opendive_daemon.writing_style_trainer import handle_extended_style_cli
+
+    if (rc := handle_extended_style_cli(args)) is not None:
+        return rc
     target = resolve_writing_style_path()
     changed = False
     if getattr(args, "add_example", None):
-        add_style_example(str(args.add_example), channel=args.channel, context=str(args.context or ""), path=target)
+        ch: Literal["email", "chat"] = "chat" if args.channel == "chat" else "email"
+        add_style_example(str(args.add_example), channel=ch, context=str(args.context or ""), path=target)
         changed = True
     if getattr(args, "add_rule", None):
         add_style_rule(str(args.add_rule), path=target)
