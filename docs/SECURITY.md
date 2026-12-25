@@ -112,8 +112,9 @@ Implemented in `packages/mcp_agents/src/opendive_mcp/mouse_guard.py` and `apps/o
    - Uses `kCGEventTapOptionListenOnly` (`1`) on macOS and `WH_KEYBOARD_LL` on Windows, armed **only** during `EXECUTING`. It **never** consumes or swallows Escape for foreground applications.
    - **macOS 26 Input Monitoring Caveat:** On macOS 26, `CGEventTapCreate` on combined mouse+key masks can return non-NULL while silently dropping `kCGEventKeyDown` when Input Monitoring is denied. `check_macos_input_monitoring()` and `opendive doctor` explicitly call `CGPreflightListenEventAccess()` directly.
 3. **Minimal Global Hotkey Footprint:**
-   - **OS-global hotkey:** `Ctrl+Space` **only** (registered via `tauri-plugin-global-shortcut`).
-   - **`Cmd+D` / `Ctrl+D` (Voice ↔ Typing toggle):** Scoped strictly to `hud-pill` focus or `ARMED` state in the frontend - never registered globally, so browser Bookmark and IDE Multi-Cursor shortcuts keep working untouched.
+   - **OS-global voice hotkey:** Defaults to `Option+Space` on macOS, `Win+Alt+Space` on Windows, and `Ctrl+Space` on Linux (configurable via `[audio].global_hotkey` in `config.toml`, registered via `tauri-plugin-global-shortcut`).
+   - **Dynamic HUD `Escape` dismiss:** Registered only while an interactive HUD card is visible and unregistered immediately upon dismissal, so foreground apps keep normal `Escape` handling.
+   - **`Cmd+D` / `Ctrl+D` (Voice / Typing toggle):** Scoped strictly to `hud-pill` focus or `ARMED` state in the frontend - never registered globally, so browser Bookmark and IDE Multi-Cursor shortcuts keep working untouched.
 4. **Double-Clap Abort:** A verified double-clap during `EXECUTING` or `AWAITING_CONFIRM` immediately triggers task cancellation.
 
 ---

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "OpenDive Turbo Browser Bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo7IkpWqMH/buzONrt4AcO6XlW9UWFO9lHU9kO9KKpSKWbGiEya6/7wZ1NXxu2hffULU6Su5A7ZfXCUNiYil/fZyV0mSdl5th3HgWw65QoyRl6QPNSBGaRvx3az1fP7zCzaZ6/TS5DAmqv/aZGR0Z+UjwS6+ZPJM85a5yd4+iR7sYaR2nRv/L/26mlLGYK6NANIjsYTlJDgsqBwlCf8lX1Sfj5NdofM0gL1TteGzI8kUVBYBXc1m3Ol5ZoPCMB0hu5xxr1TYxkBddEX6badYKQAhrX1fIcQ8zph7To0O64Lvwa+dPXLoCS9SVmFKFPmzDDeoRkbvLGLaWacxuWjqdMwIDAQAB",
   "description": "Authenticated local loopback-only (127.0.0.1) DOM & tab bridge for OpenDive. Zero external servers, zero telemetry.",
   "permissions": ["tabs", "activeTab", "scripting", "alarms", "storage"],
