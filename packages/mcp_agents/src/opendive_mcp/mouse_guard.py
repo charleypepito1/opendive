@@ -128,6 +128,7 @@ class PhysicalOverrideGuard:
         self._anchor_xy: tuple[float, float] | None = None
         self._last_physical_ms: float | None = None
         self._last_esc_ms: float | None = None
+        self._mouse_grace_until_ms: float = 0.0
         self._ignored_synthetic_count = 0
         self._last_trigger_latency_ms: float | None = None
 
@@ -189,6 +190,7 @@ class PhysicalOverrideGuard:
         active: bool,
         *,
         anchor: tuple[float, float] | None = None,
+        grace_ms: float = 0.0,
     ) -> None:
         """Arm or disarm the guard and reset per-execution tracking state."""
         with self._lock:
@@ -196,14 +198,22 @@ class PhysicalOverrideGuard:
             self._anchor_xy = (float(anchor[0]), float(anchor[1])) if (active and anchor) else None
             self._last_physical_ms = None
             self._last_esc_ms = None
+            self._mouse_grace_until_ms = (
+                time.monotonic() * 1000.0 + float(grace_ms) if (active and grace_ms > 0.0) else 0.0
+            )
             if active:
                 self._triggered = False
                 self._abort_reason = None
                 self._last_trigger_latency_ms = None
 
-    def activate(self, *, anchor: tuple[float, float] | None = None) -> None:
+    def activate(
+        self,
+        *,
+        anchor: tuple[float, float] | None = None,
+        grace_ms: float = 0.0,
+    ) -> None:
         """Enable physical override & passive ``2xEsc`` detection for an execution run."""
-        self.set_active(True, anchor=anchor)
+        self.set_active(True, anchor=anchor, grace_ms=grace_ms)
 
     def deactivate(self) -> None:
         """Disable detection outside ``DaemonState.EXECUTING``."""
@@ -230,6 +240,11 @@ class PhysicalOverrideGuard:
                 self._ignored_synthetic_count += 1
                 self._anchor_xy = (sample.x, sample.y)
                 self._last_physical_ms = None
+                return False
+            # Grace window after clicking Approve/Resume so releasing the mouse does not self-abort.
+            if self._mouse_grace_until_ms > 0.0 and (time.monotonic() * 1000.0) < self._mouse_grace_until_ms:
+                self._anchor_xy = (sample.x, sample.y)
+                self._last_physical_ms = sample.timestamp_ms
                 return False
             if self._anchor_xy is None or (
                 self._last_physical_ms is not None

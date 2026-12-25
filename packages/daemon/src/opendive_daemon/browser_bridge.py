@@ -31,13 +31,14 @@ from opendive_daemon.diag_log import log_diag
 from opendive_os.base import OSAdapter
 from opendive_protocol.actions import ContextProbe
 from opendive_protocol.config import SafetyConfig
-from opendive_router.safety_gate import blindfold_config_from_safety, check_blindfold
+from opendive_router import safety_gate as _sg
 
 LOOPBACK_HOST, DEFAULT_BRIDGE_PORT, DEFAULT_EXTENSION_ID = "127.0.0.1", 18766, "ceokckepdjjfebjegdeeiiellnejnnid"
 WS_CLOSE_UNAUTHORIZED, DEFAULT_AUTH_TIMEOUT_S, TOKEN_FILENAME = 4401, 2.0, "browser_bridge_token"
 STRUCTURED_ERROR_CODES = frozenset({"target_stale", "tab_identity_changed", "blindfold_blocked"})
 MUTATING_RPC_METHODS = frozenset({"click_text", "type_text", "insert_text", "scroll_page", "youtube_action"})
 _CLICK_VIDEO_OR_LINK_RE = re.compile(r"^(?:open|click(?:\s+on)?|play|watch)\s+(?:that\s+|the\s+)?(.+?)(?:\s+(?:video|link|button|right\s+there))?$", flags=re.IGNORECASE)
+_GENERIC_FAST_TARGETS = frozenset({"it", "this", "that", "here", "video", "link", "button", "first", "second", "third", "last"})
 
 
 class BlindfoldBlockedError(RuntimeError):
@@ -50,11 +51,10 @@ def _opt_int(val: Any) -> int | None: return val if isinstance(val, int) and not
 
 def _parse_json_dict(raw: str | bytes | bytearray) -> dict[str, Any] | None:
     text = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
-    try:
-        parsed = json.loads(text)
-    except ValueError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
+    with contextlib.suppress(ValueError):
+        if isinstance(parsed := json.loads(text), dict):
+            return parsed
+    return None
 
 
 @dataclass(frozen=True)
@@ -71,11 +71,7 @@ class PinnedTabIdentity:
     element_fingerprint: dict[str, Any] | None = None
 
     def to_wire(self, *, strict_revision: bool = True) -> dict[str, Any]:
-        wire: dict[str, Any] = {
-            "windowId": self.window_id, "tabId": self.tab_id, "frameId": self.frame_id,
-            "documentId": self.document_id, "origin": self.origin, "href": self.href,
-            "domRevision": self.dom_revision, "strictRevision": strict_revision,
-        }
+        wire: dict[str, Any] = {"windowId": self.window_id, "tabId": self.tab_id, "frameId": self.frame_id, "documentId": self.document_id, "origin": self.origin, "href": self.href, "domRevision": self.dom_revision, "strictRevision": strict_revision}
         if self.element_fingerprint is not None:
             wire["elementFingerprint"] = dict(self.element_fingerprint)
         return wire
@@ -93,8 +89,7 @@ class PinnedTabIdentity:
         return cls(
             window_id=_opt_int(data.get("windowId", data.get("window_id"))), tab_id=tab_id, document_id=doc_id,
             origin=str(data.get("origin") or ""), href=str(data.get("href") or ""),
-            dom_revision=rev if rev is not None and rev >= 1 else 1,
-            frame_id=_opt_int(data.get("frameId", data.get("frame_id", 0))) or 0,
+            dom_revision=rev if rev is not None and rev >= 1 else 1, frame_id=_opt_int(data.get("frameId", data.get("frame_id", 0))) or 0,
             element_fingerprint=dict(raw_fp) if isinstance(raw_fp, Mapping) else None,
         )
 
@@ -132,11 +127,8 @@ def load_or_create_pairing_token(token_path: Path | None = None) -> tuple[str, P
     path.parent.mkdir(parents=True, exist_ok=True)
     if os.name == "posix":
         _chmod_quiet(path.parent, 0o700)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(fd, (token + "\n").encode("utf-8"))
-        finally:
-            os.close(fd)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
+            fh.write(token + "\n")
         _chmod_quiet(path, 0o600)
     else:
         path.write_text(token + "\n", encoding="utf-8")
@@ -145,29 +137,20 @@ def load_or_create_pairing_token(token_path: Path | None = None) -> tuple[str, P
 
 def build_blindfold_policy_snapshot(safety: SafetyConfig) -> dict[str, Any]:
     """Build the daemon's authoritative Blindfold policy snapshot sent in ``auth_ack``."""
-    bf = blindfold_config_from_safety(safety)
-    return {
-        "enabled": bf.enabled, "block_incognito": True, "app_patterns": list(bf.app_patterns),
-        "window_title_patterns": list(bf.window_title_patterns),
-        "url_patterns": list(bf.url_patterns), "custom_patterns": list(bf.custom_patterns),
-    }
+    bf = _sg.blindfold_config_from_safety(safety)
+    return {"enabled": bf.enabled, "block_incognito": True, "app_patterns": list(bf.app_patterns), "window_title_patterns": list(bf.window_title_patterns), "url_patterns": list(bf.url_patterns), "custom_patterns": list(bf.custom_patterns)}
 
 
 def _normalize_extension_ids(allowed_extension_ids: Sequence[str] | None) -> tuple[str, ...]:
-    cleaned: list[str] = []
-    for item in (allowed_extension_ids or [DEFAULT_EXTENSION_ID]):
-        val = item.strip().lower().removeprefix("chrome-extension://").rstrip("/")
-        if val and val not in cleaned:
-            cleaned.append(val)
-    return tuple(cleaned or [DEFAULT_EXTENSION_ID])
+    vals = [i.strip().lower().removeprefix("chrome-extension://").rstrip("/") for i in (allowed_extension_ids or [DEFAULT_EXTENSION_ID])]
+    return tuple(dict.fromkeys(v for v in vals if v)) or (DEFAULT_EXTENSION_ID,)
 
 
 def _extract_error_code(payload: Mapping[str, Any]) -> str | None:
     for key in ("error_code", "errorCode", "code"):
         if isinstance(val := payload.get(key), str) and val:
             return val
-    err = payload.get("error")
-    return err if isinstance(err, str) and err in STRUCTURED_ERROR_CODES else None
+    return err if isinstance(err := payload.get("error"), str) and err in STRUCTURED_ERROR_CODES else None
 
 
 class BrowserBridgeServer:
@@ -185,10 +168,9 @@ class BrowserBridgeServer:
         if auth_timeout_s <= 0:
             raise ValueError("auth_timeout_s must be positive")
         self._requested_port, self._bound_port = int(port), None
-        self._safety = safety or SafetyConfig()
+        self._safety, self._auth_timeout_s = safety or SafetyConfig(), float(auth_timeout_s)
         self._allowed_extension_ids = _normalize_extension_ids(allowed_extension_ids)
         self._allowed_origins = frozenset(f"chrome-extension://{eid}" for eid in self._allowed_extension_ids)
-        self._auth_timeout_s = float(auth_timeout_s)
         if pairing_token is not None:
             if not pairing_token.strip():
                 raise ValueError("pairing_token must not be empty")
@@ -198,7 +180,9 @@ class BrowserBridgeServer:
             self._pairing_token, self._token_path = load_or_create_pairing_token(token_path)
         self._server: ws_server_mod.Server | None = None
         self._client: ws_server_mod.ServerConnection | None = None
-        self._next_id, self._pending = 0, {}
+        self._server_loop: asyncio.AbstractEventLoop | None = None
+        self._next_id = 0
+        self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._pins_by_tab: dict[int, PinnedTabIdentity] = {}
         self._last_pin: PinnedTabIdentity | None = None
         self._on_status_change, self._on_state_trigger = on_status_change, on_state_trigger
@@ -239,18 +223,22 @@ class BrowserBridgeServer:
             return connection.respond(HTTPStatus.FORBIDDEN, "Forbidden origin\n")
         return None
 
+    def _fail_pending(self, reason: str) -> None:
+        for fut in list(self._pending.values()):
+            if not fut.done():
+                fut.set_exception(RuntimeError(reason))
+        self._pending.clear()
+
     async def start(self) -> int:
         if self._server is not None and self._bound_port is not None:
             return self._bound_port
+        self._server_loop = asyncio.get_running_loop()
         self._server = await ws_server_mod.serve(self._handle_connection, host=LOOPBACK_HOST, port=self._requested_port, process_request=self._validate_handshake, max_size=4 * 1024 * 1024)
         self._bound_port = int(self._server.sockets[0].getsockname()[1]) if self._server.sockets else self._requested_port
         return self._bound_port
 
     async def stop(self) -> None:
-        for fut in self._pending.values():
-            if not fut.done():
-                fut.set_exception(RuntimeError("BrowserBridgeServer stopped"))
-        self._pending.clear()
+        self._fail_pending("BrowserBridgeServer stopped")
         self._pins_by_tab.clear()
         self._last_pin = None
         if self._client is not None:
@@ -260,7 +248,7 @@ class BrowserBridgeServer:
             self._server.close()
             with contextlib.suppress(Exception):
                 await self._server.wait_closed()
-        self._client, self._server, self._bound_port = None, None, None
+        self._client, self._server, self._bound_port, self._server_loop = None, None, None, None
 
     async def _authenticate_client(self, ws: ws_server_mod.ServerConnection) -> bool:
         try:
@@ -289,6 +277,7 @@ class BrowserBridgeServer:
                 self._on_status_change(connected)
 
     async def _handle_connection(self, ws: ws_server_mod.ServerConnection) -> None:
+        self._server_loop = asyncio.get_running_loop()
         if not await self._authenticate_client(ws):
             return
         self._client = ws
@@ -313,19 +302,20 @@ class BrowserBridgeServer:
         finally:
             if self._client is ws:
                 self._client = None
+                self._fail_pending("Browser extension disconnected")
                 self._pins_by_tab.clear()
                 self._last_pin = None
                 log_diag("browser_bridge_disconnected")
                 self._notify_status(False)
 
     def check_tab_blindfold(self, *, url: str | None = None, title: str | None = None, incognito: bool = False, safety: SafetyConfig | None = None, base_probe: ContextProbe | None = None) -> tuple[bool, str]:
-        bf_cfg = blindfold_config_from_safety(safety or self._safety)
+        bf_cfg = _sg.blindfold_config_from_safety(safety or self._safety)
         if not bf_cfg.enabled:
             return (False, "")
         if incognito:
             return (True, "sensitive_app_blindfold: Incognito/InPrivate tab blocked by blindfold")
         probe = ContextProbe(utterance=base_probe.utterance if base_probe else "", os=base_probe.os if base_probe else "darwin", active_app=base_probe.active_app if base_probe else "Browser", active_window_title=title if title is not None else (base_probe.active_window_title if base_probe else ""), active_url=url if url is not None else (base_probe.active_url if base_probe else None))
-        bf = check_blindfold(probe, bf_cfg)
+        bf = _sg.check_blindfold(probe, bf_cfg)
         return (True, f"sensitive_app_blindfold: {bf.reason}") if bf.blocked else (False, "")
 
     def _enforce_response_blindfold(self, result: dict[str, Any], *, safety: SafetyConfig, probe: ContextProbe | None) -> None:
@@ -343,11 +333,21 @@ class BrowserBridgeServer:
         self._enforce_response_blindfold(tab_info, safety=safety, probe=probe)
 
     async def call(
-        self, method: str, params: dict[str, Any] | None = None, *,
-        timeout_s: float = 3.0, safety: SafetyConfig | None = None, probe: ContextProbe | None = None,
+        self, method: str, params: dict[str, Any] | None = None, *, timeout_s: float = 3.0,
+        safety: SafetyConfig | None = None, probe: ContextProbe | None = None,
         pin: PinnedTabIdentity | Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Invoke an RPC method on the authenticated MV3 extension with Blindfold & pin checks."""
+        coro = self._call_on_server_loop(method, params, timeout_s=timeout_s, safety=safety, probe=probe, pin=pin)
+        if (loop := self._server_loop) is not None and loop.is_running() and asyncio.get_running_loop() is not loop:
+            return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, loop))
+        return await coro
+
+    async def _call_on_server_loop(
+        self, method: str, params: dict[str, Any] | None = None, *, timeout_s: float = 3.0,
+        safety: SafetyConfig | None = None, probe: ContextProbe | None = None,
+        pin: PinnedTabIdentity | Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         if self._client is None:
             raise RuntimeError("OpenDive browser extension is not connected")
         eff_safety, req_params = safety or self._safety, dict(params or {})
@@ -363,13 +363,14 @@ class BrowserBridgeServer:
         rid = self._next_id
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
-        await self._client.send(json.dumps({"id": rid, "method": method, "params": req_params}, separators=(",", ":")))
         try:
+            await self._client.send(json.dumps({"id": rid, "method": method, "params": req_params}, separators=(",", ":")))
             async with asyncio.timeout(timeout_s):
                 reply = await fut
         except TimeoutError as exc:
-            self._pending.pop(rid, None)
             raise RuntimeError(f"Browser extension RPC '{method}' timed out") from exc
+        finally:
+            self._pending.pop(rid, None)
         if not reply.get("ok"):
             err_code = _extract_error_code(reply)
             if err_code == "blindfold_blocked":
@@ -401,47 +402,46 @@ class BrowserBridgeServer:
 
     async def type_text(self, text: str, *, selector: str | None = None, query: str | None = None, replace: bool = False, submit: bool = False, probe: ContextProbe | None = None, safety: SafetyConfig | None = None, timeout_s: float = 3.0, pin: PinnedTabIdentity | None = None) -> dict[str, Any]:
         eff_safety = safety or self._safety
-        if probe is not None and (bf := check_blindfold(probe, blindfold_config_from_safety(eff_safety))).blocked:
+        if probe is not None and (bf := _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(eff_safety))).blocked:
             raise BlindfoldBlockedError(f"sensitive_app_blindfold: {bf.reason}")
         if pin is None:
             await self._enforce_active_tab_blindfold(safety=eff_safety, probe=probe)
         params = {k: v for k, v in (("text", text), ("replace", replace), ("submit", submit), ("selector", selector), ("query", query)) if v is not None}
         return await self.call("type_text", params, timeout_s=timeout_s, safety=eff_safety, probe=probe, pin=pin)
 
-    async def try_fast_browser_goal(
-        self, goal: str, probe: ContextProbe, *, safety: SafetyConfig, adapter: OSAdapter | None = None
-    ) -> tuple[bool, str] | None:
+    async def try_fast_browser_goal(self, goal: str, probe: ContextProbe, *, safety: SafetyConfig, adapter: OSAdapter | None = None) -> tuple[bool, str] | None:
         if not self.is_connected:
             return None
-        if (bf := check_blindfold(probe, blindfold_config_from_safety(safety))).blocked:
+        if (bf := _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(safety))).blocked:
             return (False, f"sensitive_app_blindfold: {bf.reason}")
+        lower = " ".join(goal.strip().split()).lower()
+        is_comment = "comment" in lower and any(w in lower for w in ("scroll", "check", "go to", "show"))
+        is_desc = not is_comment and "description" in lower and any(w in lower for w in ("copy", "read", "go to", "open"))
+        m = None if (is_comment or is_desc) else _CLICK_VIDEO_OR_LINK_RE.match(lower)
+        cand = m.group(1).strip() if m is not None else ""
+        click_target = cand if (len(cand) >= 3 and cand not in _GENERIC_FAST_TARGETS and not _sg.check_name_floor_override(cand)) else ""
+        if not (is_comment or is_desc or click_target):
+            return None
         try:
             await self._enforce_active_tab_blindfold(safety=safety, probe=probe)
-            lower = " ".join(goal.strip().split()).lower()
-            if "comment" in lower and any(w in lower for w in ("scroll", "check", "go to", "show")):
+            if is_comment:
                 res = await self.call("youtube_action", {"action": "scroll_comments"}, safety=safety, probe=probe)
                 return (bool(res.get("ok")), str(res.get("detail") or "Scrolled to comments"))
-            if "description" in lower and any(w in lower for w in ("copy", "read", "go to", "open")):
+            if is_desc:
                 res = await self.call("youtube_action", {"action": "copy_description"}, safety=safety, probe=probe)
                 text = str(res.get("text") or "").strip()
                 if text and adapter is not None:
                     adapter.clipboard_write(text)
                 return (True, f"Copied video description ({len(text)} chars)") if (res.get("ok") and text) else None
-            if (m := _CLICK_VIDEO_OR_LINK_RE.match(lower)) is not None:
-                target = m.group(1).strip()
-                if target and len(target) >= 3 and target not in {"it", "this", "that", "here"}:
-                    res = await self.call("click_text", {"query": target}, safety=safety, probe=probe)
-                    if res.get("clicked"):
-                        return (True, f"Clicked '{res.get('label', target)}' via Turbo Browser DOM")
+            res = await self.call("click_text", {"query": click_target}, safety=safety, probe=probe)
+            return (True, f"Clicked '{res.get('label', click_target)}' via Turbo Browser DOM") if res.get("clicked") else None
         except BlindfoldBlockedError as exc:
             return (False, str(exc))
-        return None
 
 
 __all__ = [
     "DEFAULT_AUTH_TIMEOUT_S", "DEFAULT_BRIDGE_PORT", "DEFAULT_EXTENSION_ID", "LOOPBACK_HOST",
-    "MUTATING_RPC_METHODS", "STRUCTURED_ERROR_CODES", "WS_CLOSE_UNAUTHORIZED",
-    "BlindfoldBlockedError", "BrowserBridgeServer", "PinnedTabIdentity",
-    "build_blindfold_policy_snapshot", "compute_extension_id_from_key",
-    "load_or_create_pairing_token", "resolve_pairing_token_path",
+    "MUTATING_RPC_METHODS", "STRUCTURED_ERROR_CODES", "WS_CLOSE_UNAUTHORIZED", "BlindfoldBlockedError",
+    "BrowserBridgeServer", "PinnedTabIdentity", "build_blindfold_policy_snapshot",
+    "compute_extension_id_from_key", "load_or_create_pairing_token", "resolve_pairing_token_path",
 ]

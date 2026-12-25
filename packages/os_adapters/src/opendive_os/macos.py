@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import plistlib
+import re
 import subprocess
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
@@ -20,7 +22,13 @@ from opendive_os.base import (
     WindowCommand,
 )
 from opendive_os.macos_input import inject_text_macos
-from opendive_os.tab_switcher import surface_macos_app, surface_macos_browser
+from opendive_os.tab_switcher import (
+    activate_macos_running_app,
+    frontmost_macos_app_name,
+    list_running_macos_apps,
+    surface_macos_app,
+    surface_macos_browser,
+)
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 StdinCommandRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
@@ -39,8 +47,12 @@ _KNOWN_APP_ALIASES: dict[str, tuple[str, ...]] = {
     "microsoft excel": ("excel",),
     "microsoft powerpoint": ("powerpoint",),
     "microsoft teams": ("teams",),
-    "system settings": ("settings", "preferences", "system preferences"),
+    "system settings": ("settings", "preferences", "system preferences", "control panel"),
     "activity monitor": ("activity", "task manager"),
+    "notes": ("notepad", "note pad", "apple notes"),
+    "textedit": ("notepad", "note pad", "text editor"),
+    "terminal": ("command prompt", "cmd", "powershell"),
+    "screenshot": ("snipping tool",),
     "sublime text": ("sublime",),
     "intellij idea": ("intellij", "idea"),
     "android studio": ("android",),
@@ -49,6 +61,30 @@ _KNOWN_APP_ALIASES: dict[str, tuple[str, ...]] = {
     "iterm2": ("iterm",),
     "1password": ("onepassword",),
 }
+
+_REVERSE_MACOS_APP_ALIASES: dict[str, str] = {
+    alias.lower(): canonical.title()
+    for canonical, aliases in _KNOWN_APP_ALIASES.items()
+    for alias in aliases
+}
+_REVERSE_MACOS_APP_ALIASES.update({
+    "vscode": "Visual Studio Code",
+    "code": "Visual Studio Code",
+    "vs code": "Visual Studio Code",
+    "notepad": "Notes",
+    "note pad": "Notes",
+    "textedit": "TextEdit",
+    "iterm": "iTerm",
+    "iterm2": "iTerm",
+    "1password": "1Password",
+    "onepassword": "1Password",
+})
+
+
+def _resolve_macos_app_name(target: str) -> str:
+    if "/" in target or target.startswith("~"):
+        return target
+    return _REVERSE_MACOS_APP_ALIASES.get(target.strip().lower(), target)
 
 _MEDIA_COMMANDS: dict[MediaCommand, tuple[str, str]] = {
     MediaCommand.PLAY: ("play", "play"),
@@ -198,6 +234,8 @@ class MacOSAdapter:
         self._app_dirs = tuple(app_dirs) if app_dirs is not None else None
         self._env = dict(env) if env is not None else None
         self._text_injector = text_injector
+        self._win_cache: tuple[float, ActiveWindowInfo] | None = None
+        self._osascript_backoff_until: float = 0.0
 
     def _run(
         self,
@@ -261,20 +299,36 @@ class MacOSAdapter:
         return "aqua"
 
     def get_active_window(self) -> ActiveWindowInfo:
-        """Query frontmost app, window title, and optional browser URL with a 1.0s timeout."""
+        """Query frontmost app, window title, and optional browser URL with 0.1 ms AppKit fast-path."""
         session = self.detect_session_type()
-        proc, err = self._run(["osascript", "-e", _ACTIVE_WINDOW_SCRIPT], timeout=1.0)
+        if self._runner is None:
+            now = time.monotonic()
+            fast_app = frontmost_macos_app_name()
+            if self._win_cache is not None and (now - self._win_cache[0]) <= 0.4 and self._win_cache[1].app_name == fast_app:
+                return self._win_cache[1]
+            if fast_app and now < self._osascript_backoff_until:
+                info = ActiveWindowInfo(os_name=self.os_name, session_type=session, app_name=fast_app)
+                self._win_cache = (now, info)
+                return info
+        proc, err = self._run(["osascript", "-e", _ACTIVE_WINDOW_SCRIPT], timeout=1.0 if self._runner is not None else 0.35)
         if err is not None or proc is None or proc.returncode != 0:
-            return ActiveWindowInfo(os_name=self.os_name, session_type=session)
-
+            if self._runner is None:
+                self._osascript_backoff_until = time.monotonic() + 60.0
+            info = ActiveWindowInfo(os_name=self.os_name, session_type=session, app_name=frontmost_macos_app_name() if self._runner is None else "")
+            if self._runner is None:
+                self._win_cache = (time.monotonic(), info)
+            return info
         parts = proc.stdout.rstrip("\r\n").split(_FIELD_SEP)
-        return ActiveWindowInfo(
-            os_name=self.os_name,
-            session_type=session,
-            app_name=parts[0].strip() if len(parts) >= 1 else "",
-            window_title=parts[1].strip() if len(parts) >= 2 else "",
-            url=(parts[2].strip() or None) if len(parts) >= 3 else None,
-        )
+        app_name = (parts[0].strip() if len(parts) >= 1 else "") or (frontmost_macos_app_name() if self._runner is None else "")
+        title = parts[1].strip() if len(parts) >= 2 else ""
+        url = (parts[2].strip() or None) if len(parts) >= 3 else None
+        if self._runner is None and not title and url is None:
+            # Automation TCC returned no title/URL; back off 230ms osascript calls and serve 0.1ms AppKit.
+            self._osascript_backoff_until = time.monotonic() + 60.0
+        info = ActiveWindowInfo(os_name=self.os_name, session_type=session, app_name=app_name, window_title=title, url=url)
+        if self._runner is None:
+            self._win_cache = (time.monotonic(), info)
+        return info
 
     def list_installed_apps(self) -> list[AppEntry]:
         """Scan macOS application directories and parse optional ``Info.plist`` metadata."""
@@ -300,27 +354,81 @@ class MacOSAdapter:
         entries.sort(key=lambda item: (item.name.lower(), item.path))
         return entries
 
+    def list_open_windows(self) -> list[str]:
+        """Return currently running GUI macOS apps via zero-TCC AppKit so the planner sees running apps."""
+        return list_running_macos_apps() if self._runner is None else []
+
+    def _discover_app_bundle(self, query: str) -> str | None:
+        """Resolve any installed macOS app via AppIndex + Spotlight ``mdfind`` fallback."""
+        from opendive_os.app_index import AppIndex
+
+        if (match := AppIndex(self.list_installed_apps()).match(query, min_score=76.0)) is not None and match.entry.path:
+            return match.entry.path
+        safe = re.sub(r"[^A-Za-z0-9 ._+-]", "", query).strip()
+        if not safe:
+            return None
+        proc, err = self._run(
+            ["mdfind", f"kMDItemContentType == 'com.apple.application-bundle' && kMDItemFSName == '*{safe}*'c"],
+            timeout=1.5,
+        )
+        if err is not None or proc is None or proc.returncode != 0:
+            return None
+        cands = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip().endswith(".app") and "/Trash/" not in ln]
+        if not cands:
+            return None
+        cands.sort(key=lambda p: (0 if p.startswith(("/Applications/", "/System/Applications/")) else 1, len(Path(p).stem)))
+        return cands[0]
+
+    def _wait_app_visible(self, target_name: str, *, timeout_s: float = 1.5) -> None:
+        """Wait briefly for a cold-launched macOS app (e.g. Electron/Discord) to surface."""
+        needle = Path(target_name).stem.lower() if target_name.lower().endswith(".app") else target_name.strip().lower()
+        if not needle:
+            return
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            cur = frontmost_macos_app_name().lower()
+            if cur and (needle in cur or cur in needle):
+                return
+            time.sleep(0.15)
+
+    def _open_or_focus_live(self, resolved: str, *, is_focus: bool) -> AdapterResult:
+        is_path = "/" in resolved or resolved.startswith("~")
+        if not is_path and self._runner is None:
+            # 1. Already running WITH a visible window (or Steam game): instant zero-relaunch AppKit focus.
+            if activate_macos_running_app(app_name=resolved, require_visible_window=True) is not None:
+                msg = f"Focused {resolved}" if is_focus else f"Focused already-running {resolved}"
+                return AdapterResult(ok=True, message=msg, code="ok", data={"app_name": resolved, "target": resolved, "already_running": True})
+            # 2. Running in menu bar / Dock with NO visible window (e.g. Discord closed-to-tray): reopen via bundle ID!
+            if (running_id := activate_macos_running_app(app_name=resolved, require_visible_window=False)) is not None and "." in running_id:
+                reopen_res = self._exec(["open", "-b", running_id], ok_message=f"Reopened {resolved}", data={"app_name": resolved, "target": resolved, "bundle_id": running_id})
+                if reopen_res.ok:
+                    activate_macos_running_app(bundle_id=running_id)
+                    self._wait_app_visible(resolved, timeout_s=1.2)
+                    return reopen_res
+        argv = ["open", resolved] if is_path else ["open", "-a", resolved]
+        res = self._exec(argv, ok_message=f"{'Focused' if is_focus else 'Opened'} {resolved}", data={"app_name": resolved, "target": resolved})
+        if not res.ok and not is_path and self._runner is None and (found_path := self._discover_app_bundle(resolved)) is not None:
+            res = self._exec(["open", found_path], ok_message=f"{'Focused' if is_focus else 'Opened'} {Path(found_path).stem}", data={"app_name": Path(found_path).stem, "target": found_path})
+        if res.ok and self._runner is None:
+            surface_macos_app(resolved)
+            self._wait_app_visible(resolved, timeout_s=1.5)
+        return res
+
     def open_app(self, app_name_or_path: str) -> AdapterResult:
-        """Open a macOS app by name (``open -a``) or bundle path (``open <path>``)."""
+        """Open any macOS app by name, alias, bundle path, AppIndex, or Spotlight ``mdfind``."""
         cleaned, err = _validate_target(app_name_or_path, label="Application target")
         if err is not None or cleaned is None:
             return err or _err("invalid_argument", "Invalid target")
-        argv = ["open", cleaned] if ("/" in cleaned or cleaned.startswith("~")) else ["open", "-a", cleaned]
-        res = self._exec(argv, ok_message=f"Opened {cleaned}", data={"target": cleaned})
-        if res.ok and self._runner is None:
-            surface_macos_app(cleaned)
-        return res
+        resolved = _resolve_macos_app_name(cleaned) if self._runner is None else cleaned
+        return self._open_or_focus_live(resolved, is_focus=False)
 
     def focus_app(self, app_name: str) -> AdapterResult:
-        """Bring an application to the foreground safely via ``open -a``."""
+        """Bring any macOS app to the foreground, reopening closed-to-tray windows when needed."""
         cleaned, err = _validate_target(app_name, label="Application name")
         if err is not None or cleaned is None:
             return err or _err("invalid_argument", "Invalid app name")
-        argv = ["open", cleaned] if "/" in cleaned else ["open", "-a", cleaned]
-        res = self._exec(argv, ok_message=f"Focused {cleaned}", data={"app_name": cleaned})
-        if res.ok and self._runner is None:
-            surface_macos_app(cleaned)
-        return res
+        resolved = _resolve_macos_app_name(cleaned) if self._runner is None else cleaned
+        return self._open_or_focus_live(resolved, is_focus=True)
 
     def open_url(self, url: str) -> AdapterResult:
         """Validate ``http``/``https`` URL scheme strictly and open via macOS ``open``."""
@@ -337,9 +445,17 @@ class MacOSAdapter:
             )
         if not parsed.netloc:
             return _err("invalid_url", "URL must include a non-empty host")
-        res = self._exec(["open", cleaned], ok_message=f"Opened URL {cleaned}", data={"url": cleaned})
+        from opendive_os.browser_prefs import resolve_effective_browser
+
+        pref = resolve_effective_browser() if self._runner is None else None
+        argv = (
+            ["open", "-b", pref.bundle_id, cleaned]
+            if (pref is not None and pref.source == "user_override" and pref.bundle_id)
+            else ["open", cleaned]
+        )
+        res = self._exec(argv, ok_message=f"Opened URL {cleaned}", data={"url": cleaned})
         if res.ok and self._runner is None:
-            surface_macos_browser()
+            surface_macos_browser(pref.bundle_id if pref is not None else None)
         return res
 
     def media_control(self, command: MediaCommand) -> AdapterResult:

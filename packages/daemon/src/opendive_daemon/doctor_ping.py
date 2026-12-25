@@ -61,7 +61,7 @@ def build_status_snapshot(
         mic_ok = True
         mic_fix = "Test live recording: uv run opendive setup --test-mic"
     elif audio_chk is not None:
-        mic_summary = f"{configured_mic}{resolved_mic_label} — {audio_chk.summary}"
+        mic_summary = f"{configured_mic}{resolved_mic_label} - {audio_chk.summary}"
         mic_ok = False
         mic_fix = audio_chk.remediation or "Run: uv run opendive setup --test-mic"
     else:
@@ -71,7 +71,7 @@ def build_status_snapshot(
 
     llama_state = diagnose_router_readiness(config)
     if llama_state.ready:
-        router = {"ok": True, "summary": f"{llama_state.title} — {llama_state.detail}", "fix": ""}
+        router = {"ok": True, "summary": f"{llama_state.title} - {llama_state.detail}", "fix": ""}
     elif llama_state.code == "local_llama_stopped":
         router = {
             "ok": True,
@@ -175,7 +175,7 @@ async def run_doctor_ping(env: Mapping[str, str] | None = None) -> dict[str, Any
         if (w_bin is not None and w_model is not None)
         else {
             "engine": "moonshine_fallback",
-            "hint": "Run `uv run opendive doctor --fix` to auto-install Switchboard-grade whisper.cpp large-v3-turbo",
+            "hint": "Run `uv run opendive doctor --fix` to auto-install the hardware-matched local whisper.cpp model",
         }
     )
     v_ep = resolve_vision_planner_endpoint(env=source, probe_local=True)

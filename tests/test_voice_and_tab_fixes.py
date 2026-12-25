@@ -283,7 +283,7 @@ def test_whisper_installer_skips_source_only_github_tags() -> None:
     assert found == ("b5907", "https://example/x64.zip")
 
 
-def test_visual_planner_uses_gpt_6_1_terra_via_codex_cli(monkeypatch: Any, tmp_path: Path) -> None:
+def test_visual_planner_uses_gpt_6_3_astra_via_codex_cli(monkeypatch: Any, tmp_path: Path) -> None:
     import json as _json
 
     from opendive_mcp import visual_planner as vp
@@ -294,7 +294,7 @@ def test_visual_planner_uses_gpt_6_1_terra_via_codex_cli(monkeypatch: Any, tmp_p
     ep = vp.resolve_vision_planner_endpoint(env={}, probe_local=False)
     assert ep is not None
     assert ep.provider == "chatgpt"
-    assert ep.model == "gpt-6.1-terra"
+    assert ep.model == "gpt-6.3-astra"
     assert ep.wire_format == "codex_cli"
 
     captured_cmd: list[str] = []
@@ -310,9 +310,9 @@ def test_visual_planner_uses_gpt_6_1_terra_via_codex_cli(monkeypatch: Any, tmp_p
     client = vp.VisualPlannerClient(ep)
     outcome = asyncio.run(client.plan_visual_step("open chess video", screenshot_png=b"\x89PNG\r\n"))
     assert outcome.provider == "chatgpt"
-    assert outcome.model == "gpt-6.1-terra"
+    assert outcome.model == "gpt-6.3-astra"
     assert outcome.step.action == "click"
-    assert captured_cmd[1] == "gpt-6.1-terra"
+    assert captured_cmd[1] == "gpt-6.3-astra"
 
 
 def test_armed_silence_timeout_and_empty_speech_never_freeze_bar() -> None:

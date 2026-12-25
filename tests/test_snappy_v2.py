@@ -245,7 +245,7 @@ def test_expanded_tier0_shortcuts_and_jpeg_encode() -> None:
 
 
 def test_codex_app_server_argv_batch_parse_and_gemini_live_payload() -> None:
-    argv = build_app_server_argv("C:\\Users\\Charley\\codex.cmd")
+    argv = build_app_server_argv("C:\\Users\\demo\\codex.cmd")
     assert argv[0].endswith("codex.cmd")
     assert "app-server" in argv and "stdio://" in argv
     assert "--disable" in argv and "shell_tool" in argv

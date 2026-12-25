@@ -80,7 +80,7 @@ class RouterCalibrationReport:
         status = "PASS" if self.oos_rejection_rate >= TARGET_OOS_REJECTION else "WARN"
         return "\n".join(
             [
-                f"OpenDive Router Calibration [{self.model}] — {status}",
+                f"OpenDive Router Calibration [{self.model}] - {status}",
                 f"  In-scope accuracy:   {self.accepted_in_scope}/{self.total_in_scope} ({self.in_scope_accuracy * 100:.1f}%)",
                 f"  OOS rejection rate:  {self.rejected_oos}/{self.total_oos} ({self.oos_rejection_rate * 100:.1f}%, target >= 95.0%)",
                 f"  directed_min:        {self.recommended.directed_min}",

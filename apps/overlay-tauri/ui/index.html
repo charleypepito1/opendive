@@ -8,40 +8,20 @@
   <link rel="stylesheet" href="./styles/hud-pill.css">
   <link rel="stylesheet" href="./styles/v34-surfaces.css">
   <style>
-    #hold-card, #plan-card { display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--line-2); }
+    #hold-card { display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--line-2); }
     #hold-card { border-left: 2px solid var(--tx); }
-    .hold-head, .plan-head { min-height: 36px; border-bottom: 1px solid var(--line); gap: 10px; }
+    .hold-head { min-height: 36px; border-bottom: 1px solid var(--line); gap: 10px; }
     #hold-badge { font-family: var(--mono); font-size: 11px; letter-spacing: .08em; padding: 1px 6px; border: 1px solid var(--line-3); color: var(--tx); }
-    #hold-steps, #hold-epoch, #plan-expiry { font-family: var(--mono); font-size: 11.5px; color: var(--tx-3); }
-    #hold-epoch, #plan-expiry { margin-left: auto; }
+    #hold-steps, #hold-epoch { font-family: var(--mono); font-size: 11.5px; color: var(--tx-3); }
+    #hold-epoch { margin-left: auto; }
     .hold-body { padding: 10px 16px; display: flex; flex-direction: column; gap: 4px; }
     #hold-reason { color: var(--tx); font-size: 13px; }
     #hold-next-step { color: var(--tx-2); font-size: 12px; font-family: var(--mono); }
-    .hold-actions, .plan-actions { justify-content: flex-end; gap: 8px; min-height: 42px; border-top: 1px solid var(--line); }
-    .hold-actions button, .plan-actions button { border: 1px solid var(--line-3); height: 26px; padding: 0 11px; color: var(--tx); }
-    .hold-actions button:hover, .plan-actions button:hover { border-color: var(--tx); }
+    .hold-actions { justify-content: flex-end; gap: 8px; min-height: 42px; border-top: 1px solid var(--line); }
+    .hold-actions button { border: 1px solid var(--line-3); height: 26px; padding: 0 11px; color: var(--tx); }
+    .hold-actions button:hover { border-color: var(--tx); }
     #btn-hold-resume { background: var(--tx); border-color: var(--tx); color: var(--bg); font-weight: 560; }
     #btn-hold-resume:hover { background: #ffffff; color: var(--bg); }
-    #plan-card[data-risk="red"] { border-color: var(--red-line); background: var(--red-bg); }
-    #plan-card[data-risk="yellow"] { border-color: var(--amber-line); background: var(--amber-bg); }
-    #plan-risk { font-family: var(--mono); font-size: 11px; letter-spacing: .06em; color: var(--tx); }
-    #plan-card[data-risk="red"] #plan-risk { color: var(--coral); }
-    #plan-card[data-risk="yellow"] #plan-risk { color: var(--amber); }
-    #plan-title { font: inherit; font-weight: 510; }
-    .plan-rows { display: flex; flex-direction: column; overflow-y: auto; user-select: text; }
-    .plan-row { display: grid; grid-template-columns: 116px 1fr; gap: 10px; padding: 7px 16px; border-bottom: 1px solid var(--line); align-items: start; }
-    .plan-row:last-child { border-bottom: 0; }
-    .plan-label { font-family: var(--mono); font-size: 11px; color: var(--tx-3); text-transform: uppercase; letter-spacing: .04em; padding-top: 2px; }
-    .plan-val { display: flex; flex-direction: column; gap: 5px; min-width: 0; color: var(--tx); font-size: 12.5px; }
-    .plan-edit-wrap { display: flex; gap: 6px; align-items: center; }
-    .plan-slot-input { flex: 1; min-width: 0; height: 24px; padding: 0 7px; background: var(--bg-2); border: 1px solid var(--line-2); color: var(--tx); font-family: var(--mono); font-size: 11.5px; }
-    .plan-slot-input:focus { border-color: var(--tx); outline: none; }
-    .plan-save-btn { height: 24px; padding: 0 8px; border: 1px solid var(--line-3); font-size: 11px; color: var(--tx-2); }
-    .plan-save-btn:hover { border-color: var(--tx); color: var(--tx); }
-    #plan-verified-evidence { color: var(--tx-2); font-family: var(--mono); font-size: 11.5px; }
-    #btn-plan-approve { background: var(--tx); border-color: var(--tx); color: var(--bg); font-weight: 560; }
-    #plan-card[data-risk="red"] #btn-plan-approve { background: var(--coral); border-color: var(--coral); color: var(--bg); }
-    #btn-plan-approve:disabled { background: var(--bg-2); border-color: var(--line-2); color: var(--tx-4); }
     #command-bar { display: flex; flex-direction: column; height: auto; padding: 0; gap: 0; align-items: stretch; }
     .cmd-main { height: 40px; width: 100%; }
     .cmd-main > kbd { padding-right: 12px; border-right: 1px solid var(--line-2); }
@@ -87,27 +67,23 @@
     #result-heard { font: 11.5px var(--mono); color: var(--tx-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     #result-fix { font-size: 11.5px; color: var(--amber); line-height: 1.35; white-space: normal; }
     #result-close { margin-left: auto; border: 1px solid var(--line-3); padding: 0 6px; height: 20px; font-size: 11px; color: var(--tx-2); }
-    @keyframes bone-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
-    #qa-card[data-kind="question"] { padding: 0; border: 1px solid var(--line-3); background: var(--bg-1); box-shadow: 0 20px 44px rgba(0, 0, 0, .75); animation: bone-in 140ms ease-out; }
-    #qa-card[data-kind="question"] header { background: var(--tx); color: #55534f; padding: 11px 18px 0; min-height: 26px; }
-    #qa-card[data-kind="question"] #qa-source { color: var(--bg); font: 650 10.5px var(--mono); letter-spacing: .1em; }
-    #qa-card[data-kind="question"] #qa-close, #qa-card[data-kind="question"] #qa-close kbd { color: #55534f; font-size: 11px; }
-    #qa-card[data-kind="question"] #qa-close:hover { color: var(--bg); }
-    #qa-card[data-kind="question"] #qa-answer { background: var(--tx); color: var(--bg); margin: 0; padding: 8px 18px 16px; border-bottom: 1px solid var(--line-3); font-size: 16px; font-weight: 600; line-height: 1.35; letter-spacing: -.015em; }
-    #qa-card[data-kind="question"] #qa-citations { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 8px; padding: 14px 18px 12px; background: var(--bg-1); }
-    #qa-citations .qa-option-btn, .qa-option-btn { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 38px; padding: 7px 12px; border: 1px solid var(--line-3); background: var(--bg-3); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06); color: var(--tx); font: 500 13px/1.3 var(--font); text-align: center; cursor: pointer; transition: background 90ms, color 90ms, transform 60ms; }
-    #qa-citations .qa-option-btn:hover, .qa-option-btn:hover { background: var(--tx); border-color: var(--tx); color: var(--bg); font-weight: 580; box-shadow: none; }
-    #qa-citations .qa-option-btn:active, .qa-option-btn:active { transform: translateY(1px); }
-    #qa-citations .qa-option-num, .qa-option-num { font: 10.5px var(--mono); color: var(--tx-3); flex: none; }
-    #qa-citations .qa-option-btn:hover .qa-option-num, .qa-option-btn:hover .qa-option-num { color: #55534f; }
-    .qa-question-hint { grid-column: 1 / -1; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); font: 11px var(--mono); color: var(--tx-2); }
+    #qa-card[data-kind="question"] #qa-source { font: 620 11px var(--mono); letter-spacing: .08em; }
+    #qa-card[data-kind="question"] #qa-answer { margin: 0; font-weight: 540; line-height: 1.45; }
+    #qa-card[data-kind="question"] #qa-citations { display: grid; }
+    #qa-citations .qa-option-btn { cursor: pointer; overflow-wrap: anywhere; }
+    #qa-citations .qa-option-btn:hover { color: var(--ink); }
+    #qa-citations .qa-option-num { flex: none; }
+    .qa-question-hint { grid-column: 1 / -1; margin-top: 5px; color: var(--tx-2); font-size: 12px; }
   </style>
+  <link rel="stylesheet" href="./styles/hud-themes.css">
 </head>
 <body>
-  <main id="hud-stage" class="hud-stage" aria-label="OpenDive"></main>
+  <main id="hud-stage" class="hud-stage" data-theme="orb" aria-label="OpenDive"></main>
   <script src="./js/plan_card.js"></script>
   <script src="./js/a2ui_cards.js"></script>
   <script src="./js/v34_surfaces.js"></script>
+  <script src="./js/hud_prefs.js"></script>
+  <script src="./js/hud_orb.js"></script>
   <script src="./js/hud_pill.js"></script>
   <script type="module">
     import { OpenDiveWsClient } from "./js/ws_client.js";
@@ -135,13 +111,26 @@
     // without stealing foreground focus from Chrome or the active desktop app.
     let armedByThisPress = false;
     let bargeInPress = false;
+    let pttHoldTimer = null;
+    function clearPttHoldTimer() {
+      if (pttHoldTimer !== null) { clearTimeout(pttHoldTimer); pttHoldTimer = null; }
+    }
+    function schedulePttHold() {
+      clearPttHoldTimer();
+      pttHoldTimer = setTimeout(() => {
+        pttHoldTimer = null;
+        if (armedByThisPress) client.sendVoiceTrigger("ptt_hold");
+      }, 220);
+    }
     tauriEvent?.listen("hotkey-ctrl-space", () => {
       const current = hud.getState();
       if (current.daemonState === "IDLE") {
         armedByThisPress = true;
         bargeInPress = false;
         client.sendVoiceTrigger("arm");
+        schedulePttHold();
       } else if (current.daemonState === "ARMED") {
+        clearPttHoldTimer();
         armedByThisPress = false;
         bargeInPress = false;
         client.sendVoiceTrigger("toggle");
@@ -150,13 +139,16 @@
         armedByThisPress = true;
         bargeInPress = true;
         client.sendVoiceTrigger("arm");
+        schedulePttHold();
       } else {
+        clearPttHoldTimer();
         armedByThisPress = false;
         bargeInPress = false;
         client.sendAbortRequest("hotkey");
       }
     });
     tauriEvent?.listen("hotkey-ctrl-space-release", ({ payload }) => {
+      clearPttHoldTimer();
       if (payload === "ptt_release" && armedByThisPress) {
         client.sendVoiceTrigger("ptt_release");
       } else if (payload === "tap" && bargeInPress) {

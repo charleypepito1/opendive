@@ -78,11 +78,14 @@ def build_contextual_strings(
 
 
 def normalize_apple_speech_locale(language: str | None) -> str:
-    """Map OpenDive ``stt_language`` hints to Apple ``SFSpeechRecognizer`` locales."""
+    """Map OpenDive ``stt_language`` hints to Apple speech locales (preserving regional ``en-XX``)."""
     raw = (language or "").strip().replace("_", "-")
     low = raw.lower()
-    if not low or low in {"auto", "bilingual", "en", "en-us"} or low.startswith("en"):
+    if not low or low in {"auto", "bilingual", "en", "en-us"}:
         return "en-US"
+    if low.startswith("en-"):
+        lang, _, region = raw.partition("-")
+        return f"{lang.lower()}-{region.upper()}" if region else "en-US"
     if low in {"fr", "fr-ca"} or low.startswith("fr"):
         return "fr-CA"
     return raw if "-" in raw else "en-US"
@@ -120,6 +123,7 @@ class AppleSpeechTranscriber:
         self.sample_rate, self.fallback = sample_rate, fallback
         self._ready_timeout_s, self._finalize_timeout_s = max(0.3, float(ready_timeout_s)), max(0.1, float(finalize_timeout_s))
         self.authorized = self.on_device = self._stream_active = self._stream_tried = False
+        self.engine = ""
         self.last_debug = self._partial_text = ""
         self._keyterms: list[str] = []
         self._proc: subprocess.Popen[str] | None = None
@@ -167,7 +171,7 @@ class AppleSpeechTranscriber:
                 self._terminate_proc_locked()
             self.last_debug = "apple_speech_ready_timeout"
             return False
-        self.last_debug = f"ready apple_speech authorized={self.authorized} on_device={self.on_device}"
+        self.last_debug = f"ready apple_speech engine={self.engine or 'unknown'} authorized={self.authorized} on_device={self.on_device}"
         return True
 
     def _reader_loop(self, proc: subprocess.Popen[str]) -> None:
@@ -177,6 +181,7 @@ class AppleSpeechTranscriber:
                     continue
                 if (mtype := msg.get("type")) == "ready":
                     self.authorized, self.on_device = bool(msg.get("authorized")), bool(msg.get("on_device"))
+                    self.engine = str(msg.get("engine") or "sf_speech_recognizer")
                     self._ready_event.set()
                 elif mtype == "partial" and (txt := str(msg.get("text") or "").strip()):
                     with self._state_lock:
@@ -220,7 +225,7 @@ class AppleSpeechTranscriber:
         return (box[0][0], box[0][1], True)
 
     def set_keyterms(self, terms: Sequence[str]) -> None:
-        self._keyterms = sanitize_keyterms(terms)[:APPLE_CONTEXTUAL_STRINGS_MAX]
+        self._keyterms = sanitize_keyterms([*terms, *DEFAULT_CONTEXTUAL_PHRASES])[:APPLE_CONTEXTUAL_STRINGS_MAX]
         if callable(fn := getattr(self.fallback, "set_keyterms", None)):
             fn(self._keyterms)
 

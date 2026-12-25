@@ -51,7 +51,7 @@ DESTRUCTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"|send\s+(?:this|that|it)\s+to|reply\s+all)\b"
         ),
     ),
-    ("public_publish", re.compile(r"(?i)(?:\bpost\s+|\bpublish\b)")),
+    ("public_publish", re.compile(r"(?i)(?:(?:^|(?<=\bto\s)|(?<=\band\s)|(?<=\bplease\s)|(?<=\byou\s)|(?<=\bjust\s))\bpost\s+|\bpublish\b)")),
     (
         "financial_or_submit",
         re.compile(
@@ -81,9 +81,12 @@ DESTRUCTIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 MCP_DESTRUCTIVE_TARGET_RE: re.Pattern[str] = re.compile(
-    r"(?i)\b(?:submit|send|delete|erase|wipe|pay|publish|purchase|checkout|confirm\s+order|wire|remove\s+permanently)\b"
+    r"(?i)\b(?:submit(?!\s+(?:the\s+)?(?:search|query|url|address|navigation|lookup)\b)|send|delete|erase|wipe|pay|publish|purchase|checkout|confirm\s+order|wire|remove\s+permanently)\b"
 )
 CLIPBOARD_PASTE_RE: re.Pattern[str] = re.compile(r"(?i)^(?:cmd|command|ctrl|control|meta|super)\+v$")
+_SUBMIT_DESTRUCTIVE_RE: re.Pattern[str] = re.compile(
+    r"(?i)\b(?:reply|comment|message|email|mail|post|tweet|chat|dm|compose|order|payment|transfer|checkout|form)\b"
+)
 DENY_SHELL_TEXT_RE: re.Pattern[str] = re.compile(
     r"(?i)(?:\brm\s+-[a-z]*[rf][a-z]*\b|\bsudo\b|\bmkfs\b|\bdd\s+if="
     r"|\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba)?sh\b|\bdiskutil\s+erase|\bcsrutil\s+disable"
@@ -191,13 +194,32 @@ def is_denied_shell_text(text: str) -> bool:
 def is_clipboard_paste_action(action: str, text: str | None = None) -> bool:
     """Return True when a planner/MCP step triggers Cmd+V / Ctrl+V clipboard paste."""
     if action.strip().lower() == "press" and text:
-        return bool(CLIPBOARD_PASTE_RE.match(text.strip()))
+        normalized = re.sub(r"[\s\-_+]+", "+", text.strip())
+        return bool(CLIPBOARD_PASTE_RE.match(normalized))
     return False
 
 
 def check_name_floor_override(target_label: str | None) -> bool:
     """Name Floor Override: irreversible UI button labels force RED confirmation."""
     return bool(target_label and MCP_DESTRUCTIVE_TARGET_RE.search(target_label))
+
+
+def is_destructive_target(
+    label: str | None,
+    target_ref: str | None = None,
+    *,
+    action: str = "",
+    submit: bool = False,
+) -> bool:
+    """Return True when label, target_ref, or destructive submit forces RED confirmation."""
+    if check_name_floor_override(label) or check_name_floor_override(target_ref):
+        return True
+    if submit and action.strip().lower() in {"", "type", "type_dom", "type_text", "insert_text"}:
+        return any(
+            bool(v and (_SUBMIT_DESTRUCTIVE_RE.search(v) or is_destructive_utterance(v)[0]))
+            for v in (label, target_ref)
+        )
+    return False
 
 
 def check_scoped_app(probe: ContextProbe, safety_cfg: SafetyConfig) -> tuple[bool, str]:
@@ -224,19 +246,14 @@ def _resolve_escalation_tier(intent_choice: str, needs_tier2: float | None) -> E
 
 
 def _classify_systemone_risk(
-    result: SystemOneResult,
-    probe: ContextProbe,
-    safety_cfg: SafetyConfig,
+    result: SystemOneResult, probe: ContextProbe, safety_cfg: SafetyConfig
 ) -> tuple[RiskTier, bool, int | None, bool]:
     """Evaluate risk FIRST, independently of intent classification or OOS rejection."""
     is_destructive, _ = is_destructive_utterance(probe.utterance)
     risk_score = result.risk_level
-    model_is_red = risk_score is not None and (
-        risk_score.level_index >= 2 or risk_score.score >= 1.5
-    )
+    model_is_red = risk_score is not None and (risk_score.level_index >= 2 or risk_score.score >= 1.5)
     model_is_yellow = risk_score is not None and risk_score.level_index == 1
     intent_choice = result.intent.choice if result.intent is not None else None
-
     if is_destructive or model_is_red:
         return (RiskTier.RED, True, None, is_destructive and not model_is_red)
     if model_is_yellow or intent_choice == "dictate_text":
@@ -250,29 +267,17 @@ _EXPLICIT_TRIGGERS: frozenset[TriggerSource] = frozenset(
 
 
 def evaluate_systemone(
-    result: SystemOneResult,
-    probe: ContextProbe,
-    thresholds: ModelThresholds,
-    safety_cfg: SafetyConfig,
-    *,
-    blindfold_cfg: SensitiveBlindfoldConfig | None = None,
+    result: SystemOneResult, probe: ContextProbe, thresholds: ModelThresholds,
+    safety_cfg: SafetyConfig, *, blindfold_cfg: SensitiveBlindfoldConfig | None = None,
 ) -> SafetyDecision:
     """Apply fail-closed confidence, blindfold, and deterministic risk gating to System-1."""
-    # 1. Always inspect risk_level + deterministic destructive regex FIRST.
-    risk, requires_confirm, veto_ms, forced_red = _classify_systemone_risk(
-        result, probe, safety_cfg
-    )
+    risk, requires_confirm, veto_ms, forced_red = _classify_systemone_risk(result, probe, safety_cfg)
 
     def _reject(reason: str, *, blocked_by_blindfold: bool = False) -> SafetyDecision:
         return SafetyDecision(
-            accepted=False,
-            risk=risk,
-            requires_confirmation=requires_confirm,
-            veto_countdown_ms=veto_ms,
-            reason=reason,
-            blocked_by_blindfold=blocked_by_blindfold,
-            escalation_tier=None,
-            forced_red_override=forced_red,
+            accepted=False, risk=risk, requires_confirmation=requires_confirm,
+            veto_countdown_ms=veto_ms, reason=reason, blocked_by_blindfold=blocked_by_blindfold,
+            escalation_tier=None, forced_red_override=forced_red,
         )
 
     # 2. Hard code-owned sensitive-app blindfold BEFORE model confidence gating.
@@ -308,14 +313,9 @@ def evaluate_systemone(
     if intent.margin < thresholds.margin_min:
         return _reject("low_margin")
 
-    # 4. Accepted with deterministic Green / Yellow / Red classification.
     return SafetyDecision(
-        accepted=True,
-        risk=risk,
-        requires_confirmation=requires_confirm,
-        veto_countdown_ms=veto_ms,
-        reason="accepted",
-        blocked_by_blindfold=False,
+        accepted=True, risk=risk, requires_confirmation=requires_confirm,
+        veto_countdown_ms=veto_ms, reason="accepted", blocked_by_blindfold=False,
         escalation_tier=_resolve_escalation_tier(intent.choice, needs_tier2),
         forced_red_override=forced_red,
     )
@@ -363,36 +363,26 @@ def check_plan_safety(
         for step in plan.steps
     )
     if needs_blindfold_clear:
-        scoped_ok, scoped_reason = check_scoped_app(probe, safety_cfg)
-        if not scoped_ok:
+        def _deny_bf(reason: str) -> SafetyDecision:
             return SafetyDecision(
                 accepted=False,
                 risk=final_risk,
                 requires_confirmation=final_risk != RiskTier.GREEN,
-                veto_countdown_ms=(
-                    safety_cfg.yellow_veto_ms if final_risk == RiskTier.YELLOW else None
-                ),
-                reason=scoped_reason,
+                veto_countdown_ms=safety_cfg.yellow_veto_ms if final_risk == RiskTier.YELLOW else None,
+                reason=reason,
                 blocked_by_blindfold=True,
                 escalation_tier=plan.tier,
                 forced_red_override=forced_red,
             )
+
+        scoped_ok, scoped_reason = check_scoped_app(probe, safety_cfg)
+        if not scoped_ok:
+            return _deny_bf(scoped_reason)
         resolved_bf = (
             blindfold_cfg if blindfold_cfg is not None else blindfold_config_from_safety(safety_cfg)
         )
         if check_blindfold(probe, resolved_bf).blocked:
-            return SafetyDecision(
-                accepted=False,
-                risk=final_risk,
-                requires_confirmation=final_risk != RiskTier.GREEN,
-                veto_countdown_ms=(
-                    safety_cfg.yellow_veto_ms if final_risk == RiskTier.YELLOW else None
-                ),
-                reason="sensitive_app_blindfold",
-                blocked_by_blindfold=True,
-                escalation_tier=plan.tier,
-                forced_red_override=forced_red,
-            )
+            return _deny_bf("sensitive_app_blindfold")
 
     if final_risk == RiskTier.RED:
         return SafetyDecision(
@@ -443,5 +433,6 @@ __all__ = [
     "evaluate_systemone",
     "is_clipboard_paste_action",
     "is_denied_shell_text",
+    "is_destructive_target",
     "is_destructive_utterance",
 ]

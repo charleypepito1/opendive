@@ -6,6 +6,7 @@
   <title>OpenDive · Overlay player</title>
   <link rel="stylesheet" href="./styles/theme.css">
   <link rel="stylesheet" href="./styles/hud-pill.css">
+  <link rel="stylesheet" href="./styles/hud-themes.css">
   <link rel="stylesheet" href="./styles/overlay-canvas.css">
   <style>
     body {
@@ -91,14 +92,10 @@
     .controls code { color: var(--tx-3); font-size: 11.5px; }
     #timeline { flex: none; padding-bottom: 18px; max-height: 36%; overflow: auto; }
     #timeline button {
-      width: 100%;
-      gap: 16px;
-      padding: 0 19px;
-      height: 31px;
-      color: var(--tx-2);
-      font: 11.5px var(--mono);
-      font-variant-numeric: tabular-nums;
+      width: 100%; gap: 16px; padding: 0 19px; height: 31px;
+      color: var(--tx-2); font: 11.5px var(--mono); font-variant-numeric: tabular-nums;
     }
+    #preview-theme { color: var(--amber); background: var(--bg-2); border: 1px solid var(--line-3); }
     #timeline code { color: var(--tx-4); min-width: 2ch; }
     #timeline [aria-current="true"] { box-shadow: inset 2px 0 var(--tx); color: var(--tx); background: var(--line); }
     #timeline [aria-current="true"] code { color: var(--tx-2); }
@@ -214,6 +211,7 @@
   <aside aria-label="Event inspector">
     <header class="row">
       <img src="./icons/opendive-icon.svg" alt=""><b>OpenDive</b><span class="push">Event inspector</span>
+      <select id="preview-theme" aria-label="HUD theme"><option value="orb">Orb</option><option value="rail">Rail</option></select>
     </header>
     <div class="controls row">
       <button id="btn-play" class="row"></button>
@@ -226,544 +224,65 @@
     <pre id="json-view"></pre>
   </aside>
   <footer id="scenario-buttons" aria-label="Scenarios"></footer>
+  <script src="./js/hud_prefs.js"></script>
+  <script src="./js/hud_orb.js"></script>
   <script src="./js/hud_pill.js"></script>
   <script src="./js/overlay_canvas.js"></script>
   <script id="mock-scenarios" type="application/json">
-{
-  "1_idle": [
-    {
-      "protocol_version": "1.0",
-      "seq": 1,
-      "timestamp_ms": 1734310000000,
-      "event": {
-        "type": "state_changed",
-        "state": "IDLE",
-        "previous_state": "ARMED",
-        "reason": "silence_timeout",
-        "trigger_source": "hotkey",
-        "blindfold_active": false,
-        "blindfold_reason": null
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 2,
-      "timestamp_ms": 1734310000020,
-      "event": {
-        "type": "overlay_clear",
-        "target_id": null
-      }
-    }
-  ],
-  "2_armed_waveform": [
-    {
-      "protocol_version": "1.0",
-      "seq": 10,
-      "timestamp_ms": 1734310010000,
-      "event": {
-        "type": "state_changed",
-        "state": "ARMED",
-        "previous_state": "IDLE",
-        "reason": "double_clap_detected",
-        "trigger_source": "clap",
-        "blindfold_active": false,
-        "blindfold_reason": null
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 11,
-      "timestamp_ms": 1734310010120,
-      "event": {
-        "type": "audio_level",
-        "rms_db": -22.4,
-        "peak": 0.42,
-        "bands": [0.18, 0.36, 0.64, 0.72, 0.58, 0.41, 0.29, 0.14],
-        "vad_prob": 0.89,
-        "is_speech": true
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 12,
-      "timestamp_ms": 1734310010380,
-      "event": {
-        "type": "transcript_update",
-        "text": "find my unread GitHub...",
-        "is_final": false,
-        "source": "voice",
-        "latency_ms": 49.7
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 13,
-      "timestamp_ms": 1734310010940,
-      "event": {
-        "type": "audio_level",
-        "rms_db": -16.8,
-        "peak": 0.71,
-        "bands": [0.31, 0.55, 0.88, 0.94, 0.79, 0.62, 0.43, 0.25],
-        "vad_prob": 0.96,
-        "is_speech": true
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 14,
-      "timestamp_ms": 1734310011420,
-      "event": {
-        "type": "transcript_update",
-        "text": "find my unread GitHub notifications and open the newest PR",
-        "is_final": true,
-        "source": "voice",
-        "latency_ms": 118.4
-      }
-    }
-  ],
-  "3_tier0_flash": [
-    {
-      "protocol_version": "1.0",
-      "seq": 20,
-      "timestamp_ms": 1734310020000,
-      "event": {
-        "type": "hud_focus_changed",
-        "focused": true
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 21,
-      "timestamp_ms": 1734310020110,
-      "event": {
-        "type": "typed_command",
-        "text": "search youtube for lo-fi coding beats",
-        "source": "hud_pill"
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 22,
-      "timestamp_ms": 1734310020115,
-      "event": {
-        "type": "state_changed",
-        "state": "ROUTING",
-        "previous_state": "ARMED",
-        "reason": "typed_command_submitted",
-        "trigger_source": "typed",
-        "blindfold_active": false,
-        "blindfold_reason": null
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 23,
-      "timestamp_ms": 1734310020119,
-      "event": {
-        "type": "tier0_flash",
-        "command": "search youtube for lo-fi coding beats",
-        "action_summary": "Open YouTube search: lo-fi coding beats",
-        "latency_ms": 3.4,
-        "risk": "green"
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 24,
-      "timestamp_ms": 1734310020165,
-      "event": {
-        "type": "action_result",
-        "action_id": "act-tier0-001",
-        "status": "ok",
-        "message": "Opened YouTube search in default browser",
-        "tier": "tier0",
-        "latency_ms": 48.2
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 25,
-      "timestamp_ms": 1734310020220,
-      "event": {
-        "type": "state_changed",
-        "state": "IDLE",
-        "previous_state": "ROUTING",
-        "reason": "action_completed",
-        "trigger_source": "typed",
-        "blindfold_active": false,
-        "blindfold_reason": null
-      }
-    }
-  ],
-  "4_overlay_highlight": [
-    {
-      "protocol_version": "1.0",
-      "seq": 30,
-      "timestamp_ms": 1734310030000,
-      "event": {
-        "type": "state_changed",
-        "state": "EXECUTING",
-        "previous_state": "ROUTING",
-        "reason": "tier2_plan_started",
-        "trigger_source": "voice",
-        "blindfold_active": false,
-        "blindfold_reason": null
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 31,
-      "timestamp_ms": 1734310030250,
-      "event": {
-        "type": "overlay_highlight",
-        "target_id": "btn-open-pr-42",
-        "bounds": {
-          "x": 630.0,
-          "y": 176.0,
-          "width": 94.0,
-          "height": 34.0,
-          "display_scale": 2.0
-        },
-        "label": "Click Open PR #42",
-        "arrow_from": {
-          "x": 480.0,
-          "y": 96.0
-        },
-        "step_index": 1,
-        "total_steps": 2,
-        "style": "ring",
-        "ttl_ms": 3000
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 32,
-      "timestamp_ms": 1734310031900,
-      "event": {
-        "type": "overlay_highlight",
-        "target_id": "btn-send-comment",
-        "bounds": {
-          "x": 594.0,
-          "y": 244.0,
-          "width": 130.0,
-          "height": 34.0,
-          "display_scale": 2.0
-        },
-        "label": "Focus reply box",
-        "arrow_from": {
-          "x": 480.0,
-          "y": 120.0
-        },
-        "step_index": 2,
-        "total_steps": 2,
-        "style": "pulse",
-        "ttl_ms": 3000
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 33,
-      "timestamp_ms": 1734310033400,
-      "event": {
-        "type": "overlay_clear",
-        "target_id": "btn-send-comment"
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 34,
-      "timestamp_ms": 1734310033450,
-      "event": {
-        "type": "action_result",
-        "action_id": "act-tier2-042",
-        "status": "ok",
-        "message": "Opened PR #42 and focused review comment field",
-        "tier": "tier2",
-        "latency_ms": 3450.0
-      }
-    }
-  ],
-  "5_yellow_veto": [
-    {
-      "protocol_version": "1.0",
-      "seq": 40,
-      "timestamp_ms": 1734310040000,
-      "event": {
-        "type": "state_changed",
-        "state": "AWAITING_CONFIRM",
-        "previous_state": "ROUTING",
-        "reason": "yellow_risk_veto_window",
-        "trigger_source": "voice",
-        "blindfold_active": false,
-        "blindfold_reason": null
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 41,
-      "timestamp_ms": 1734310040040,
-      "event": {
-        "type": "overlay_highlight",
-        "target_id": "btn-send-comment",
-        "bounds": {
-          "x": 594.0,
-          "y": 244.0,
-          "width": 130.0,
-          "height": 34.0,
-          "display_scale": 2.0
-        },
-        "label": "Yellow Action — Auto-runs in 2.0s",
-        "arrow_from": {
-          "x": 480.0,
-          "y": 115.0
-        },
-        "step_index": 1,
-        "total_steps": 1,
-        "style": "box",
-        "ttl_ms": 2000
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 42,
-      "timestamp_ms": 1734310040060,
-      "event": {
-        "type": "confirm_request",
-        "action_id": "act-yellow-007",
-        "risk": "yellow",
-        "title": "Insert draft review text",
-        "summary": "Type 44 characters into GitHub comment box",
-        "details": "Move mouse > 40px, press Esc, or click Veto to cancel.",
-        "countdown_ms": 2000,
-        "target_bounds": {
-          "x": 594.0,
-          "y": 244.0,
-          "width": 130.0,
-          "height": 34.0,
-          "display_scale": 2.0
-        }
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 43,
-      "timestamp_ms": 1734310040820,
-      "event": {
-        "type": "confirm_decision",
-        "action_id": "act-yellow-007",
-        "decision": "veto"
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 44,
-      "timestamp_ms": 1734310040830,
-      "event": {
-        "type": "abort_request",
-        "reason": "mouse_override"
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 45,
-      "timestamp_ms": 1734310040880,
-      "event": {
-        "type": "action_result",
-        "action_id": "act-yellow-007",
-        "status": "cancelled",
-        "message": "Cancelled by physical mouse override in 60 ms",
-        "tier": "tier2",
-        "latency_ms": 60.0
-      }
-    }
-  ],
-  "6_red_modal": [
-    {
-      "protocol_version": "1.0",
-      "seq": 50,
-      "timestamp_ms": 1734310050000,
-      "event": {
-        "type": "state_changed",
-        "state": "AWAITING_CONFIRM",
-        "previous_state": "ROUTING",
-        "reason": "red_risk_hard_pause",
-        "trigger_source": "voice",
-        "blindfold_active": false,
-        "blindfold_reason": null
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 51,
-      "timestamp_ms": 1734310050030,
-      "event": {
-        "type": "overlay_highlight",
-        "target_id": "btn-delete-branch",
-        "bounds": {
-          "x": 598.0,
-          "y": 312.0,
-          "width": 126.0,
-          "height": 34.0,
-          "display_scale": 2.0
-        },
-        "label": "Destructive target: Delete Branch",
-        "arrow_from": {
-          "x": 480.0,
-          "y": 145.0
-        },
-        "step_index": 1,
-        "total_steps": 1,
-        "style": "pulse",
-        "ttl_ms": 0
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 52,
-      "timestamp_ms": 1734310050050,
-      "event": {
-        "type": "confirm_request",
-        "action_id": "act-red-099",
-        "risk": "red",
-        "title": "Confirm permanent branch deletion",
-        "summary": "Click 'Delete Branch' for old-spike-s1 on GitHub",
-        "details": "Red risk gate: requires explicit Approve click, Enter with pill focused, or spoken 'confirm'.",
-        "countdown_ms": null,
-        "target_bounds": {
-          "x": 598.0,
-          "y": 312.0,
-          "width": 126.0,
-          "height": 34.0,
-          "display_scale": 2.0
-        }
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 53,
-      "timestamp_ms": 1734310053410,
-      "event": {
-        "type": "confirm_decision",
-        "action_id": "act-red-099",
-        "decision": "approve"
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 54,
-      "timestamp_ms": 1734310053440,
-      "event": {
-        "type": "state_changed",
-        "state": "EXECUTING",
-        "previous_state": "AWAITING_CONFIRM",
-        "reason": "red_action_approved",
-        "trigger_source": "voice",
-        "blindfold_active": false,
-        "blindfold_reason": null
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 55,
-      "timestamp_ms": 1734310054120,
-      "event": {
-        "type": "action_result",
-        "action_id": "act-red-099",
-        "status": "ok",
-        "message": "Deleted branch old-spike-s1 after explicit approval",
-        "tier": "tier2",
-        "latency_ms": 680.0
-      }
-    }
-  ],
-  "7_qa_card": [
-    {
-      "protocol_version": "1.0",
-      "seq": 60,
-      "timestamp_ms": 1734310060000,
-      "event": {
-        "type": "state_changed",
-        "state": "ROUTING",
-        "previous_state": "ARMED",
-        "reason": "screen_qa_query",
-        "trigger_source": "voice",
-        "blindfold_active": false,
-        "blindfold_reason": null
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 61,
-      "timestamp_ms": 1734310061280,
-      "event": {
-        "type": "qa_answer",
-        "query": "What PR is currently open on my screen?",
-        "answer": "You are viewing Pull Requests in opendive/opendive. PR #42 ('Fix CoreAudio zero-buffer watchdog on macOS 26') is highlighted at the top, alongside a draft reply and a Delete Branch action.",
-        "source": "ax",
-        "speaking_tts": true,
-        "citations": [
-          "AXWindow: Brave Browser — Pull Requests · opendive/opendive",
-          "AXStaticText: #42 Fix CoreAudio zero-buffer watchdog on macOS 26"
-        ]
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 62,
-      "timestamp_ms": 1734310061310,
-      "event": {
-        "type": "action_result",
-        "action_id": "act-qa-014",
-        "status": "ok",
-        "message": "Answered screen Q&A from AX tree without screenshot capture",
-        "tier": "qa",
-        "latency_ms": 1280.0
-      }
-    }
-  ],
-  "8_blindfold": [
-    {
-      "protocol_version": "1.0",
-      "seq": 70,
-      "timestamp_ms": 1734310070000,
-      "event": {
-        "type": "blindfold_status",
-        "active": true,
-        "app_name": "1Password",
-        "window_title": "Personal Vault — 1Password",
-        "matched_rule": "(?i)\\b1password\\b",
-        "message": "Sensitive-app blindfold active: AX/DOM inspection and screen capture are hard-blocked."
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 71,
-      "timestamp_ms": 1734310070015,
-      "event": {
-        "type": "state_changed",
-        "state": "IDLE",
-        "previous_state": "ROUTING",
-        "reason": "blindfold_blocked",
-        "trigger_source": "voice",
-        "blindfold_active": true,
-        "blindfold_reason": "1Password"
-      }
-    },
-    {
-      "protocol_version": "1.0",
-      "seq": 72,
-      "timestamp_ms": 1734310070025,
-      "event": {
-        "type": "action_result",
-        "action_id": "act-blindfold-001",
-        "status": "rejected",
-        "message": "Blocked by sensitive-app blindfold while 1Password is focused",
-        "tier": "tier2",
-        "latency_ms": 1.2
-      }
-    }
-  ]
-}
+  {
+    "1_idle": [
+      {"protocol_version":"1.0","seq":1,"timestamp_ms":1734310000000,"event":{"type":"state_changed","state":"IDLE","previous_state":"ARMED","reason":"silence_timeout","trigger_source":"hotkey","blindfold_active":false,"blindfold_reason":null}},
+      {"protocol_version":"1.0","seq":2,"timestamp_ms":1734310000020,"event":{"type":"overlay_clear","target_id":null}}
+    ],
+    "2_armed_waveform": [
+      {"protocol_version":"1.0","seq":10,"timestamp_ms":1734310010000,"event":{"type":"state_changed","state":"ARMED","previous_state":"IDLE","reason":"double_clap_detected","trigger_source":"clap","blindfold_active":false,"blindfold_reason":null}},
+      {"protocol_version":"1.0","seq":11,"timestamp_ms":1734310010120,"event":{"type":"audio_level","rms_db":-22.4,"peak":0.42,"bands":[0.18,0.36,0.64,0.72,0.58,0.41,0.29,0.14],"vad_prob":0.89,"is_speech":true}},
+      {"protocol_version":"1.0","seq":12,"timestamp_ms":1734310010380,"event":{"type":"transcript_update","text":"find my unread GitHub...","is_final":false,"source":"voice","latency_ms":49.7}},
+      {"protocol_version":"1.0","seq":13,"timestamp_ms":1734310010940,"event":{"type":"audio_level","rms_db":-16.8,"peak":0.71,"bands":[0.31,0.55,0.88,0.94,0.79,0.62,0.43,0.25],"vad_prob":0.96,"is_speech":true}},
+      {"protocol_version":"1.0","seq":14,"timestamp_ms":1734310011420,"event":{"type":"transcript_update","text":"find my unread GitHub notifications and open the newest PR","is_final":true,"source":"voice","latency_ms":118.4}}
+    ],
+    "3_tier0_flash": [
+      {"protocol_version":"1.0","seq":20,"timestamp_ms":1734310020000,"event":{"type":"hud_focus_changed","focused":true}},
+      {"protocol_version":"1.0","seq":21,"timestamp_ms":1734310020110,"event":{"type":"typed_command","text":"search youtube for lo-fi coding beats","source":"hud_pill"}},
+      {"protocol_version":"1.0","seq":22,"timestamp_ms":1734310020115,"event":{"type":"state_changed","state":"ROUTING","previous_state":"ARMED","reason":"typed_command_submitted","trigger_source":"typed","blindfold_active":false,"blindfold_reason":null}},
+      {"protocol_version":"1.0","seq":23,"timestamp_ms":1734310020119,"event":{"type":"tier0_flash","command":"search youtube for lo-fi coding beats","action_summary":"Open YouTube search: lo-fi coding beats","latency_ms":3.4,"risk":"green"}},
+      {"protocol_version":"1.0","seq":24,"timestamp_ms":1734310020165,"event":{"type":"action_result","action_id":"act-tier0-001","status":"ok","message":"Opened YouTube search in default browser","tier":"tier0","latency_ms":48.2}},
+      {"protocol_version":"1.0","seq":25,"timestamp_ms":1734310020220,"event":{"type":"state_changed","state":"IDLE","previous_state":"ROUTING","reason":"action_completed","trigger_source":"typed","blindfold_active":false,"blindfold_reason":null}}
+    ],
+    "4_overlay_highlight": [
+      {"protocol_version":"1.0","seq":30,"timestamp_ms":1734310030000,"event":{"type":"state_changed","state":"EXECUTING","previous_state":"ROUTING","reason":"tier2_plan_started","trigger_source":"voice","blindfold_active":false,"blindfold_reason":null}},
+      {"protocol_version":"1.0","seq":31,"timestamp_ms":1734310030250,"event":{"type":"overlay_highlight","target_id":"btn-open-pr-42","bounds":{"x":630,"y":176,"width":94,"height":34,"display_scale":2},"label":"Click Open PR #42","arrow_from":{"x":480,"y":96},"step_index":1,"total_steps":2,"style":"ring","ttl_ms":3000}},
+      {"protocol_version":"1.0","seq":32,"timestamp_ms":1734310031900,"event":{"type":"overlay_highlight","target_id":"btn-send-comment","bounds":{"x":594,"y":244,"width":130,"height":34,"display_scale":2},"label":"Focus reply box","arrow_from":{"x":480,"y":120},"step_index":2,"total_steps":2,"style":"pulse","ttl_ms":3000}},
+      {"protocol_version":"1.0","seq":33,"timestamp_ms":1734310033400,"event":{"type":"overlay_clear","target_id":"btn-send-comment"}},
+      {"protocol_version":"1.0","seq":34,"timestamp_ms":1734310033450,"event":{"type":"action_result","action_id":"act-tier2-042","status":"ok","message":"Opened PR #42 and focused review comment field","tier":"tier2","latency_ms":3450}}
+    ],
+    "5_yellow_veto": [
+      {"protocol_version":"1.0","seq":40,"timestamp_ms":1734310040000,"event":{"type":"state_changed","state":"AWAITING_CONFIRM","previous_state":"ROUTING","reason":"yellow_risk_veto_window","trigger_source":"voice","blindfold_active":false,"blindfold_reason":null}},
+      {"protocol_version":"1.0","seq":41,"timestamp_ms":1734310040040,"event":{"type":"overlay_highlight","target_id":"btn-send-comment","bounds":{"x":594,"y":244,"width":130,"height":34,"display_scale":2},"label":"Yellow Action - Auto-runs in 2.0s","arrow_from":{"x":480,"y":115},"step_index":1,"total_steps":1,"style":"box","ttl_ms":2000}},
+      {"protocol_version":"1.0","seq":42,"timestamp_ms":1734310040060,"event":{"type":"confirm_request","action_id":"act-yellow-007","risk":"yellow","title":"Insert draft review text","summary":"Type 44 characters into GitHub comment box","details":"Move mouse > 40px, press Esc, or click Veto to cancel.","countdown_ms":2000,"target_bounds":{"x":594,"y":244,"width":130,"height":34,"display_scale":2}}},
+      {"protocol_version":"1.0","seq":43,"timestamp_ms":1734310040820,"event":{"type":"confirm_decision","action_id":"act-yellow-007","decision":"veto"}},
+      {"protocol_version":"1.0","seq":44,"timestamp_ms":1734310040830,"event":{"type":"abort_request","reason":"mouse_override"}},
+      {"protocol_version":"1.0","seq":45,"timestamp_ms":1734310040880,"event":{"type":"action_result","action_id":"act-yellow-007","status":"cancelled","message":"Cancelled by physical mouse override in 60 ms","tier":"tier2","latency_ms":60}}
+    ],
+    "6_red_modal": [
+      {"protocol_version":"1.0","seq":50,"timestamp_ms":1734310050000,"event":{"type":"state_changed","state":"AWAITING_CONFIRM","previous_state":"ROUTING","reason":"red_risk_hard_pause","trigger_source":"voice","blindfold_active":false,"blindfold_reason":null}},
+      {"protocol_version":"1.0","seq":51,"timestamp_ms":1734310050030,"event":{"type":"overlay_highlight","target_id":"btn-delete-branch","bounds":{"x":598,"y":312,"width":126,"height":34,"display_scale":2},"label":"Destructive target: Delete Branch","arrow_from":{"x":480,"y":145},"step_index":1,"total_steps":1,"style":"pulse","ttl_ms":0}},
+      {"protocol_version":"1.0","seq":52,"timestamp_ms":1734310050050,"event":{"type":"confirm_request","action_id":"act-red-099","risk":"red","title":"Confirm permanent branch deletion","summary":"Click 'Delete Branch' for old-spike-s1 on GitHub","details":"Red risk gate: requires explicit Approve click, Enter with pill focused, or spoken 'confirm'.","countdown_ms":null,"target_bounds":{"x":598,"y":312,"width":126,"height":34,"display_scale":2}}},
+      {"protocol_version":"1.0","seq":53,"timestamp_ms":1734310053410,"event":{"type":"confirm_decision","action_id":"act-red-099","decision":"approve"}},
+      {"protocol_version":"1.0","seq":54,"timestamp_ms":1734310053440,"event":{"type":"state_changed","state":"EXECUTING","previous_state":"AWAITING_CONFIRM","reason":"red_action_approved","trigger_source":"voice","blindfold_active":false,"blindfold_reason":null}},
+      {"protocol_version":"1.0","seq":55,"timestamp_ms":1734310054120,"event":{"type":"action_result","action_id":"act-red-099","status":"ok","message":"Deleted branch old-spike-s1 after explicit approval","tier":"tier2","latency_ms":680}}
+    ],
+    "7_qa_card": [
+      {"protocol_version":"1.0","seq":60,"timestamp_ms":1734310060000,"event":{"type":"state_changed","state":"ROUTING","previous_state":"ARMED","reason":"screen_qa_query","trigger_source":"voice","blindfold_active":false,"blindfold_reason":null}},
+      {"protocol_version":"1.0","seq":61,"timestamp_ms":1734310061280,"event":{"type":"qa_answer","query":"What PR is currently open on my screen?","answer":"You are viewing Pull Requests in opendive/opendive. PR #42 ('Fix CoreAudio zero-buffer watchdog on macOS 26') is highlighted at the top, alongside a draft reply and a Delete Branch action.","source":"ax","speaking_tts":true,"citations":["AXWindow: Brave Browser - Pull Requests · opendive/opendive","AXStaticText: #42 Fix CoreAudio zero-buffer watchdog on macOS 26"]}},
+      {"protocol_version":"1.0","seq":62,"timestamp_ms":1734310061310,"event":{"type":"action_result","action_id":"act-qa-014","status":"ok","message":"Answered screen Q&A from AX tree without screenshot capture","tier":"qa","latency_ms":1280}}
+    ],
+    "8_blindfold": [
+      {"protocol_version":"1.0","seq":70,"timestamp_ms":1734310070000,"event":{"type":"blindfold_status","active":true,"app_name":"1Password","window_title":"Personal Vault - 1Password","matched_rule":"(?i)\\b1password\\b","message":"Sensitive-app blindfold active: AX/DOM inspection and screen capture are hard-blocked."}},
+      {"protocol_version":"1.0","seq":71,"timestamp_ms":1734310070015,"event":{"type":"state_changed","state":"IDLE","previous_state":"ROUTING","reason":"blindfold_blocked","trigger_source":"voice","blindfold_active":true,"blindfold_reason":"1Password"}},
+      {"protocol_version":"1.0","seq":72,"timestamp_ms":1734310070025,"event":{"type":"action_result","action_id":"act-blindfold-001","status":"rejected","message":"Blocked by sensitive-app blindfold while 1Password is focused","tier":"tier2","latency_ms":1.2}}
+    ]
+  }
   </script>
   <script>
     (() => {
@@ -785,9 +304,7 @@
         step: "M4 4v16l12-8zM20 4v16", reset: "M4 4v6h6M4 10a8 8 0 1 1 1 7",
       };
       const icon = name => `<svg viewBox="0 0 24 24" class="glyph" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
-      document.querySelectorAll("[data-icon]").forEach(el => {
-        el.innerHTML = icon(el.dataset.icon);
-      });
+      document.querySelectorAll("[data-icon]").forEach(el => { el.innerHTML = icon(el.dataset.icon); });
 
       const scenarios = JSON.parse($("mock-scenarios").textContent);
       const labels = ["Idle", "Listening", "Tier-0 flash", "Highlight", "Yellow veto", "Red confirm", "Answer", "Blindfold"];
@@ -805,6 +322,9 @@
         sendAbortRequest: reason => emit({ type: "abort_request", reason }),
         sendConfirmDecision: (action_id, decision) => emit({ type: "confirm_decision", action_id, decision }),
       }, timers);
+      $("preview-theme").onchange = e => hud.dispatchEvent({
+        type: "runtime_settings", overlay_prefs: { hud_theme: e.target.value },
+      });
 
       function inspect(envelope) {
         $("direction").textContent = outgoing.has(envelope.event.type) ? "Client → daemon" : "Daemon → client";

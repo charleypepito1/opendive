@@ -130,45 +130,30 @@ def build_foveated_crop(
     if img_w <= 0 or img_h <= 0:
         raise ValueError(f"Image dimensions must be positive, got {img_w}x{img_h}")
 
-    origin_x = window_bounds.x if window_bounds is not None else 0.0
-    origin_y = window_bounds.y if window_bounds is not None else 0.0
-    display_scale = window_bounds.display_scale if window_bounds is not None else 1.0
-
     if not candidate_boxes:
-        full_bounds = ScreenRect(
-            x=origin_x,
-            y=origin_y,
-            width=img_w / display_scale,
-            height=img_h / display_scale,
-            display_scale=display_scale,
-        )
-        return letterbox_pad_image(base_img, canvas_size=crop_size, window_bounds=full_bounds)
+        return letterbox_pad_image(base_img, canvas_size=crop_size, window_bounds=window_bounds)
 
-    px_lefts: list[float] = []
-    px_tops: list[float] = []
-    px_rights: list[float] = []
-    px_bottoms: list[float] = []
-    for bx, by, bw, bh in candidate_boxes:
-        x1 = (float(bx) - origin_x) * display_scale
-        y1 = (float(by) - origin_y) * display_scale
-        x2 = (float(bx) + max(0.0, float(bw)) - origin_x) * display_scale
-        y2 = (float(by) + max(0.0, float(bh)) - origin_y) * display_scale
-        px_lefts.append(x1)
-        px_tops.append(y1)
-        px_rights.append(x2)
-        px_bottoms.append(y2)
-
-    pad = float(padding_px)
-    left, right = _resolve_crop_span(min(px_lefts) - pad, max(px_rights) + pad, min_span=crop_size, limit=img_w)
-    top, bottom = _resolve_crop_span(min(px_tops) - pad, max(px_bottoms) + pad, min_span=crop_size, limit=img_h)
+    # Only image-local pixels can be clamped. The desktop origin may be left of or above (0, 0).
+    bounds = window_bounds or ScreenRect(x=0, y=0, width=img_w, height=img_h)
+    scale = bounds.display_scale
+    left, right = _resolve_crop_span(
+        (min(x for x, _, _, _ in candidate_boxes) - bounds.x) * scale - padding_px,
+        (max(x + max(0.0, w) for x, _, w, _ in candidate_boxes) - bounds.x) * scale + padding_px,
+        min_span=crop_size, limit=img_w,
+    )
+    top, bottom = _resolve_crop_span(
+        (min(y for _, y, _, _ in candidate_boxes) - bounds.y) * scale - padding_px,
+        (max(y + max(0.0, h) for _, y, _, h in candidate_boxes) - bounds.y) * scale + padding_px,
+        min_span=crop_size, limit=img_h,
+    )
 
     cropped = base_img.crop((left, top, right, bottom))
     crop_logical_bounds = ScreenRect(
-        x=origin_x + (left / display_scale),
-        y=origin_y + (top / display_scale),
-        width=(right - left) / display_scale,
-        height=(bottom - top) / display_scale,
-        display_scale=display_scale,
+        x=bounds.x + left / scale,
+        y=bounds.y + top / scale,
+        width=(right - left) / scale,
+        height=(bottom - top) / scale,
+        display_scale=scale,
     )
     return letterbox_pad_image(cropped, canvas_size=crop_size, window_bounds=crop_logical_bounds)
 

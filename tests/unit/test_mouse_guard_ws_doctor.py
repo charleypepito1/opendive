@@ -55,7 +55,7 @@ def test_mouse_guard_ignores_synthetic_tag_and_injected_flags() -> None:
     assert is_windows_injected_mouse_flags(LLMHF_INJECTED) is True
     assert is_windows_injected_mouse_flags(0) is False
 
-    # macOS synthetic magic tag ("ODIV") — 500 px jump must NEVER self-abort
+    # macOS synthetic magic tag ("ODIV") - 500 px jump must NEVER self-abort
     assert (
         guard.handle_mouse_event(
             MouseEventSample(

@@ -12,6 +12,8 @@ use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use crate::panel_macos::{hide_hud_panel, show_hud_panel, HUD_PILL_LABEL};
 use crate::sidecar::SidecarState;
 
+pub const TRAY_ID: &str = "opendive-tray";
+
 const MENU_SHOW_HUD: &str = "show-hud";
 const MENU_HIDE_HUD: &str = "hide-hud";
 const MENU_ABORT_TASK: &str = "abort-task";
@@ -86,8 +88,8 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         ],
     )?;
 
-    let tooltip = format!("OpenDive — {} (voice) · Click (type)", crate::GLOBAL_HOTKEY_LABEL);
-    let mut builder = TrayIconBuilder::with_id("opendive-tray")
+    let tooltip = format!("OpenDive - {} (voice) · Click (type)", crate::GLOBAL_HOTKEY_LABEL);
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(&tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -141,6 +143,7 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
             }
         }
         MENU_QUIT => {
+            teardown_tray(app);
             if let Some(rpc) = app.try_state::<crate::native_rpc_win::NativeRpcState>() {
                 rpc.shutdown();
             }
@@ -150,5 +153,93 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
             app.exit(0);
         }
         _ => {}
+    }
+}
+
+/// Explicitly hide and destroy the OS system tray icon so Windows never leaves ghost duplicates.
+pub fn teardown_tray<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(tray) = app.remove_tray_by_id(TRAY_ID) {
+        let _ = tray.set_visible(false);
+    }
+}
+
+/// Process-lifetime guard preventing duplicate live OpenDive tray instances on Windows.
+pub struct SingleInstanceGuard {
+    #[cfg(target_os = "windows")]
+    handle: *mut std::ffi::c_void,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateMutexW(
+        attrs: *const std::ffi::c_void,
+        initial_owner: i32,
+        name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn GetLastError() -> u32;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+pub const ERROR_ACCESS_DENIED: u32 = 5;
+pub const ERROR_ALREADY_EXISTS: u32 = 183;
+
+/// Return `false` when `CreateMutexW` reports another instance owns the mutex
+/// (`ERROR_ALREADY_EXISTS`, or `ERROR_ACCESS_DENIED` on an elevated owner).
+pub fn classify_mutex_result(is_null: bool, last_error: u32) -> bool {
+    if last_error == ERROR_ALREADY_EXISTS {
+        return false;
+    }
+    !(is_null && last_error == ERROR_ACCESS_DENIED)
+}
+
+/// Acquire a per-user Windows named mutex; returns `None` when another live instance already owns it.
+pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    #[cfg(target_os = "windows")]
+    {
+        let wide: Vec<u16> = "Local\\OpenDiveOverlaySingleInstance"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let handle = CreateMutexW(std::ptr::null(), 0, wide.as_ptr());
+            let last_error = GetLastError();
+            if !classify_mutex_result(handle.is_null(), last_error) {
+                if !handle.is_null() {
+                    CloseHandle(handle);
+                }
+                return None;
+            }
+            return Some(SingleInstanceGuard { handle });
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Some(SingleInstanceGuard {})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_mutex_result_rejects_access_denied_and_already_exists() {
+        assert!(!classify_mutex_result(true, ERROR_ACCESS_DENIED));
+        assert!(!classify_mutex_result(false, ERROR_ALREADY_EXISTS));
+        assert!(!classify_mutex_result(true, ERROR_ALREADY_EXISTS));
+        assert!(classify_mutex_result(false, 0));
+        assert!(classify_mutex_result(true, 0));
     }
 }

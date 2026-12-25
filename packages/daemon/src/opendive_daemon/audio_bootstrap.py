@@ -1,4 +1,4 @@
-"""Local audio component assembly — Whisper large-v3-turbo first (resident whisper-server -> whisper-cli -> Moonshine)."""
+"""Local audio component assembly - Whisper large-v3-turbo first (resident whisper-server -> whisper-cli -> Moonshine)."""
 
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ from opendive_audio.warm_stt import GpuBackend as SttGpuBackend
 from opendive_audio.whisper_stt import WhisperCppTranscriber, is_whisper_cuda_binary
 from opendive_daemon.diag_log import log_diag
 from opendive_daemon.gpu_runtime import probe_gpu_runtime
+from opendive_daemon.stt_hardware import preferred_whisper_model_order, recommend_whisper_model
+from opendive_daemon.whisper_installer import find_existing_whisper_model
 from opendive_protocol.config import OpenDiveConfig
 
 
@@ -76,18 +78,30 @@ def build_local_audio_components(
     lang = config.audio.stt_language or "auto"
     w_server_bin = find_whisper_server_binary()
     w_cli_bin, w_model = find_whisper_cli_and_model()
+    gpu_plan = None
+    if sys.platform != "darwin":
+        with contextlib.suppress(Exception):
+            gpu_plan = probe_gpu_runtime()
+    if w_model is not None:
+        search_dirs = tuple(dict.fromkeys((models_root / "whisper", w_model.parent)))
+        preferred = find_existing_whisper_model(
+            cache_dir=models_root.parent,
+            extra_dirs=search_dirs,
+            check_system=False,
+            preferred_models=preferred_whisper_model_order(recommend_whisper_model(gpu_plan=gpu_plan)),
+        )
+        if preferred is not None:
+            w_model = preferred
 
     warm_whisper: WarmWhisperServerTranscriber | None = None
     if w_server_bin is not None and w_model is not None:
         stt_gpu: SttGpuBackend = "auto"
         has_cuda_dll = is_whisper_cuda_binary(w_server_bin)
-        if sys.platform == "win32":
-            with contextlib.suppress(Exception):
-                plan_gpu = probe_gpu_runtime().whisper_gpu_backend
-                stt_gpu = "cuda" if (plan_gpu == "cuda" and has_cuda_dll) else ("vulkan" if plan_gpu == "vulkan" else "cpu")
-        elif sys.platform != "darwin":
-            with contextlib.suppress(Exception):
-                stt_gpu = probe_gpu_runtime().whisper_gpu_backend
+        if sys.platform == "win32" and gpu_plan is not None:
+            plan_gpu = gpu_plan.whisper_gpu_backend
+            stt_gpu = "cuda" if (plan_gpu == "cuda" and has_cuda_dll) else ("vulkan" if plan_gpu == "vulkan" else "cpu")
+        elif sys.platform != "darwin" and gpu_plan is not None:
+            stt_gpu = gpu_plan.whisper_gpu_backend
         log_diag(f"stt_whisper_server bin={w_server_bin} model={w_model.name} gpu={stt_gpu} cuda_dll={has_cuda_dll}")
         warm_whisper = WarmWhisperServerTranscriber(
             server_binary=w_server_bin,
@@ -98,12 +112,15 @@ def build_local_audio_components(
 
     engine = config.audio.stt_engine
     transcriber: Any = None
-    if sys.platform == "darwin" and engine in {"auto", "hybrid", "whisper_server"}:
+    if sys.platform == "darwin" and engine in {"auto", "hybrid"}:
         if (apple_bin := find_apple_speech_binary()) is not None:
             apple = AppleSpeechTranscriber(binary_path=apple_bin, language=lang)
             if apple.ensure_started(wait_s=2.5) and apple.authorized:
                 apple.fallback = warm_whisper
                 transcriber = apple
+                log_diag(
+                    f"stt_apple_speech engine={apple.engine} locale={apple.locale} on_device={apple.on_device}"
+                )
             else:
                 apple.close()
     if transcriber is not None:
@@ -117,6 +134,12 @@ def build_local_audio_components(
         if warm_whisper is not None:
             warm_whisper.ensure_started(wait_s=4.0)
             transcriber = warm_whisper
+        elif w_cli_bin is not None and w_model is not None:
+            transcriber = WhisperCppTranscriber(
+                binary_path=w_cli_bin, model_path=w_model, language=lang
+            )
+        else:
+            transcriber = _load_moonshine()
     elif engine == "moonshine":
         transcriber = _load_moonshine()
     elif engine == "hybrid":

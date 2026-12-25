@@ -245,9 +245,9 @@ def diagnose_router_readiness(
         return RouterReadiness(
             ready=False,
             code="gguf_ready_need_llama_server",
-            title="Local model downloaded — install llama-server to run it",
+            title="Local model downloaded - install llama-server to run it",
             detail=f"Found {gguf.name} on disk, but llama-server isn't installed yet.",
-            action_hint=f"Run `{install_cmd}` (then restart OpenDive — it will auto-start automatically), or add an API key in Setup.",
+            action_hint=f"Run `{install_cmd}` (then restart OpenDive - it will auto-start automatically), or add an API key in Setup.",
             gguf_path=str(gguf),
             llama_server_bin=None,
         )

@@ -126,32 +126,18 @@ mod macos {
     }
 
     pub fn show_hud_panel<R: Runtime>(app: &AppHandle<R>, make_key: bool) -> Result<(), String> {
-        let panel = app
-            .get_webview_panel(HUD_PILL_LABEL)
-            .map_err(|err| format!("hud-pill panel unavailable: {:?}", err))?;
-        if make_key {
-            panel.show_and_make_key();
-        } else {
-            panel.order_front_regardless();
-        }
+        let panel = app.get_webview_panel(HUD_PILL_LABEL).map_err(|e| format!("hud-pill panel unavailable: {:?}", e))?;
+        if make_key { panel.show_and_make_key(); } else { panel.order_front_regardless(); }
         Ok(())
     }
 
     pub fn hide_hud_panel<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-        let panel = app
-            .get_webview_panel(HUD_PILL_LABEL)
-            .map_err(|err| format!("hud-pill panel unavailable: {:?}", err))?;
-        panel.hide();
+        app.get_webview_panel(HUD_PILL_LABEL).map_err(|e| format!("hud-pill panel unavailable: {:?}", e))?.hide();
         Ok(())
     }
 
-    pub fn set_hud_panel_focus<R: Runtime>(
-        app: &AppHandle<R>,
-        focused: bool,
-    ) -> Result<(), String> {
-        let panel = app
-            .get_webview_panel(HUD_PILL_LABEL)
-            .map_err(|err| format!("hud-pill panel unavailable: {:?}", err))?;
+    pub fn set_hud_panel_focus<R: Runtime>(app: &AppHandle<R>, focused: bool) -> Result<(), String> {
+        let panel = app.get_webview_panel(HUD_PILL_LABEL).map_err(|e| format!("hud-pill panel unavailable: {:?}", e))?;
         if focused {
             panel.show_and_make_key();
             let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, true);
@@ -160,6 +146,12 @@ mod macos {
             let _ = app.emit_to(HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT, ());
             let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, false);
         }
+        Ok(())
+    }
+
+    pub fn set_hud_panel_clickthrough<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Result<(), String> {
+        let panel = app.get_webview_panel(HUD_PILL_LABEL).map_err(|e| format!("hud-pill panel unavailable: {:?}", e))?;
+        panel.set_ignores_mouse_events(enabled);
         Ok(())
     }
 }
@@ -175,30 +167,21 @@ mod fallback {
 
     pub fn configure_overlay_panels<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         #[cfg(target_os = "windows")]
-        {
-            return crate::panel_win::configure_windows_overlay(app);
-        }
+        { return crate::panel_win::configure_windows_overlay(app); }
         #[cfg(not(target_os = "windows"))]
-        {
-            let _ = app;
-            Ok(())
-        }
+        { let _ = app; Ok(()) }
     }
 
     pub fn show_hud_panel<R: Runtime>(app: &AppHandle<R>, make_key: bool) -> Result<(), String> {
         #[cfg(target_os = "windows")]
-        {
-            return crate::panel_win::show_hud_panel_win(app, make_key);
-        }
+        { return crate::panel_win::show_hud_panel_win(app, make_key); }
         #[cfg(not(target_os = "windows"))]
         {
-            let window = app
-                .get_webview_window(HUD_PILL_LABEL)
-                .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+            let window = app.get_webview_window(HUD_PILL_LABEL).ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
             let _ = window.unminimize();
-            window.show().map_err(|err| err.to_string())?;
+            window.show().map_err(|e| e.to_string())?;
             if make_key {
-                window.set_focus().map_err(|err| err.to_string())?;
+                window.set_focus().map_err(|e| e.to_string())?;
                 let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, true);
             }
             Ok(())
@@ -206,29 +189,19 @@ mod fallback {
     }
 
     pub fn hide_hud_panel<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-        let window = app
-            .get_webview_window(HUD_PILL_LABEL)
-            .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
-        window.hide().map_err(|err| err.to_string())?;
-        Ok(())
+        let window = app.get_webview_window(HUD_PILL_LABEL).ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+        window.hide().map_err(|e| e.to_string())
     }
 
-    pub fn set_hud_panel_focus<R: Runtime>(
-        app: &AppHandle<R>,
-        focused: bool,
-    ) -> Result<(), String> {
+    pub fn set_hud_panel_focus<R: Runtime>(app: &AppHandle<R>, focused: bool) -> Result<(), String> {
         #[cfg(target_os = "windows")]
-        {
-            return crate::panel_win::set_hud_panel_focus_win(app, focused);
-        }
+        { return crate::panel_win::set_hud_panel_focus_win(app, focused); }
         #[cfg(not(target_os = "windows"))]
         {
-            let window = app
-                .get_webview_window(HUD_PILL_LABEL)
-                .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+            let window = app.get_webview_window(HUD_PILL_LABEL).ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
             if focused {
-                window.show().map_err(|err| err.to_string())?;
-                window.set_focus().map_err(|err| err.to_string())?;
+                window.show().map_err(|e| e.to_string())?;
+                window.set_focus().map_err(|e| e.to_string())?;
                 let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, true);
             } else {
                 let _ = app.emit_to(HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT, ());
@@ -237,54 +210,41 @@ mod fallback {
             Ok(())
         }
     }
+
+    pub fn set_hud_panel_clickthrough<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Result<(), String> {
+        let window = app.get_webview_window(HUD_PILL_LABEL).ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+        window.set_ignore_cursor_events(enabled).map_err(|e| e.to_string())
+    }
 }
 
 /// Convert `overlay-canvas` and `hud-pill` into non-activating fullscreen panels on macOS.
 pub fn configure_overlay_panels<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::configure_overlay_panels(app)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        fallback::configure_overlay_panels(app)
-    }
+    #[cfg(target_os = "macos")] { macos::configure_overlay_panels(app) }
+    #[cfg(not(target_os = "macos"))] { fallback::configure_overlay_panels(app) }
 }
 
 /// Show `hud-pill`, optionally making it key for inline typing without activating the app.
 pub fn show_hud_panel<R: Runtime>(app: &AppHandle<R>, make_key: bool) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::show_hud_panel(app, make_key)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        fallback::show_hud_panel(app, make_key)
-    }
+    #[cfg(target_os = "macos")] { macos::show_hud_panel(app, make_key) }
+    #[cfg(not(target_os = "macos"))] { fallback::show_hud_panel(app, make_key) }
 }
 
 /// Hide `hud-pill`.
 pub fn hide_hud_panel<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::hide_hud_panel(app)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        fallback::hide_hud_panel(app)
-    }
+    #[cfg(target_os = "macos")] { macos::hide_hud_panel(app) }
+    #[cfg(not(target_os = "macos"))] { fallback::hide_hud_panel(app) }
 }
 
 /// Explicitly focus or resign key status on `hud-pill`.
 pub fn set_hud_panel_focus<R: Runtime>(app: &AppHandle<R>, focused: bool) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        macos::set_hud_panel_focus(app, focused)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        fallback::set_hud_panel_focus(app, focused)
-    }
+    #[cfg(target_os = "macos")] { macos::set_hud_panel_focus(app, focused) }
+    #[cfg(not(target_os = "macos"))] { fallback::set_hud_panel_focus(app, focused) }
+}
+
+/// Toggle mouse click-through on `hud-pill` during `EXECUTING` so agent clicks pass right through.
+pub fn set_hud_panel_clickthrough<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")] { macos::set_hud_panel_clickthrough(app, enabled) }
+    #[cfg(not(target_os = "macos"))] { fallback::set_hud_panel_clickthrough(app, enabled) }
 }
 
 /// Prompt macOS to register OpenDive in Accessibility, Screen Recording, and Input Monitoring.
@@ -359,44 +319,10 @@ pub fn request_macos_permissions(open_settings: bool) {
     }
 }
 
-/// Capture the macOS main display directly from OpenDive.app so macOS TCC attributes Screen Recording properly.
+/// 100% RAM-only macOS ScreenCaptureKit display capture via the persistent signed helper.
 #[cfg(target_os = "macos")]
-pub fn capture_display_macos() -> Result<crate::capture_win::WindowCaptureResponse, String> {
-    use std::os::unix::fs::PermissionsExt;
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
-    use crate::capture_win::{CaptureBounds, WindowCaptureResponse};
-    use crate::native_rpc_win::base64_encode;
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGPreflightScreenCaptureAccess() -> bool;
-        fn CGMainDisplayID() -> u32;
-        fn CGDisplayPixelsWide(display: u32) -> usize;
-        fn CGDisplayPixelsHigh(display: u32) -> usize;
-    }
-    let t0 = Instant::now();
-    let (has_access, w, h) = unsafe {
-        let id = CGMainDisplayID();
-        (CGPreflightScreenCaptureAccess(), CGDisplayPixelsWide(id) as i32, CGDisplayPixelsHigh(id) as i32)
-    };
-    if !has_access {
-        return Err("macos_screen_recording_permission_off".to_string());
-    }
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let tmp = std::env::temp_dir().join(format!("od_cap_{}_{}.jpg", std::process::id(), stamp));
-    let status = std::process::Command::new("/usr/sbin/screencapture").args(["-x", "-t", "jpg"]).arg(&tmp).status().map_err(|e| format!("screencapture_spawn_failed: {}", e))?;
-    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-    let jpeg = std::fs::read(&tmp);
-    let _ = std::fs::remove_file(&tmp);
-    if !status.success() { return Err("macos_screencapture_failed".to_string()); }
-    let bytes = jpeg.map_err(|e| format!("screencapture_read_failed: {}", e))?;
-    if bytes.is_empty() { return Err("macos_screencapture_empty".to_string()); }
-    Ok(WindowCaptureResponse {
-        ok: true, jpeg_b64: Some(base64_encode(&bytes)), width: w.max(1) as u32, height: h.max(1) as u32,
-        bounds: Some(CaptureBounds { x: 0, y: 0, width: w.max(1), height: h.max(1) }), dpi_scale: 1.0,
-        backend: "macos_app_screencapture".to_string(), hdr_tone_mapped: false,
-        elapsed_ms: t0.elapsed().as_millis() as u64, reason_code: None, error: None,
-    })
+pub fn capture_display_macos_ram(max_dim: Option<u32>, jpeg_quality: Option<f32>) -> Result<crate::capture_win::WindowCaptureResponse, String> {
+    crate::capture_macos::capture_display_macos_ram(max_dim, jpeg_quality)
 }
 
 #[cfg(test)]

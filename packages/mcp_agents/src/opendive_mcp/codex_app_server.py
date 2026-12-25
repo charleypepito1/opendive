@@ -278,32 +278,38 @@ class CodexAppServerClient:
         model: str,
         system_prompt: str,
         user_prompt: str,
-        image_bytes: bytes,
+        image_bytes: bytes | None = None,
         image_mime: str = "image/jpeg",
         timeout_s: float = 30.0,
         extra_input_items: Sequence[dict[str, Any]] | None = None,
+        reasoning_effort: str | None = None,
+        use_action_tool: bool = True,
     ) -> str:
-        """Execute one ephemeral visual turn with an inline base64 data-URL screenshot."""
+        """Execute one ephemeral turn with an optional inline base64 data-URL screenshot."""
         await self.start(timeout_s=min(20.0, timeout_s))
-        b64 = base64.b64encode(image_bytes).decode("ascii")
-        data_url = f"data:{image_mime};base64,{b64}"
+        turn_inputs: list[dict[str, Any]] = list(extra_input_items or ())
+        if image_bytes is not None:
+            b64 = base64.b64encode(image_bytes).decode("ascii")
+            turn_inputs.append({"type": "image", "url": f"data:{image_mime};base64,{b64}"})
+        turn_inputs.append({"type": "text", "text": user_prompt, "text_elements": []})
 
-        thread_res = await self.request(
-            "thread/start",
-            {
-                "model": model,
-                "ephemeral": True,
-                "sandbox": "read-only",
-                "approvalPolicy": "never",
-                "developerInstructions": (
-                    f"{system_prompt}\n\n"
-                    f"Call `{TOOL_NAME}` once with your JSON response in `actions_json`, "
-                    "or reply directly with the JSON object. Never run shell or file tools."
-                ),
-                "dynamicTools": [TOOL_SPEC],
-            },
-            timeout_s=timeout_s,
+        dev_instructions = (
+            f"{system_prompt}\n\n"
+            f"Call `{TOOL_NAME}` once with your JSON response in `actions_json`, "
+            "or reply directly with the JSON object. Never run shell or file tools."
+            if use_action_tool
+            else f"{system_prompt}\n\nReply directly with the JSON object only. Never run shell or file tools."
         )
+        thread_params: dict[str, Any] = {
+            "model": model,
+            "ephemeral": True,
+            "sandbox": "read-only",
+            "approvalPolicy": "never",
+            "developerInstructions": dev_instructions,
+        }
+        if use_action_tool:
+            thread_params["dynamicTools"] = [TOOL_SPEC]
+        thread_res = await self.request("thread/start", thread_params, timeout_s=timeout_s)
         thread_obj = thread_res.get("thread") if isinstance(thread_res, dict) else None
         tid = str((thread_obj or {}).get("id") or (thread_res or {}).get("threadId") or "")
         if not tid:
@@ -319,12 +325,8 @@ class CodexAppServerClient:
                 "turn/start",
                 {
                     "threadId": tid,
-                    "reasoningEffort": codex_reasoning_effort_for(model),
-                    "input": [
-                        *(extra_input_items or ()),
-                        {"type": "image", "url": data_url},
-                        {"type": "text", "text": user_prompt, "text_elements": []},
-                    ],
+                    "reasoningEffort": reasoning_effort or codex_reasoning_effort_for(model),
+                    "input": turn_inputs,
                 },
                 timeout_s=timeout_s,
             )

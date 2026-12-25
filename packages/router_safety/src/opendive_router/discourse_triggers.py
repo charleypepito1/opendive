@@ -80,12 +80,14 @@ _TRAILING_COMMIT_RE = re.compile(
     re.I,
 )
 _CONFIRM_YES_PHRASES: frozenset[str] = frozenset({
-    "yes", "yeah", "yep", "yup", "do it", "confirm", "go ahead", "send it", "approve",
-    "sure", "ok", "okay", "oui", "ouais", "vas-y", "vas y", "confirme", "d'accord",
+    "yes", "yeah", "yep", "yup", "do it", "yes do it", "yeah do it", "yes please", "go for it",
+    "confirm", "go ahead", "send it", "approve", "proceed", "allow", "sure", "ok", "okay",
+    "oui", "ouais", "oui fais le", "fais le", "vas-y", "vas y", "confirme", "d'accord",
 })
 _CONFIRM_NO_PHRASES: frozenset[str] = frozenset({
     "no", "nope", "nah", "cancel", "don't", "dont", "dismiss", "reject", "stop", "abort",
-    "never mind", "nevermind", "non", "annule", "arrete", "laisse faire", "oublie ca",
+    "no cancel", "no stop", "no don't", "no dont", "never mind", "nevermind",
+    "non", "non annule", "annule", "arrete", "laisse faire", "oublie ca",
 })
 _ORDINAL_MAP: dict[str, int] = {
     "1": 0, "1st": 0, "1er": 0, "1ere": 0, "first": 0, "one": 0, "premier": 0, "premiere": 0, "un": 0, "une": 0,
@@ -271,9 +273,10 @@ def evaluate_discourse(
     if state == DaemonState.AWAITING_CONFIRM or has_pending_question:
         if (has_pending_question or question_options) and (pick := _match_ordinal_pick(norm, question_options, collapsed)) is not None:
             return pick
-        if norm in _CONFIRM_NO_PHRASES:
+        confirm_key = " ".join(norm.replace(",", " ").split())
+        if confirm_key in _CONFIRM_NO_PHRASES:
             return DiscourseMatch(DiscourseIntent.CONFIRM_NO, "", stripped_cue=collapsed)
-        if state == DaemonState.AWAITING_CONFIRM and norm in _CONFIRM_YES_PHRASES:
+        if state == DaemonState.AWAITING_CONFIRM and confirm_key in _CONFIRM_YES_PHRASES:
             return DiscourseMatch(DiscourseIntent.CONFIRM_YES, "", stripped_cue=collapsed)
         return DiscourseMatch(DiscourseIntent.NONE, strip_conversational_lead_in(collapsed))
 

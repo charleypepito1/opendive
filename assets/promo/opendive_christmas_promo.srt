@@ -1,0 +1,87 @@
+1
+00:00:00,350 --> 00:00:03,600
+Everyone tried to build a better Skydive as fast as they could...
+
+2
+00:00:03,600 --> 00:00:05,550
+(whispering) ...and a lot of people did.
+
+3
+00:00:05,550 --> 00:00:08,450
+Let's be honest though, most of them are alright at best.
+
+4
+00:00:08,450 --> 00:00:10,600
+We actually took our time.
+
+5
+00:00:10,600 --> 00:00:13,900
+So for Christmas, I'm releasing OpenDive.
+
+6
+00:00:13,900 --> 00:00:16,500
+We made a few very different choices here.
+
+7
+00:00:16,500 --> 00:00:23,800
+First, if you're trying to draw a chessboard in Paint like xQc,
+OpenDive can't do that - go download ChatGPT Skydive.
+
+8
+00:00:23,800 --> 00:00:31,600
+Live Paint strokes require streaming constant video to the cloud,
+which burns money and adds lag for something you're never going to need.
+
+9
+00:00:31,600 --> 00:00:33,800
+We skipped that on purpose.
+
+10
+00:00:33,800 --> 00:00:41,200
+Second, instead of spamming screenshots over and over like most agents,
+OpenDive reads straight into your computer first:
+
+11
+00:00:41,200 --> 00:00:47,900
+native macOS and Windows accessibility trees,
+a local browser extension reading live DOM,
+
+12
+00:00:47,900 --> 00:00:55,500
+a tiny local model we trained ourselves, and a local icon memory
+that still recognizes icons if you flip between dark and light mode.
+
+13
+00:00:55,500 --> 00:01:00,500
+It only takes a single in-memory screenshot when it genuinely has to look,
+
+14
+00:01:00,500 --> 00:01:04,500
+and it automatically blinds itself on password managers and banking tabs.
+
+15
+00:01:04,500 --> 00:01:10,800
+Third, we didn't want another bot that sounds like ChatGPT
+or clicks send without asking.
+
+16
+00:01:10,800 --> 00:01:17,800
+You paste up to 15 of your own messages so it learns how you actually write,
+and it handles multi-step plans without timing out.
+
+17
+00:01:17,800 --> 00:01:26,200
+Before anything irreversible it stops on a clean approval card,
+then puts focus right back into your app when you say go.
+
+18
+00:01:26,200 --> 00:01:31,500
+Runs free locally, or gets even smarter with whatever brain you plug in.
+
+19
+00:01:31,500 --> 00:01:35,000
+Open source under Apache 2.0 for Mac, Windows, and Linux.
+
+20
+00:01:35,000 --> 00:01:38,200
+Merry Christmas, and enjoy OpenDive.

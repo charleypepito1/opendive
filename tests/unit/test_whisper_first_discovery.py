@@ -32,7 +32,7 @@ from opendive_daemon.doctor import (
 from opendive_protocol.config import AudioConfig, OpenDiveConfig
 
 
-def test_search_dirs_covers_homebrew_switchboard_and_cache_per_platform(
+def test_search_dirs_covers_homebrew_and_cache_per_platform(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake_home = tmp_path / "home"
@@ -40,16 +40,15 @@ def test_search_dirs_covers_homebrew_switchboard_and_cache_per_platform(
     monkeypatch.setenv("OPENDIVE_CACHE_DIR", str(fake_cache))
     monkeypatch.setattr(Path, "home", staticmethod(lambda: fake_home))
 
-    # macOS (.app bundle without PATH still finds Homebrew & Switchboard)
+    # macOS (.app bundle without PATH still finds Homebrew & standard caches)
     monkeypatch.setattr(sys, "platform", "darwin")
     mac_dirs = _search_dirs()
     assert fake_cache / "models" / "whisper" in mac_dirs
-    assert fake_home / "Library" / "Application Support" / "Switchboard" / "voice" in mac_dirs
     assert fake_home / ".cache" / "whisper" in mac_dirs
     assert fake_home / ".cache" / "whisper.cpp" in mac_dirs
     assert fake_home / ".local" / "share" / "whisper" in mac_dirs
     assert Path("/opt/homebrew/share/whisper.cpp") in mac_dirs
-    assert Path("/opt/homebrew/share/whisper-cpp") not in mac_dirs
+    assert Path("/opt/homebrew/share/whisper-cpp") in mac_dirs
     assert Path("/usr/local/share/whisper.cpp") in mac_dirs
     assert Path("/opt/homebrew/bin") in mac_dirs
     assert Path("/usr/local/bin") in mac_dirs
@@ -58,7 +57,6 @@ def test_search_dirs_covers_homebrew_switchboard_and_cache_per_platform(
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "LocalAppData"))
     win_dirs = _search_dirs()
-    assert tmp_path / "LocalAppData" / "Switchboard" / "voice" in win_dirs
     assert tmp_path / "LocalAppData" / "whisper.cpp" in win_dirs
     assert fake_home / ".cache" / "whisper" in win_dirs
     assert fake_home / ".cache" / "whisper.cpp" in win_dirs
@@ -122,11 +120,11 @@ def test_discovery_ignores_for_tests_and_tiny_fixtures_but_picks_real_models(
     assert found_real == real_tiny
 
     # Preferred large-v3-turbo in another search dir wins over ggml-tiny.bin.
-    switchboard = tmp_path / "switchboard"
-    switchboard.mkdir()
-    turbo = switchboard / "ggml-large-v3-turbo-q5_0.bin"
+    local_models = tmp_path / "local_models"
+    local_models.mkdir()
+    turbo = local_models / "ggml-large-v3-turbo-q5_0.bin"
     turbo.write_bytes(b"turbo")
-    monkeypatch.setattr(whisper_stt, "_search_dirs", lambda: [brew_share, switchboard, brew_bin])
+    monkeypatch.setattr(whisper_stt, "_search_dirs", lambda: [brew_share, local_models, brew_bin])
 
     info_ready = detect_whisper_installation()
     assert info_ready["server_binary"] == srv
@@ -172,6 +170,7 @@ def test_audio_bootstrap_prefers_whisper_first_over_moonshine_in_auto_mode(
         def close(self) -> None: pass
 
     monkeypatch.setenv("OPENDIVE_CACHE_DIR", str(cache_dir))
+    monkeypatch.setattr(audio_bootstrap, "find_apple_speech_binary", lambda: None)
     monkeypatch.setattr(audio_bootstrap, "MoonshineTranscriberWrapper", _FakeMoonshine)
     monkeypatch.setattr(audio_bootstrap, "default_moonshine_model_dir", lambda _arch: moonshine_dir)
     monkeypatch.setattr(audio_bootstrap, "default_silero_vad_path", lambda: tmp_path / "missing_vad.onnx")
@@ -248,7 +247,9 @@ def test_doctor_dashboard_voice_states_and_recommended_pc_summary(tmp_path: Path
         },
     )
 
-    # Case 1: whisper-server + model ready
+    from opendive_daemon.stt_hardware import MODEL_LARGE_V3_TURBO, MODEL_SMALL_Q5
+
+    # Case 1: whisper-server + model ready (on high-RAM/CUDA host recommending large-v3-turbo)
     ready_info: dict[str, Any] = {
         "server_binary": Path("/opt/homebrew/bin/whisper-server"),
         "cli_binary": Path("/opt/homebrew/bin/whisper-cli"),
@@ -258,11 +259,11 @@ def test_doctor_dashboard_voice_states_and_recommended_pc_summary(tmp_path: Path
         "has_model": True,
         "ready": True,
     }
-    v_ready = describe_whisper_voice_status(ready_info)
+    v_ready = describe_whisper_voice_status(ready_info, recommended_model=MODEL_LARGE_V3_TURBO)
     assert v_ready["ok"] is True
-    assert "Whisper ggml-large-v3-turbo-q5_0.bin (resident whisper-server — already ready on your PC!)" in v_ready["summary"]
+    assert "Whisper ggml-large-v3-turbo-q5_0.bin (resident whisper-server - already ready on your PC!)" in v_ready["summary"]
 
-    # Case 2: whisper-server found, model missing
+    # Case 2: whisper-server found, model missing (16 GB arm64 Mac -> recommends small-q5_1)
     bin_only_info: dict[str, Any] = {
         "server_binary": Path("/opt/homebrew/bin/whisper-server"),
         "cli_binary": None,
@@ -272,10 +273,10 @@ def test_doctor_dashboard_voice_states_and_recommended_pc_summary(tmp_path: Path
         "has_model": False,
         "ready": False,
     }
-    v_bin = describe_whisper_voice_status(bin_only_info)
+    v_bin = describe_whisper_voice_status(bin_only_info, recommended_model=MODEL_SMALL_Q5)
     assert v_bin["ok"] is False
     expected_bin = str(Path("/opt/homebrew/bin/whisper-server"))
-    assert f"Found whisper-server on your PC ({expected_bin}), just needs the ggml-large-v3-turbo-q5_0 model (~574 MB)" in v_bin["summary"]
+    assert f"Found whisper-server on your PC ({expected_bin}), just needs ggml-small-q5_1.bin (~190 MB" in v_bin["summary"]
     assert v_bin["fix"] == "Run: uv run opendive doctor --fix"
 
     # Case 3: neither found
@@ -283,9 +284,9 @@ def test_doctor_dashboard_voice_states_and_recommended_pc_summary(tmp_path: Path
         "server_binary": None, "cli_binary": None, "model_path": None, "model_name": None,
         "has_binary": False, "has_model": False, "ready": False,
     }
-    v_none = describe_whisper_voice_status(none_info)
+    v_none = describe_whisper_voice_status(none_info, recommended_model=MODEL_SMALL_Q5)
     assert v_none["ok"] is False
-    assert "Whisper large-v3-turbo not installed yet (best accuracy for natural voice commands)" in v_none["summary"]
+    assert "Whisper small-q5_1 (Bilingual EN/FR) not installed yet" in v_none["summary"]
     assert v_none["fix"] == "Run: uv run opendive doctor --fix"
 
     # Full dashboard renders Local-First · Zero Quota recommendation ahead of optional cloud fallback
@@ -299,8 +300,8 @@ def test_doctor_dashboard_voice_states_and_recommended_pc_summary(tmp_path: Path
     assert f"[WARN] Found whisper-server on your PC ({expected_bin})" in dash_text
     assert "Fix: Run: uv run opendive doctor --fix" in dash_text
     assert "Recommended for Your PC (Local-First · Zero Quota)" in dash_text
-    assert "Local First: Whisper large-v3-turbo + Local llama-server (100% Free · Zero Quota)" in dash_text
-    assert "open YouTube, play that video, scroll down, reply to this" in dash_text
+    assert "Local First: Whisper small-q5_1 (Bilingual EN/FR)" in dash_text
+    assert "Local llama-server (100% Free · Zero Quota)" in dash_text
     assert "$0 extra" not in dash_text.lower()
     assert "Already ready" in dash_text
     assert "1-click setup" in dash_text

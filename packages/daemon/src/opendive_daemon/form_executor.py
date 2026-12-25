@@ -7,31 +7,29 @@ import contextlib
 import re
 import sys
 import time
-from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
+from opendive_daemon import fastpath_guards as _fg
+from opendive_daemon import red_binding as _rb
 from opendive_daemon.agent_backends import AgentRunResult
 from opendive_daemon.browser_bridge import BlindfoldBlockedError, BrowserBridgeServer
 from opendive_daemon.diag_log import log_diag
 from opendive_daemon.dispatch_helpers import DispatchOutcome
+from opendive_daemon.executor import resolve_platform_shortcut
 from opendive_os import AdapterResult, AppEntry, MediaCommand, OSAdapter, VolumeCommand
+from opendive_os.browser_prefs import resolve_effective_browser
 from opendive_os.native_actions import press_hotkey, scroll_with_focus_restore
 from opendive_os.tab_switcher import focus_browser_tab, surface_macos_browser
+from opendive_protocol import events as _ev
 from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe, MacrosFile
 from opendive_protocol.command_form import CommandAction, CommandForm, ExecutionMethod
 from opendive_protocol.config import SafetyConfig
-from opendive_protocol.events import (
-    ActionResultEvent,
-    DaemonState,
-    ExecutionTier,
-    RiskTier,
-    StatusUpdateEvent,
-    TriggerSource,
-)
+from opendive_protocol.events import DaemonState, ExecutionTier, RiskTier, TriggerSource
+from opendive_router import safety_gate as _sg
 from opendive_router.command_form_filler import CommandFormFiller, fill_command_form_deterministic
 from opendive_router.discourse_triggers import DiscourseIntent, evaluate_discourse
-from opendive_router.safety_gate import blindfold_config_from_safety, check_blindfold
 
 if TYPE_CHECKING:
     from opendive_daemon.headless import HeadlessDaemon
@@ -78,7 +76,18 @@ _VOLUME_MAP: dict[str, VolumeCommand] = {
     "mute": VolumeCommand.MUTE, "unmute": VolumeCommand.UNMUTE, "toggle_mute": VolumeCommand.TOGGLE_MUTE,
     "up": VolumeCommand.UP, "down": VolumeCommand.DOWN, "set": VolumeCommand.SET,
 }
-_TAB_HOTKEYS: dict[str, str] = {"next_tab": "ctrl+tab", "prev_tab": "ctrl+shift+tab", "reopen_tab": "ctrl+shift+t"}
+_TAB_HOTKEY_CMDS: frozenset[str] = frozenset({"next_tab", "prev_tab", "reopen_tab"})
+_DEFAULT_FORM_RECT = _ev.ScreenRect(x=0.0, y=0.0, width=1280.0, height=800.0)
+
+
+def _emit_form_cue(
+    emit: Callable[[Any], None] | None, *, style: Literal["scroll_down", "scroll_up", "focus", "type"],
+    label: str, target_id: str,
+) -> None:
+    if emit is None:
+        return
+    with contextlib.suppress(Exception):
+        emit(_ev.OverlayHighlightEvent(target_id=target_id, bounds=_DEFAULT_FORM_RECT, label=label, style=style))
 
 
 def _is_browser_probe(probe: ContextProbe) -> bool:
@@ -109,13 +118,13 @@ def handle_discourse_precheck(
     if daemon.fsm.state == DaemonState.EXECUTING:
         if match.intent == DiscourseIntent.SOFT_STOP_DONE:
             daemon.on_abort("user_done")
-            daemon._emit(ActionResultEvent(action_id=f"disc-{uuid4().hex[:8]}", status="ok", message="All good — stopped", tier=ExecutionTier.TIER0, latency_ms=max(0.0, stt_ms)))
-            return (DispatchOutcome(status="executed", state=daemon.fsm.state, tier="discourse", message="All good — stopped"), "", False)
+            daemon._emit(_ev.ActionResultEvent(action_id=f"disc-{uuid4().hex[:8]}", status="ok", message="All good - stopped", tier=ExecutionTier.TIER0, latency_ms=max(0.0, stt_ms)))
+            return (DispatchOutcome(status="executed", state=daemon.fsm.state, tier="discourse", message="All good - stopped"), "", False)
         if match.intent == DiscourseIntent.INTERRUPT_AND_LISTEN:
             daemon.on_abort("voice_wait")
             daemon._emit(daemon.fsm.arm(trigger_source, reason="voice_wait"))
-            daemon._emit(StatusUpdateEvent(phase="listening", detail="Paused — listening…"))
-            return (DispatchOutcome(status="aborted", state=daemon.fsm.state, tier="discourse", message="Paused — listening"), "", False)
+            daemon._emit(_ev.StatusUpdateEvent(phase="listening", detail="Paused - listening…"))
+            return (DispatchOutcome(status="aborted", state=daemon.fsm.state, tier="discourse", message="Paused - listening"), "", False)
         if match.intent == DiscourseIntent.INTERRUPT_AND_REDIRECT:
             daemon.on_abort("voice_redirect")
             return (None, match.cleaned_text, False)
@@ -126,10 +135,8 @@ def handle_discourse_precheck(
     if pq_active and pq is not None:
         if match.intent == DiscourseIntent.PICK_OPTION and match.option_index is not None and 0 <= match.option_index < len(pq.options):
             chosen = pq.options[match.option_index]
-            daemon._pending_question = None
             log_diag(f"discourse_pick: idx={match.option_index} chosen={chosen!r} raw={text!r}")
-            clarified = f"{pq.original_goal} (Clarification — Assistant asked: {pq.question} | User answered: {chosen})"
-            return (None, clarified, True)
+            return (None, chosen, False)
         if match.intent == DiscourseIntent.CONFIRM_NO:
             daemon._pending_question = None
             log_diag(f"discourse_dismiss_question: raw={text!r}")
@@ -147,12 +154,13 @@ def handle_discourse_precheck(
 
 async def _maybe_surface_browser(must_be_visible: bool) -> None:
     if must_be_visible and sys.platform == "darwin":
-        await asyncio.to_thread(surface_macos_browser)
+        pref = resolve_effective_browser()
+        await asyncio.to_thread(surface_macos_browser, pref.bundle_id or None)
 
 
 async def _exec_browser_action(
     form: CommandForm, *, adapter: OSAdapter | None, browser_bridge: BrowserBridgeServer | None,
-    probe: ContextProbe, safety: SafetyConfig,
+    probe: ContextProbe, safety: SafetyConfig, emit: Callable[[Any], None] | None = None,
 ) -> tuple[bool, str] | None:
     bridge_ok = browser_bridge is not None and browser_bridge.is_connected
 
@@ -174,17 +182,19 @@ async def _exec_browser_action(
         keep_query = str(form.params.get("keep_query") or form.target).strip()
         res = await browser_bridge.call("close_other_tabs", {"keep_query": keep_query}, safety=safety, probe=probe)
         if res.get("ok") is False:
-            return (False, f"No tab matched '{keep_query}' — kept all tabs open")
+            return (False, f"No tab matched '{keep_query}' - kept all tabs open")
         await _maybe_surface_browser(form.must_be_visible)
         return (True, f"Closed {res.get('closed', 0)} other tab(s), kept {res.get('kept') or form.target or 'active tab'}")
 
     if form.action == CommandAction.FOCUS_TAB:
-        if form.target in _TAB_HOTKEYS:
-            hk = await asyncio.to_thread(press_hotkey, _TAB_HOTKEYS[form.target])
+        if form.target in _TAB_HOTKEY_CMDS:
+            _emit_form_cue(emit, style="focus", label=form.target, target_id="form-focus")
+            hk = await asyncio.to_thread(press_hotkey, resolve_platform_shortcut(form.target))
             return (hk.ok, hk.message)
         query = str(form.params.get("tab_query") or form.target).strip()
         if not query:
             return None
+        _emit_form_cue(emit, style="focus", label=query, target_id="form-focus")
         if bridge_ok:
             assert browser_bridge is not None
             res = await browser_bridge.call("focus_tab", {"query": query}, safety=safety, probe=probe)
@@ -231,9 +241,10 @@ async def _exec_browser_action(
 async def execute_command_form(
     form: CommandForm, *, adapter: OSAdapter | None, browser_bridge: BrowserBridgeServer | None,
     probe: ContextProbe, safety: SafetyConfig, dry_run: bool = False,
+    emit: Callable[[Any], None] | None = None,
 ) -> tuple[bool, str] | None:
     """Execute a filled CommandForm via Turbo Browser Bridge or OS adapter; return None to hand off."""
-    if (bf := check_blindfold(probe, blindfold_config_from_safety(safety))).blocked:
+    if (bf := _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(safety))).blocked:
         return (False, f"sensitive_app_blindfold: {bf.reason}")
     if form.method in {ExecutionMethod.VISION, ExecutionMethod.QA} or form.action in _HANDOFF_ACTIONS:
         return None
@@ -242,12 +253,13 @@ async def execute_command_form(
 
     try:
         if form.action in _BROWSER_ACTIONS:
-            return await _exec_browser_action(form, adapter=adapter, browser_bridge=browser_bridge, probe=probe, safety=safety)
+            return await _exec_browser_action(form, adapter=adapter, browser_bridge=browser_bridge, probe=probe, safety=safety, emit=emit)
 
         if form.action == CommandAction.SCROLL:
             direction = str(form.params.get("direction") or form.target or "down").lower()
             raw_amt = form.params.get("amount", 600)
             amount = int(raw_amt) if isinstance(raw_amt, (int, float)) and not isinstance(raw_amt, bool) else 600
+            _emit_form_cue(emit, style="scroll_up" if direction == "up" else "scroll_down", label=f"Scroll {direction}", target_id="form-scroll")
             if browser_bridge is not None and browser_bridge.is_connected and _is_browser_probe(probe):
                 res = await browser_bridge.call("scroll_page", {"direction": direction, "amount": amount}, safety=safety, probe=probe)
                 if res.get("scrolled", True):
@@ -258,6 +270,7 @@ async def execute_command_form(
         if form.action in {CommandAction.OPEN_APP, CommandAction.FOCUS_APP} and adapter is not None:
             target = str(form.params.get("path") or form.params.get("app_name") or form.target or form.window).strip()
             if target:
+                _emit_form_cue(emit, style="focus", label=target, target_id="form-focus")
                 os_res = await (asyncio.to_thread(adapter.open_app, target) if form.action == CommandAction.OPEN_APP else asyncio.to_thread(adapter.focus_app, target))
                 return (os_res.ok, os_res.message)
 
@@ -265,7 +278,7 @@ async def execute_command_form(
             if form.action == CommandAction.NEW_TAB and browser_bridge is not None and browser_bridge.is_connected and (url := str(form.params.get("url") or "").strip()):
                 await browser_bridge.call("open_url", {"url": url}, safety=safety, probe=probe)
                 return (True, f"Opened new tab {url}")
-            hk_res = await asyncio.to_thread(press_hotkey, "ctrl+w" if form.action == CommandAction.CLOSE_TAB else "ctrl+t")
+            hk_res = await asyncio.to_thread(press_hotkey, resolve_platform_shortcut("close_tab" if form.action == CommandAction.CLOSE_TAB else "new_tab"))
             return (hk_res.ok, hk_res.message)
 
         if (
@@ -303,6 +316,7 @@ async def try_resolve_command_form(
     utterance: str, *, probe: ContextProbe, browser_bridge: BrowserBridgeServer | None,
     adapter: OSAdapter | None, apps: Sequence[AppEntry] = (), macros: MacrosFile | None = None,
     form_filler: CommandFormFiller | None = None, safety: SafetyConfig, dry_run: bool = False,
+    human_approved: bool = False, emit: Callable[[Any], None] | None = None,
 ) -> tuple[CommandForm | None, tuple[bool, str] | None]:
     """Fetch bounded browser context, fill CommandForm (Layer 0 -> Layer 1), and execute if safe."""
     bridge_ok = browser_bridge is not None and browser_bridge.is_connected
@@ -310,58 +324,80 @@ async def try_resolve_command_form(
     dom_elements: list[Mapping[str, Any]] = []
     utt_low = utterance.lower()
     active_is_browser = _is_browser_probe(probe)
-    explicit_browser = any(tok in utt_low for tok in _BROWSER_QUERY_HINTS)
-    if active_is_browser and _utterance_targets_other_app(utterance, probe):
+    if _utterance_targets_other_app(utterance, probe):
         log_diag(f"command_form_skip_foreign_app: utt={utterance!r} active={probe.active_app!r} -> Vision")
         return (None, None)
+    explicit_browser = (
+        any(tok in utt_low for tok in _BROWSER_QUERY_HINTS)
+        if active_is_browser
+        else bool(_fg.EXPLICIT_BROWSER_RE.search(utt_low))
+    )
 
     if bridge_ok and (active_is_browser or explicit_browser):
         assert browser_bridge is not None
+        want_dom = active_is_browser and (any(tok in utt_low for tok in _DOM_QUERY_HINTS) or not explicit_browser)
         with contextlib.suppress(Exception):
             async with asyncio.timeout(0.35):
-                with contextlib.suppress(Exception):
-                    tabs_res = await browser_bridge.call("list_tabs", {}, timeout_s=0.3, safety=safety, probe=probe)
-                    raw_tabs = tabs_res.get("tabs", tabs_res.get("value"))
-                    if isinstance(raw_tabs, list):
-                        open_tabs = [t for t in raw_tabs if isinstance(t, Mapping)]
-                if active_is_browser and (any(tok in utt_low for tok in _DOM_QUERY_HINTS) or not explicit_browser):
+                async def _get_tabs() -> list[Mapping[str, Any]]:
                     with contextlib.suppress(Exception):
-                        dom_res = await browser_bridge.dom_snapshot(probe=probe, safety=safety, timeout_s=0.3)
-                        if isinstance((raw_els := dom_res.get("elements")), list):
-                            dom_elements = [e for e in raw_els if isinstance(e, Mapping)]
+                        r = await browser_bridge.call("list_tabs", {}, timeout_s=0.3, safety=safety, probe=probe)
+                        raw = r.get("tabs", r.get("value"))
+                        return [t for t in raw if isinstance(t, Mapping)] if isinstance(raw, list) else []
+                    return []
+
+                async def _get_dom() -> list[Mapping[str, Any]]:
+                    with contextlib.suppress(Exception):
+                        r = await browser_bridge.dom_snapshot(probe=probe, safety=safety, timeout_s=0.3)
+                        return [e for e in r["elements"] if isinstance(e, Mapping)] if isinstance(r.get("elements"), list) else []
+                    return []
+
+                open_tabs, dom_elements = await asyncio.gather(_get_tabs(), _get_dom()) if want_dom else (await _get_tabs(), [])
 
     bridge_for_form = bridge_ok and (active_is_browser or explicit_browser)
+    eff_browser = resolve_effective_browser().name
     form = fill_command_form_deterministic(
         utterance, probe=probe, browser_bridge_connected=bridge_for_form,
-        dom_elements=dom_elements, open_tabs=open_tabs, apps=apps, macros=macros,
+        default_browser=eff_browser, dom_elements=dom_elements, open_tabs=open_tabs, apps=apps, macros=macros,
     )
     if form is None and form_filler is not None:
         form = await form_filler.fill(
             utterance, probe=probe, browser_bridge_connected=bridge_for_form,
-            dom_elements=dom_elements, open_tabs=open_tabs,
+            default_browser=eff_browser, dom_elements=dom_elements, open_tabs=open_tabs,
             installed_apps=[a.name for a in apps] if apps else probe.installed_apps_sample,
         )
     if form is None:
         return (None, None)
+    if form.action == CommandAction.FOCUS_TAB and form.target not in _TAB_HOTKEY_CMDS:
+        tab_q = str(form.params.get("tab_query") or form.target).strip()
+        if not _fg.should_allow_browser_tab_focus(tab_q, probe, utterance):
+            return (None, None)
     if form.filled_by in {"tier1_local_llm", "tier1_cloud_llm"} and form.action == CommandAction.CLICK_DOM and not _dom_target_grounded(utterance, form.target or str(form.params.get("query") or "")):
         log_diag(f"command_form_reject_ungrounded_dom: utt={utterance!r} target={form.target!r} -> Vision")
         return (None, None)
 
+    if form.action in {CommandAction.CLICK_DOM, CommandAction.TYPE_DOM}:
+        dom_ref = str(form.params.get("query") or form.params.get("selector") or "")
+        if _sg.check_name_floor_override(form.target) or _sg.is_destructive_target(
+            form.target, dom_ref, action=form.action.value, submit=bool(form.params.get("submit", False))
+        ):
+            form = form.model_copy(update={"risk": RiskTier.RED})
+
     log_diag(f"command_form: filled_by={form.filled_by} action={form.action.value} method={form.method.value} window={form.window!r} target={form.target!r}")
-    if form.risk == RiskTier.RED or form.action == CommandAction.ASK_USER or form.missing_info:
+    if (form.risk == RiskTier.RED and not human_approved) or form.action == CommandAction.ASK_USER or form.missing_info:
         return (form, None)
-    res = await execute_command_form(form, adapter=adapter, browser_bridge=browser_bridge, probe=probe, safety=safety, dry_run=dry_run)
+    res = await execute_command_form(form, adapter=adapter, browser_bridge=browser_bridge, probe=probe, safety=safety, dry_run=dry_run, emit=emit)
     return (form, res)
 
 
 async def run_command_form_stage(
     utterance: str, goal: str, *, probe: ContextProbe, browser_bridge: BrowserBridgeServer | None,
     adapter: OSAdapter | None, form_filler: CommandFormFiller | None, safety: SafetyConfig, dry_run: bool = False,
+    human_approved: bool = False, emit: Callable[[Any], None] | None = None,
 ) -> tuple[AgentRunResult | None, str]:
     """Run CommandForm resolution inside LiveAgentLoop; fall through to Vision on blind text misses."""
     form, res = await try_resolve_command_form(
         utterance, probe=probe, browser_bridge=browser_bridge, adapter=adapter,
-        form_filler=form_filler, safety=safety, dry_run=dry_run,
+        form_filler=form_filler, safety=safety, dry_run=dry_run, human_approved=human_approved, emit=emit,
     )
     if res is not None:
         if res[0]:
@@ -370,6 +406,10 @@ async def run_command_form_stage(
             return (AgentRunResult(status="blocked", message=res[1], tier=ExecutionTier.TIER1_5, steps_taken=1, history=[res[1]]), goal)
         log_diag(f"command_form_fallthrough: reason={res[1]!r} -> escalating to visual planner")
         return (None, goal)
+    if form is not None and form.risk == RiskTier.RED:
+        msg = f"Confirm irreversible action: {form.action.value} {form.target or form.summary}".strip()
+        pa = _rb.make_command_form_pending_action(form)
+        return (AgentRunResult(status="needs_confirmation", message=msg, tier=ExecutionTier.TIER1_5, steps_taken=0, pending_action=pa), goal)
     if form is not None and (form.action == CommandAction.ASK_USER or form.missing_info):
         if form.filled_by == "tier0_deterministic" or bool(form.question_options):
             return (AgentRunResult(status="ask_user", message=form.missing_info or form.summary or "Could you clarify?", tier=ExecutionTier.TIER1_5, steps_taken=0, question_options=tuple(form.question_options)), goal)
@@ -395,9 +435,10 @@ def try_execute_fastpath_via_bridge(
     from opendive_daemon.dispatch_helpers import run_coro_sync
 
     try:
+        pref = resolve_effective_browser()
         run_coro_sync(bridge.call("open_url", {"url": url}, safety=daemon.config.safety, probe=probe))
         if sys.platform == "darwin":
-            surface_macos_browser()
+            surface_macos_browser(pref.bundle_id or None)
         return AdapterResult(ok=True, code="ok", message=f"Opened {url} via Turbo Browser", data={"url": url})
     except BlindfoldBlockedError as exc:
         return AdapterResult(ok=False, code="blindfold_blocked", message=str(exc))

@@ -90,7 +90,7 @@ Error: Code Signing identity "${IDENTITY}" was not found in your macOS Keychain.
 To keep macOS TCC grants persistent across rebuilds (preventing tauri-apps/tauri#5566
 ad-hoc resets), create a persistent local Code Signing certificate using either:
 
-  Option A (automated helper — non-destructive):
+  Option A (automated helper - non-destructive):
     scripts/macos_self_sign.sh --create-cert --identity "${IDENTITY}"
 
   Option B (Keychain Access GUI):

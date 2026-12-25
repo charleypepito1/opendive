@@ -27,7 +27,7 @@
           <span>Doctor</span>
           <span class="pill-count mono" id="doctor-pill-count" hidden>0</span>
         </button>
-        <button id="btn-rescan" class="btn-secondary" type="button">Rescan PC</button>
+        <button id="btn-rescan" class="btn-secondary" type="button">Rescan</button>
       </div>
     </header>
 
@@ -35,7 +35,7 @@
       <!-- ==================== CONCEPT A: RECOMMENDATION SHEET (FIRST-RUN) ==================== -->
       <section class="summary-view" id="view-summary" aria-label="Recommended Setup">
         <div class="rec-banner hero-verdict" id="rec-banner">
-          <span class="rec-tag">Recommended Best Setup for Your PC</span>
+          <span class="rec-tag">Recommended Setup for Your Computer</span>
           <strong class="verdict-h1" id="best-headline">Scanning your hardware…</strong>
           <p class="verdict-lead" id="rec-rationale"></p>
           <div class="verdict-meta">
@@ -46,10 +46,10 @@
 
         <div class="why-box" id="why-hardware-box" hidden>
           <div class="hw-grid">
-            <div class="hw-card"><span class="hw-label">System</span><strong id="hw-os">—</strong><small id="hw-cpu" class="muted">—</small></div>
-            <div class="hw-card"><span class="hw-label">Memory</span><strong id="hw-ram">—</strong><small id="hw-ram-avail" class="muted">—</small></div>
-            <div class="hw-card"><span class="hw-label">GPU</span><strong id="hw-gpu">—</strong><small id="hw-vram" class="muted">—</small></div>
-            <div class="hw-card"><span class="hw-label">Storage</span><strong id="hw-disk">—</strong><small id="hw-cache" class="muted">—</small></div>
+            <div class="hw-card"><span class="hw-label">System</span><strong id="hw-os">-</strong><small id="hw-cpu" class="muted">-</small></div>
+            <div class="hw-card"><span class="hw-label">Memory</span><strong id="hw-ram">-</strong><small id="hw-ram-avail" class="muted">-</small></div>
+            <div class="hw-card"><span class="hw-label">GPU</span><strong id="hw-gpu">-</strong><small id="hw-vram" class="muted">-</small></div>
+            <div class="hw-card"><span class="hw-label">Storage</span><strong id="hw-disk">-</strong><small id="hw-cache" class="muted">-</small></div>
           </div>
           <div id="already-ready-wrap" hidden>
             <span class="hw-label">Already ready on your PC</span>
@@ -78,6 +78,11 @@
             <div class="r-mid"><span class="r-v mono" id="rec-drive-val">~/.cache/opendive/models</span><span class="r-sub" id="rec-drive-sub">Checking free space…</span></div>
             <button class="btn-secondary" type="button" data-open-tab="storage">Change</button>
           </div>
+          <div class="r-row">
+            <span class="r-k">Writing voice</span>
+            <div class="r-mid"><span class="r-v" id="rec-style-val">Anti-slop · No em-dashes</span><span class="r-sub" id="rec-style-sub">Paste up to 15 of your recent messages so replies sound like you</span></div>
+            <button class="btn-secondary" type="button" data-open-tab="writing">Train</button>
+          </div>
         </div>
 
         <div class="summary-subactions">
@@ -92,6 +97,7 @@
           <button class="wb-nav active" type="button" data-tab="overview"><span>Overview</span></button>
           <button class="wb-nav" type="button" data-tab="voice"><span>Voice &amp; mic</span></button>
           <button class="wb-nav" type="button" data-tab="brain"><span>AI brain</span></button>
+          <button class="wb-nav" type="button" data-tab="writing"><span>Writing voice</span></button>
           <button class="wb-nav" type="button" data-tab="browser"><span>Browser Turbo</span></button>
           <button class="wb-nav" type="button" data-tab="doctor">
             <span>Doctor</span>
@@ -158,7 +164,7 @@
               </div>
               <div class="mic-test-box" id="mic-test-box" hidden>
                 <div class="mic-test-top">
-                  <strong id="mic-test-status">Recording 3 seconds — speak or clap twice…</strong>
+                  <strong id="mic-test-status">Recording 3 seconds - speak or clap twice…</strong>
                   <code id="mic-test-db"></code>
                 </div>
                 <div class="meter-track"><div class="meter-fill" id="mic-meter-fill"></div></div>
@@ -170,7 +176,7 @@
           <!-- TAB: AI BRAIN -->
           <section class="wb-pane" id="tab-brain" hidden aria-labelledby="h-router">
             <div class="panel-head">
-              <h2 class="pane-h2" id="h-router">4. AI Brain for Complex Screen Tasks</h2>
+              <h2 class="pane-h2" id="h-router">AI Brain</h2>
               <span class="badge" id="router-status-badge">Checking…</span>
             </div>
             <div class="note-banner" id="router-readiness-banner" hidden>
@@ -180,10 +186,13 @@
 
             <div class="drive-box">
               <div class="panel-head">
-                <span class="field-label">Step 1 — Pick Your Complex-Screen Vision Brain (Everyday Commands Always Stay 100% Local)</span>
-                <span class="badge ok" id="vision-choice-badge">Auto</span>
+                <span class="field-label">Pick ONE Brain (Simple clicks, scroll, and apps always run 100% locally for $0)</span>
+                <span class="badge ok" id="vision-choice-badge">Recommended</span>
               </div>
-              <small class="muted">OpenDive cascades automatically: Local shortcuts &amp; Browser DOM (~0 ms, free) → Local AI (if running) → your chosen Vision Brain below.</small>
+              <div class="speed-note" id="system1-speed-note">
+                <span class="speed-tag mono">HOW IT WORKS</span>
+                <span><strong>Fast local layer ($0, ~20-230 ms)</strong> handles direct clicks, scroll, and apps automatically. Pick the smart brain below for everything else.</span>
+              </div>
               <div class="vision-grid" id="vision-grid"></div>
               <div class="field" id="secrets-byom" hidden>
                 <div class="secrets-box">
@@ -198,16 +207,16 @@
                   </label>
                   <label class="field">
                     <span class="field-label" id="byom-key-label">Gemini API Key (GEMINI_API_KEY)</span>
-                    <input id="byom-key" type="password" placeholder="Paste key (e.g. AIza…) — saved locally in .env" autocomplete="off">
+                    <input id="byom-key" type="password" placeholder="Paste key (e.g. AIza…) - saved locally in .env" autocomplete="off">
                   </label>
                 </div>
                 <div class="note-banner" id="gemini-credits-note" hidden>
                   <strong>Already have Google AI Pro or Ultra?</strong><br>
                   Unlike Codex CLI, OpenDive can’t use your Google AI subscription to sign in. Google requires a Gemini API key here.<br>
-                  <strong>Monthly API credits</strong> — Pro $10 · Ultra $40–$100 (USD).
+                  <strong>Monthly API credits</strong> - Pro $10 · Ultra $40–$100 (USD).
                   Sign in with your Pro/Ultra Gmail at Google AI Studio → Claim monthly credits, enable Auto-apply (first-time Prepay billing needs a one-time $5 deposit; Google spends monthly credits first), then copy your Paid API key.<br>
-                  <strong>Screenshot privacy</strong> — Google doesn’t train on screenshots sent through a Paid project. Free-tier screenshots may be used for training.
-                  <div class="footer-actions" style="margin-top:8px; flex-wrap:wrap;">
+                  <strong>Screenshot privacy</strong> - Google doesn’t train on screenshots sent through a Paid project. Free-tier screenshots may be used for training.
+                  <div class="footer-actions mt-8 wrap-actions">
                     <button id="btn-open-gemini-credits" class="btn-secondary" type="button">Get credits here (AI Studio) ↗</button>
                     <button id="btn-open-gemini-apikey" class="btn-secondary" type="button">Get API key ↗</button>
                   </div>
@@ -215,26 +224,47 @@
               </div>
             </div>
 
-            <p class="muted">
-              Step 2 — Everyday Text Router (optional; stays local if Ollama/LM Studio is running, or pick another provider key):
-            </p>
-            <div class="router-grid" id="router-grid"></div>
-
-            <div class="secrets-box" id="secrets-cloudflare" hidden>
-              <label class="field">
-                <span class="field-label">Cloudflare Account ID</span>
-                <input id="cf-account" type="text" placeholder="From Cloudflare Dashboard → Workers AI" autocomplete="off">
-              </label>
-              <label class="field">
-                <span class="field-label">Cloudflare API Token</span>
-                <input id="cf-token" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
-              </label>
-            </div>
+            <details class="adv-details" id="advanced-router-details">
+              <summary class="adv-summary">Advanced: Local Text Router &amp; Custom Fallbacks (Optional - most people leave this alone)</summary>
+              <p class="muted mt-8">
+                Only touch this if you want a separate text-only fallback provider (Ollama, Claude, OpenAI, or Cloudflare) for everyday non-visual routing.
+              </p>
+              <div class="router-grid" id="router-grid"></div>
+              <div class="secrets-box" id="secrets-cloudflare" hidden>
+                <label class="field">
+                  <span class="field-label">Cloudflare Account ID</span>
+                  <input id="cf-account" type="text" placeholder="From Cloudflare Dashboard → Workers AI" autocomplete="off">
+                </label>
+                <label class="field">
+                  <span class="field-label">Cloudflare API Token</span>
+                  <input id="cf-token" type="password" placeholder="Stored locally in ~/.config/opendive/.env" autocomplete="off">
+                </label>
+              </div>
+            </details>
 
             <div class="note-banner" id="privacy-matrix">
               <strong>What Leaves Your Computer:</strong>
               Audio (mic, clap, VAD, Whisper STT, TTS) &amp; everyday local commands stay <strong>100% local on-device with zero quota</strong>.
             </div>
+          </section>
+
+          <!-- TAB: WRITING VOICE (PER-USER 15-MESSAGE TRAINER) -->
+          <section class="wb-pane" id="tab-writing" hidden aria-labelledby="h-writing">
+            <div class="panel-head"><h2 class="pane-h2" id="h-writing">Your Writing Voice</h2><span class="badge ok" id="style-status-badge">Anti-Slop On</span></div>
+            <p class="muted">Paste up to <strong>15 of your recent messages or emails</strong> so OpenDive learns how <em>you</em> write. Stored 100% locally in your personal config - never hardcoded or uploaded.</p>
+            <div class="drive-box">
+              <div class="panel-head"><label class="field-label" for="style-samples-input">Paste Your Latest Messages (up to 15, one per line or blank-line separated)</label><span class="badge mono" id="style-count-badge">0 / 15 pasted</span></div>
+              <textarea id="style-samples-input" rows="6" style="width:100%;resize:vertical;padding:9px 11px;border-radius:6px;background:var(--bg);border:1px solid var(--line-2);color:var(--tx);font:13px/1.45 var(--font);box-sizing:border-box;" placeholder="yo sounds good, see you at 9&#10;Hey Alex, looks good for Friday, thanks!&#10;ouais parfait on se parle demain"></textarea>
+              <div class="secrets-box mt-8">
+                <label class="field"><span class="field-label">Applies To</span><select id="style-channel-select"><option value="auto">Auto-detect (Chat &amp; Emails)</option><option value="chat">Chat &amp; DMs (Discord, Messages, Slack)</option><option value="email">Emails (Mail, Gmail, Outlook)</option></select></label>
+                <label class="field"><span class="field-label">Optional Email Sign-Off (leave blank for none)</span><input id="style-signoff-input" type="text" placeholder="e.g. Thanks, Alex (or leave empty)" autocomplete="off"></label>
+              </div>
+              <label class="check-row mt-8"><input type="checkbox" id="chk-style-noslop" checked><span class="check-row-label">No AI slop (blocks robotic openers like "I hope this email finds you well", "Certainly", stiff sign-offs)</span></label>
+              <label class="check-row"><input type="checkbox" id="chk-style-nodash" checked><span class="check-row-label">No em-dashes or en-dashes (replaces them cleanly before sending)</span></label>
+              <div class="footer-actions mt-8 wrap-actions"><button id="btn-style-train" class="btn-primary" type="button">Analyze &amp; Save My Voice</button><button id="btn-style-reset" class="btn-secondary" type="button">Reset to Defaults</button></div>
+              <div class="note-banner mt-8" id="style-result-banner" hidden><strong id="style-result-title"></strong> <span id="style-result-detail"></span></div>
+            </div>
+            <div class="note-banner"><strong>Learns automatically too:</strong> Anytime you click <strong>Edit</strong> on a permission card and rewrite a draft in your own words, OpenDive learns from that edit locally.</div>
           </section>
 
           <!-- TAB: BROWSER TURBO -->
@@ -244,20 +274,35 @@
               <span class="badge ok" id="bridge-pair-badge">Already on your PC</span>
             </div>
             <p class="muted">
-              No Chrome Web Store download needed — the extension is already bundled inside your OpenDive folder for ~50 ms DOM clicks.
+              No Chrome Web Store download needed - bundled locally in your OpenDive folder for ~50 ms DOM clicks. Follow these 3 quick steps:
             </p>
-            <div class="drive-box">
-              <div class="step-line"><strong>1.</strong> Open <code>chrome://extensions</code> (or <code>brave://extensions</code> / <code>edge://extensions</code>) and turn on <strong>Developer mode</strong> (top right).</div>
-              <div class="step-line"><strong>2.</strong> Click <strong>Load unpacked</strong> and select this bundled folder:</div>
-              <code class="mono path-pill" id="bridge-ext-path">apps/browser-extension</code>
-              <div class="footer-actions" style="flex-wrap:wrap;">
-                <button id="btn-open-ext-folder" class="btn-secondary" type="button">Open Extension Folder ↗</button>
-                <button id="btn-copy-ext-path" class="btn-secondary" type="button">Copy Folder Path</button>
+            <div class="drive-box micro-guide" id="browser-install-steps">
+              <div class="guide-step" data-guide-step="1">
+                <span class="step-num mono">01</span>
+                <div class="step-body">
+                  <div class="step-line">Open <code>brave://extensions</code> or <code>chrome://extensions</code> and enable <strong>Developer mode</strong> (top right).</div>
+                </div>
               </div>
-              <div class="step-line" style="margin-top:4px;"><strong>3.</strong> Click the OpenDive extension icon in your browser toolbar, paste your pairing token below, and click <strong>Save &amp; Pair</strong>:</div>
-              <div class="footer-actions" style="align-items:center; flex-wrap:wrap;">
-                <button id="btn-copy-bridge-token" class="btn-secondary" type="button">Copy Pairing Token</button>
-                <span class="muted mono" id="bridge-token-status">Loopback 127.0.0.1 · CSWSH-hardened 256-bit token</span>
+              <div class="guide-step" data-guide-step="2">
+                <span class="step-num mono">02</span>
+                <div class="step-body">
+                  <div class="step-line">Click <strong>Load unpacked</strong> → select <code>apps/browser-extension</code> inside your OpenDive folder:</div>
+                  <code class="mono path-pill" id="bridge-ext-path">apps/browser-extension</code>
+                  <div class="footer-actions wrap-actions">
+                    <button id="btn-open-ext-folder" class="btn-secondary" type="button">Open Extension Folder ↗</button>
+                    <button id="btn-copy-ext-path" class="btn-secondary" type="button">Copy Folder Path</button>
+                  </div>
+                </div>
+              </div>
+              <div class="guide-step" data-guide-step="3">
+                <span class="step-num mono">03</span>
+                <div class="step-body">
+                  <div class="step-line">Paste the pairing token below (<strong>Copy Pairing Token</strong> button) into the extension popup and click <strong>Save &amp; Pair</strong>:</div>
+                  <div class="footer-actions wrap-actions align-center">
+                    <button id="btn-copy-bridge-token" class="btn-secondary" type="button">Copy Pairing Token</button>
+                    <span class="muted mono" id="bridge-token-status">Loopback 127.0.0.1 · CSWSH-hardened 256-bit token</span>
+                  </div>
+                </div>
               </div>
             </div>
           </section>
@@ -279,7 +324,7 @@
           <section class="wb-pane" id="tab-storage" hidden aria-labelledby="h-storage">
             <div class="panel-head">
               <h2 class="pane-h2" id="h-storage">Storage &amp; Optional Add-ons</h2>
-              <span class="badge" id="storage-free-badge">—</span>
+              <span class="badge" id="storage-free-badge">-</span>
             </div>
             <div class="profile-grid" id="profile-grid"></div>
             <div class="drive-box">
@@ -293,7 +338,7 @@
 
             <div class="drive-box" id="tab-advanced">
               <div class="panel-head">
-                <strong style="font-size:13px;" id="h-frontier">Backup Cloud Safety Net (Only for 100% Local AI)</strong>
+                <strong class="section-title-sm" id="h-frontier">Backup Cloud Safety Net (Only for 100% Local AI)</strong>
                 <span class="badge" id="frontier-badge">Off ($0)</span>
               </div>
               <p class="muted">
@@ -304,7 +349,7 @@
                 <label class="field">
                   <span class="field-label">Monthly Backup Safety-Net Cap</span>
                   <select id="frontier-cap">
-                    <option value="0">Off ($0 / mo — Recommended with Helium/Astra)</option>
+                    <option value="0">Off ($0 / mo - Recommended with Helium/Astra)</option>
                     <option value="2">Light Safety Net (Cap at $2 / mo)</option>
                     <option value="5">Standard Fallback (Cap at $5 / mo)</option>
                     <option value="10">Power User (Cap at $10 / mo)</option>
@@ -323,25 +368,25 @@
               </div>
               <label class="check-row" id="ocu-row">
                 <input type="checkbox" id="chk-ocu">
-                <span id="ocu-label">Also install <code>open-computer-use</code> (<code>ocu</code>) desktop control MCP via npm</span>
+                <span class="check-row-label" id="ocu-label">Also install <code>open-computer-use</code> (<code>ocu</code>) desktop control MCP via npm</span>
                 <span class="badge" id="ocu-badge">Checking…</span>
               </label>
               <div id="redactor-box">
                 <label class="check-row" id="redactor-row">
                   <input type="checkbox" id="chk-redactor">
-                  <span>Enable BYO Local Visual Privacy Redactor (e.g. Blink-4.3M ONNX — optional, advanced)</span>
+                  <span class="check-row-label">Enable BYO Local Visual Privacy Redactor (e.g. Blink-4.3M ONNX - optional, advanced)</span>
                   <span class="badge" id="redactor-badge">Off</span>
                 </label>
                 <div id="redactor-options" hidden>
-                  <label class="field" style="margin-top:8px;">
+                  <label class="field mt-8">
                     <span class="field-label">BYO ONNX Weights Folder (drop your own <code>.onnx</code> files here)</span>
-                    <input id="redactor-dir-input" type="text" placeholder="e.g. E:\OpenDive\models\visual_redactor" autocomplete="off">
+                    <input id="redactor-dir-input" type="text" placeholder="e.g. ~/.cache/opendive/models/visual_redactor" autocomplete="off">
                   </label>
                   <label class="check-row" id="relax-blindfold-row">
                     <input type="checkbox" id="chk-relax-blindfold">
-                    <span>Relax Blindfold on personal tabs when local redactor weights are loaded (RED confirmations &amp; kill switches stay ON)</span>
+                    <span class="check-row-label">Relax Blindfold on personal tabs when local redactor weights are loaded (RED confirmations &amp; kill switches stay ON)</span>
                   </label>
-                  <div class="note-banner warn" id="redactor-note" style="margin-top:8px;">
+                  <div class="note-banner warn mt-8" id="redactor-note">
                     <strong>Third-party BYO model (at your own risk):</strong> OpenDive bundles zero proprietary weights. Fail-closed: if weights are missing or fail to load, full Blindfold stays ON.
                   </div>
                 </div>
@@ -376,5 +421,7 @@
     </footer>
   </div>
   <script src="./js/setup.js"></script>
+  <script src="./js/setup_polish.js"></script>
+  <script src="./js/setup_style.js"></script>
 </body>
 </html>

@@ -10,7 +10,7 @@ Optional local-only browser companion for **Chrome, Edge, Brave, and Arc** that 
 2. Turn on **Developer mode** (top right).
 3. Click **Load unpacked** and select this folder: `apps/browser-extension`.
    - Confirm the pinned Extension ID is `ceokckepdjjfebjegdeeiiellnejnnid`.
-4. Launch OpenDive — it generates a `0600` pairing token at `~/.config/opendive/browser_bridge_token` (or `$OPENDIVE_CACHE_DIR/browser_bridge_token`).
+4. Launch OpenDive - it generates a `0600` pairing token at `~/.config/opendive/browser_bridge_token` (or `$OPENDIVE_CACHE_DIR/browser_bridge_token`).
 5. Save that token into the extension service worker console once:
    ```js
    chrome.storage.local.set({ opendive_pairing_token: "<paste-token>" });

@@ -50,7 +50,7 @@ def test_build_trigger_payload_booleans_only_no_text_values() -> None:
     const st = require({json.dumps(str(STATE_TRIGGER_JS))});
     process.stdout.write(JSON.stringify(st.buildTriggerPayload(
       "nav_completed",
-      {{ id: 42, url: "https://sub.github.com/org/repo", title: "Repo — GitHub", incognito: false }},
+      {{ id: 42, url: "https://sub.github.com/org/repo", title: "Repo - GitHub", incognito: false }},
       {{ active_element_editable: 1, has_password_field: 0, textValue: "TOP_SECRET_NEVER_LEAK" }}
     )));
     """
@@ -58,7 +58,7 @@ def test_build_trigger_payload_booleans_only_no_text_values() -> None:
     assert out == {
         "type": "browser_state_trigger", "reason": "nav_completed", "tab_id": 42,
         "etld_plus_1": "github.com", "is_incognito": False, "active_element_editable": True,
-        "has_password_field": False, "url": "https://sub.github.com/org/repo", "title": "Repo — GitHub",
+        "has_password_field": False, "url": "https://sub.github.com/org/repo", "title": "Repo - GitHub",
     }
     assert "TOP_SECRET_NEVER_LEAK" not in json.dumps(out)
 
@@ -123,7 +123,7 @@ def test_attach_listeners_webnavigation_and_incognito_no_inject() -> None:
     assert out["execCalls"] == 2
     assert {e["reason"] for e in out["emitted"]} == {"tab_activated", "spa_nav", "nav_completed", "focus_change"}
     incog = next(e for e in out["emitted"] if e["tab_id"] == 2)
-    assert incog["is_incognito"] is True and incog["etld_plus_1"] == "example.com"
+    assert incog["is_incognito"] is True and incog["etld_plus_1"] == "" and incog["url"] == "" and incog["title"] == ""
 
 
 def test_attach_listeners_fallback_to_tabs_onupdated() -> None:

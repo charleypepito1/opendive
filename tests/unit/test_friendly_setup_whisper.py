@@ -13,6 +13,11 @@ import pytest
 
 from opendive_daemon.model_catalog import ModelArtifact, OnnxModelSpec, OnnxTensorSpec
 from opendive_daemon.setup_wizard import run_setup_install, scan_pc
+from opendive_daemon.stt_hardware import (
+    MODEL_LARGE_V3_TURBO,
+    MODEL_SMALL_Q5,
+    recommend_whisper_model,
+)
 from opendive_daemon.whisper_installer import (
     DEFAULT_WHISPER_MODEL,
     find_existing_whisper_model,
@@ -61,7 +66,8 @@ def test_whisper_installer_skips_dummy_for_tests_and_reuses_existing_binary(
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         res = install_whisper_cpp(
-            cache_dir=tmp_path / "cache", binary_override=fake_bin, check_system=False, client=client, log=lambda _: None
+            cache_dir=tmp_path / "cache", binary_override=fake_bin, check_system=False,
+            client=client, log=lambda _: None, recommended_model=MODEL_LARGE_V3_TURBO,
         )
 
     assert res["ok"] is True and res["already_installed"] is False
@@ -87,7 +93,10 @@ def test_whisper_installer_returns_already_installed_zero_download_when_both_exi
         raise AssertionError(f"Unexpected HTTP request when already installed: {req.url}")
 
     with httpx.Client(transport=httpx.MockTransport(fail_if_called)) as client:
-        res = install_whisper_cpp(cache_dir=tmp_path / "cache", check_system=False, client=client, log=lambda _: None)
+        res = install_whisper_cpp(
+            cache_dir=tmp_path / "cache", check_system=False, client=client,
+            log=lambda _: None, recommended_model=MODEL_LARGE_V3_TURBO,
+        )
 
     assert res["ok"] is True and res["already_installed"] is True
     assert res["binary_reused"] is True and res["model_reused"] is True
@@ -95,12 +104,15 @@ def test_whisper_installer_returns_already_installed_zero_download_when_both_exi
 
 
 def test_probe_whisper_installation_download_mb_tiers(tmp_path: Path) -> None:
-    v_none = probe_whisper_installation(cache_dir=tmp_path, check_system=False, binary_override=None, model_override=None)
+    v_none = probe_whisper_installation(
+        cache_dir=tmp_path, check_system=False, binary_override=None, model_override=None,
+        recommended_model=MODEL_LARGE_V3_TURBO,
+    )
     assert v_none["recommended_engine"] == "whisper_server" and v_none["ready"] is False and v_none["download_mb"] == 610
 
     v_bin = probe_whisper_installation(
         cache_dir=tmp_path, check_system=False, binary_override="/opt/homebrew/bin/whisper-server",
-        model_override="for-tests-ggml-tiny.bin",
+        model_override="for-tests-ggml-tiny.bin", recommended_model=MODEL_LARGE_V3_TURBO,
     )
     assert v_bin["binary_found"] is True and v_bin["model_found"] is False
     assert v_bin["ready"] is False and v_bin["download_mb"] == 574 and "574 MB" in v_bin["status_text"]
@@ -108,6 +120,7 @@ def test_probe_whisper_installation_download_mb_tiers(tmp_path: Path) -> None:
     v_ready = probe_whisper_installation(
         cache_dir=tmp_path, check_system=False,
         binary_override="/opt/homebrew/bin/whisper-server", model_override=DEFAULT_WHISPER_MODEL,
+        recommended_model=MODEL_LARGE_V3_TURBO,
     )
     assert v_ready["ready"] is True and v_ready["download_mb"] == 0 and "zero download" in v_ready["status_text"].lower()
 
@@ -133,18 +146,21 @@ def test_scan_pc_returns_local_first_voice_and_honest_codex_quota(
         },
     )
 
+    expected_rec = recommend_whisper_model(total_ram_gb=16.0)
     voice = report["voice"]
     assert voice["recommended_engine"] == "whisper_server"
     assert voice["binary_found"] is True and Path(voice["binary_path"]) == Path("/opt/homebrew/bin/whisper-server")
-    assert voice["model_found"] is False and voice["download_mb"] == 574
+    assert voice["model_found"] is False and voice["download_mb"] == expected_rec.size_mb
+    assert voice["recommended_model_name"] == expected_rec.filename
 
     best = report["best_for_pc"]
-    assert "Local First" in best["headline"] and "Whisper large-v3-turbo" in best["headline"]
+    assert "Local First" in best["headline"] and expected_rec.short_label in best["headline"]
     assert "$0 extra" not in best["headline"].lower() and "$0 extra" not in best["rationale"].lower()
     assert "paid chatgpt" in best["rationale"].lower() and "5-hour" in best["rationale"].lower()
     assert "whisper-server" in best["already_ready"] and "MacBook Pro Microphone" in best["already_ready"]
     assert any("uses paid ChatGPT subscription quota" in item for item in best["already_ready"])
-    assert any("574 MB" in item for item in best["needs_action"])
+    assert any(f"{expected_rec.size_mb} MB" in item for item in best["needs_action"])
+    assert MODEL_SMALL_Q5.size_mb == 190
 
     # Clear human profile titles & badges while preserving internal profile IDs.
     prof_by_id = {p["id"]: p for p in report["profiles"]}
@@ -233,9 +249,9 @@ def test_setup_ui_whisper_first_banner_selector_and_adaptive_cta_in_node() -> No
     setup_html = (UI_DIR / "setup.html").read_text(encoding="utf-8")
     setup_css = (UI_DIR / "styles" / "setup.css").read_text(encoding="utf-8")
     setup_js = (UI_DIR / "js" / "setup.js").read_text(encoding="utf-8")
-    assert "data-moonshine=" not in setup_html and "Recommended Best Setup for Your PC" in setup_html
+    assert "data-moonshine=" not in setup_html and "Recommended Setup for Your Computer" in setup_html
     assert 'id="btn-demo"' not in setup_html and "Try Guided Demo" not in setup_html
-    assert "4. AI Brain for Complex Screen Tasks" in setup_html
+    assert 'id="h-router">AI Brain</h2>' in setup_html
     assert "overflow-x: hidden" in setup_css and ".header-actions" in setup_css
     assert "$0 extra" not in setup_js.lower() and "$0 extra" not in setup_html.lower()
     assert 'id="voice-engine-select"' in setup_html and 'id="chk-moonshine"' in setup_html and 'id="btn-copy-bridge-token"' in setup_html
@@ -266,9 +282,9 @@ def test_setup_ui_whisper_first_banner_selector_and_adaptive_cta_in_node() -> No
     const mkScan = (ready) => ({{
       needs_setup: !ready, audio_models_ready: ready,
       voice: ready
-        ? {{ recommended_engine: "whisper_server", binary_found: true, model_found: true, ready: true, download_mb: 0, status_text: "Already installed — zero download" }}
-        : {{ recommended_engine: "whisper_server", binary_found: true, model_found: false, ready: false, download_mb: 574, status_text: "Found whisper-server on your PC — just downloads the 574 MB model" }},
-      best_for_pc: {{ headline: "Best for your PC: Local First — Whisper large-v3-turbo + Local Ollama (100% Free · Zero Quota)", rationale: "Everyday commands run locally with zero quota.", already_ready: ["whisper-server", "Local Ollama (100% Free · Zero Quota)", "MacBook Pro Microphone"], needs_action: ready ? [] : ["1-click download Whisper model (574 MB)"] }},
+        ? {{ recommended_engine: "whisper_server", binary_found: true, model_found: true, ready: true, download_mb: 0, status_text: "Already installed - zero download" }}
+        : {{ recommended_engine: "whisper_server", binary_found: true, model_found: false, ready: false, download_mb: 574, status_text: "Found whisper-server on your PC - just downloads the 574 MB model" }},
+      best_for_pc: {{ headline: "Best for your PC: Local First - Whisper large-v3-turbo + Local Ollama (100% Free · Zero Quota)", rationale: "Everyday commands run locally with zero quota.", already_ready: ["whisper-server", "Local Ollama (100% Free · Zero Quota)", "MacBook Pro Microphone"], needs_action: ready ? [] : ["1-click download Whisper model (574 MB)"] }},
       host: {{ os_label: "macOS", cpu_cores: 8, ram_total_gb: 16, ram_available_gb: 9, gpu: {{ name: "Apple M3", vram_gb: 0 }}, disk_free_gb: 100, cache_root: "/tmp/od", models_dir: "/tmp/od/models", config_exists: ready, configured_profile: "free_hybrid", configured_stt_engine: "whisper_server", configured_frontier_cap_usd: 0 }},
       recommendation: {{ profile: "free_hybrid", moonshine: "small", rationale: "Great" }},
       profiles: [{{ id: "free_hybrid", title: "Local-First + Optional Cloud Fallback (Recommended)", tagline: "Local first", cost: "Free locally · Optional cloud", recommended: true, total_human: "140 MiB", missing_bytes: ready ? 0 : 140000000, missing_human: ready ? "0 KiB" : "140 MiB", models_ready: ready }}],
@@ -308,6 +324,6 @@ def test_setup_ui_whisper_first_banner_selector_and_adaptive_cta_in_node() -> No
     assert out["partial"]["routerOrder"][2]["selected"] is False and out["partial"]["routerOrder"][2]["badge"] == "Paid ChatGPT Quota (5-hr limit)"
     assert out["partial"]["voiceSelect"] == "whisper_server" and "574 MB" in out["partial"]["voiceStatus"]
     assert out["partial"]["moonshineChecked"] is False and out["partial"]["cta"] == "Download Missing Models & Launch OpenDive"
-    assert out["allReadyCta"] == "All Ready — Launch OpenDive" and out["allReadyVoice"] == "Already Installed"
+    assert out["allReadyCta"] == "All Ready - Launch OpenDive" and out["allReadyVoice"] == "Already Installed"
     assert out["installReq"]["voice_engine"] == "whisper_server" and out["installReq"]["include_moonshine"] is False
     assert out["installReq"]["provider_mode"] == "ollama"

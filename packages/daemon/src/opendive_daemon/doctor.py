@@ -111,7 +111,7 @@ def recommend_profile_with_rationale(total_ram_gb: float, *, offline: bool = Fal
             return "local_16gb", f"{ram:.1f} GB RAM supports fully local routing plus 4B VLM ('local_16gb')."
         return "local_8gb", f"{ram:.1f} GB RAM fits offline 4B Q4_K_M routing + 2B VLM ('local_8gb')."
     if ram >= 16.0:
-        return "local_16gb", f"{ram:.1f} GB RAM (>= 16 GB) has headroom for 100% offline local AI ('local_16gb' — free, zero quota; or 'paid_hybrid' for optional BYO-key cloud fast lane)."
+        return "local_16gb", f"{ram:.1f} GB RAM (>= 16 GB) has headroom for 100% offline local AI ('local_16gb' - free, zero quota; or 'paid_hybrid' for optional BYO-key cloud fast lane)."
     if ram < 12.0:
         return "free_hybrid", f"{ram:.1f} GB RAM (< 12 GB) fits local-first voice + commands with optional cloud fallback ('free_hybrid'; or 'local_8gb' for 100% offline local AI)."
     return "free_hybrid", f"{ram:.1f} GB RAM (12-16 GB) fits local-first + optional cloud fallback ('free_hybrid'; or 'local_8gb' for 100% offline local AI)."
@@ -324,37 +324,40 @@ def _check_local_llm_servers(config: OpenDiveConfig, overrides: Mapping[str, Any
     )
 
 
-def describe_whisper_voice_status(whisper_info: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Build a plain-English Voice (STT) status row from system-wide Whisper discovery."""
-    if whisper_info is None:
-        from opendive_audio.whisper_stt import detect_whisper_installation
+def describe_whisper_voice_status(
+    whisper_info: Mapping[str, Any] | None = None, *, recommended_model: Any | None = None
+) -> dict[str, Any]:
+    """Build a hardware-aware plain-English Voice (STT) status row from Whisper discovery."""
+    from opendive_daemon import stt_hardware as _stt_hw
+    from opendive_daemon.whisper_installer import find_existing_whisper_model
 
-        info: Mapping[str, Any] = detect_whisper_installation()
+    rec = _stt_hw.recommend_whisper_model() if recommended_model is None else recommended_model
+    if whisper_info is None:
+        if (apple_row := _stt_hw.probe_apple_speech_doctor_status()) is not None:
+            return apple_row
+        from opendive_audio.whisper_stt import detect_whisper_installation
+        base_info = dict(detect_whisper_installation())
+        if (best_model := find_existing_whisper_model(preferred_models=_stt_hw.preferred_whisper_model_order(rec))) is not None:
+            base_info["model_path"], base_info["model_name"] = best_model, best_model.name
+        info: Mapping[str, Any] = base_info
     else:
         info = whisper_info
-    srv_bin, cli_bin, model_path = info.get("server_binary"), info.get("cli_binary"), info.get("model_path")
+    model_path = info.get("model_path")
     model_name = info.get("model_name") or (Path(str(model_path)).name if model_path else None)
-    fix_cmd = "Run: uv run opendive doctor --fix"
-    if srv_bin and model_path:
-        return {"ok": True, "summary": f"Whisper {model_name} (resident whisper-server — already ready on your PC!)", "fix": "", "ready": True, "model_name": model_name, "binary_path": str(srv_bin)}
-    if cli_bin and model_path:
-        return {"ok": True, "summary": f"Whisper {model_name} (whisper-cli — already ready on your PC!)", "fix": "", "ready": True, "model_name": model_name, "binary_path": str(cli_bin)}
-    if srv_bin or cli_bin:
-        bin_label, bin_path = ("whisper-server", srv_bin) if srv_bin else ("whisper-cli", cli_bin)
-        return {"ok": False, "summary": f"Found {bin_label} on your PC ({bin_path}), just needs the ggml-large-v3-turbo-q5_0 model (~574 MB)", "fix": fix_cmd, "ready": False, "model_name": None, "binary_path": str(bin_path)}
-    if model_path:
-        return {"ok": False, "summary": f"Found Whisper model ({model_name}) on your PC, just needs whisper-server/whisper-cli", "fix": fix_cmd, "ready": False, "model_name": model_name, "binary_path": None}
-    return {"ok": False, "summary": "Whisper large-v3-turbo not installed yet (best accuracy for natural voice commands)", "fix": fix_cmd, "ready": False, "model_name": None, "binary_path": None}
+    return _stt_hw.format_doctor_whisper_status(rec=rec, srv_bin=info.get("server_binary"), cli_bin=info.get("cli_binary"), model_path=model_path, model_name=model_name)
 
 
 def build_recommended_setup_summary(snap: Mapping[str, Any], report: DoctorReport) -> dict[str, Any]:
-    """Explain the local-first Whisper + Local AI (+ optional cloud fallback) stack in plain English."""
+    """Explain the local-first hardware-matched Whisper + Local AI (+ optional cloud fallback) stack."""
+    from opendive_daemon.stt_hardware import recommend_whisper_model
+
+    rec_stt = recommend_whisper_model(total_ram_gb=report.total_ram_gb, platform=report.platform, machine=report.arch)
     local_chk = report.get_check("local_llm_servers")
     ld = local_chk.details if local_chk is not None else {}
     local_ai = (
         "Local Ollama (100% Free · Zero Quota)" if (ld.get("ollama_reachable") or ld.get("ollama_bin"))
         else "Local llama-server (100% Free · Zero Quota)" if (ld.get("llama_server_reachable") or ld.get("llama_server_bin"))
-        else "Local AI (Ollama / llama-server — 100% Free, Zero Quota)"
+        else "Local AI (Ollama / llama-server - 100% Free, Zero Quota)"
     )
     vision = snap.get("vision_brain", {})
     fallback = f"Optional fallback: {vision.get('summary')}" if bool(vision.get("ok")) else "Optional cloud fallback (Gemini / Claude / OpenRouter / paid ChatGPT Codex) for hard visual tasks"
@@ -363,9 +366,9 @@ def build_recommended_setup_summary(snap: Mapping[str, Any], report: DoctorRepor
     one_click = [f"{t} -> {snap[k]['fix']}" for k, t in labels if not bool(snap.get(k, {}).get("ok")) and snap.get(k, {}).get("fix")]
     return {
         "title": "Recommended for Your PC (Local-First · Zero Quota)",
-        "best_stack": f"Local First: Whisper large-v3-turbo + {local_ai} + {fallback}",
-        "why": 'Whisper large-v3-turbo and everyday commands (open apps, scroll, tabs, volume) run 100% locally for free with zero quota. Use Local AI first, and only escalate to an optional cloud fallback for hard multi-step visual tasks ("open YouTube, play that video, scroll down, reply to this").',
-        "hardware_note": f"{report.total_ram_gb:.1f} GB RAM -> recommended profile '{report.recommended_profile}'",
+        "best_stack": f"Local First: {rec_stt.short_label} ({rec_stt.expected_ms_label}) + {local_ai} + {fallback}",
+        "why": f"{rec_stt.short_label} ({rec_stt.size_mb} MB) and everyday commands (open apps, scroll, tabs, volume) run 100% locally for free with zero quota. {rec_stt.reason}.",
+        "hardware_note": f"{report.total_ram_gb:.1f} GB RAM -> recommended profile '{report.recommended_profile}' · STT '{rec_stt.filename}' ({rec_stt.expected_ms_label})",
         "already_ready": already_ready, "one_click_setup": one_click,
     }
 
@@ -376,12 +379,14 @@ def build_doctor_dashboard(
 ) -> dict[str, Any]:
     """Build the 5-item status snapshot upgraded with Whisper-first detection and local-first PC recommendation."""
     from opendive_daemon.doctor_ping import build_status_snapshot
+    from opendive_daemon.stt_hardware import recommend_whisper_model
 
     snap = build_status_snapshot(config, report, env=env, probe_local=probe_local)
-    snap["voice_stt"] = describe_whisper_voice_status(whisper_info)
+    rec_stt = recommend_whisper_model(total_ram_gb=report.total_ram_gb, platform=report.platform, machine=report.arch)
+    snap["voice_stt"] = describe_whisper_voice_status(whisper_info, recommended_model=rec_stt)
     vb = dict(snap.get("vision_brain") or {})
     if vb.get("ok") and "codex" in str(vb.get("summary", "")).lower():
-        vb["summary"] = f"{vb['summary']} (uses paid ChatGPT subscription quota — 5-hr limit)"
+        vb["summary"] = f"{vb['summary']} (uses paid ChatGPT subscription quota - 5-hr limit)"
         vb["fix"] = "Counts against your paid ChatGPT Plus/Pro 5-hour window; best used as an optional fallback after local commands & Local AI."
     elif not vb.get("ok"):
         vb["summary"] = "Optional (everyday commands & Whisper voice already run 100% locally for free)"
@@ -408,7 +413,7 @@ def format_doctor_dashboard(
     lines.extend([sep, f"  {rec['title']}", sep, f"  Best stack    : {rec['best_stack']}", f"  Why           : {rec['why']}", f"  Already ready : {ready_str}"])
     lines.extend(
         [f"{'  1-click setup : ' if i == 0 else '                  '}{s}" for i, s in enumerate(rec["one_click_setup"])]
-        or ["  1-click setup : None — everything is already ready on your PC!"]
+        or ["  1-click setup : None - everything is already ready on your PC!"]
     )
     lines.append(bar)
     return "\n".join(lines)

@@ -94,7 +94,7 @@ async def test_cascading_vision_uses_l1_when_confident_and_escalates_to_l2_on_mi
     out_retry = await cascade.plan_visual_step(
         "click launch anyway",
         screenshot_png=b"jpg",
-        history=["click Launch Anyway [NO visual change — click may have missed]"],
+        history=["click Launch Anyway [NO visual change - click may have missed]"],
     )
     assert out_retry.provider == "gemini" and l1.calls == l1_before
 

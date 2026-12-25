@@ -60,7 +60,7 @@ async def test_codex_run_visual_turn_breaks_immediately_on_tool_call() -> None:
             return {"thread": {"id": "thr-fast-1"}}
         if method == "turn/start":
             tid = params["threadId"]
-            # Push ONLY item/tool/call — intentionally NEVER send turn/completed!
+            # Push ONLY item/tool/call - intentionally NEVER send turn/completed!
             client._threads[tid].put_nowait(
                 {
                     "id": 77,
@@ -289,7 +289,7 @@ def test_pending_question_followup_expiry_and_cancel() -> None:
     assert len(qa_events) == 1
     assert qa_events[0].query == "Question · put it to the right on history"
     assert qa_events[0].answer == q_text
-    assert qa_events[0].citations == ["The page", "The pointer", "Something else"]
+    assert qa_events[0].citations == ["The page", "The pointer", "Something else", "Teach me"]
     assert not any(isinstance(e, ActionResultEvent) for e in events)
     assert daemon._pending_question is not None
 

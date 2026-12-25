@@ -46,6 +46,15 @@ _ACTION_PATTERNS: tuple[tuple[ClickAction, re.Pattern[str]], ...] = (
     ("right_click", re.compile(r"^(?:right[\s-]+click|clic\s+droit|cliquez?\s+droit)(?:\s+(?:on|sur))?\s+(.+)$", re.I)),
     ("click", re.compile(r"^(?:click|press|tap|hit|cliquez?|cliquer|appuie|appuyez)(?:\s+(?:on|sur))?\s+(.+)$", re.I)),
 )
+_PRESS_VERB_RE = re.compile(r"^(?:press|hit|appuie|appuyez)\b", re.I)
+_KEYBOARD_KEY_RE = re.compile(
+    r"^(?:enter|return|esc|escape|tab|space|spacebar|backspace|delete|del|up|down|left|right|home|end|page\s*up|page\s*down|pgup|pgdn|f(?:[1-9]|1[0-2]))(?:\s+key)?$",
+    re.I,
+)
+_MODIFIER_KEY_RE = re.compile(
+    r"(?:\+|\b(?:ctrl|control|cmd|command|alt|option|shift|win|meta)\b)",
+    re.I,
+)
 _APP_QUALIFIER_RE = re.compile(r"^(.+?)\s+(?:on|in|sur|dans)\s+([a-z0-9\"'“«][^\n]{0,48})$", re.I)
 _QUOTED_APP_RE = re.compile(r'^((?:"[^"]+"|\'[^\']+\'|“[^”]+”|«[^»]+»))\s+(?:on|in|sur|dans)\s+(.+)$', re.I)
 _QUOTED_RE = re.compile(r'^(?:"([^"]+)"|\'([^\']+)\'|“([^”]+)”|«([^»]+)»)$')
@@ -134,13 +143,23 @@ def parse_direct_click_intent(utterance: str) -> DirectClickIntent | None:
 
     raw_target, target_app = _split_app_qualifier(remainder)
     target_text, was_quoted = _unwrap_quotes(raw_target.rstrip("?!.,; ").strip())
+    has_explicit_ui_noun = False
     if not was_quoted:
         target_text = _LEADING_ARTICLE_RE.sub("", target_text).strip()
         if (nm := _TRAILING_UI_NOUN_RE.match(target_text)) is not None and nm.group(1).strip():
             target_text = nm.group(1).strip()
+            has_explicit_ui_noun = True
         target_text, _ = _unwrap_quotes(target_text)
     target_text = " ".join(target_text.split())
     if not target_text or target_text.lower() in _GENERIC_PRONOUNS or len(target_text.split()) > 6:
+        return None
+    if (
+        action == "click"
+        and not was_quoted
+        and not has_explicit_ui_noun
+        and _PRESS_VERB_RE.match(cleaned) is not None
+        and (_KEYBOARD_KEY_RE.match(target_text) is not None or _MODIFIER_KEY_RE.search(target_text) is not None)
+    ):
         return None
     return DirectClickIntent(action=action, target_text=target_text, target_app=target_app, raw_utterance=utterance)
 

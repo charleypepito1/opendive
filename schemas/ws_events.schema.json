@@ -602,7 +602,7 @@
     },
     "OverlayHighlightEvent": {
       "additionalProperties": false,
-      "description": "Instructs overlay-canvas to draw a target ring, box, or pulse with optional arrow.",
+      "description": "Draw a guide or a short action cue at logical screen coordinates.",
       "properties": {
         "arrow_from": {
           "anyOf": [
@@ -634,7 +634,18 @@
             "ring",
             "box",
             "pulse",
-            "preview"
+            "preview",
+            "click",
+            "double_click",
+            "right_click",
+            "direct_hit",
+            "scroll_down",
+            "scroll_up",
+            "slow_scroll",
+            "type",
+            "focus",
+            "window_manage",
+            "seeing"
           ],
           "title": "Style",
           "type": "string"
@@ -650,7 +661,6 @@
           "type": "integer"
         },
         "ttl_ms": {
-          "default": 3000,
           "minimum": 0,
           "title": "Ttl Ms",
           "type": "integer"
@@ -669,6 +679,130 @@
         "label"
       ],
       "title": "OverlayHighlightEvent",
+      "type": "object"
+    },
+    "OverlayPrefs": {
+      "additionalProperties": false,
+      "description": "User-customizable overlay cursor, animation, and HUD/answer placement settings.",
+      "properties": {
+        "animation_speed": {
+          "default": 1.0,
+          "maximum": 2.0,
+          "minimum": 0.5,
+          "title": "Animation Speed",
+          "type": "number"
+        },
+        "cursor_enabled": {
+          "default": true,
+          "title": "Cursor Enabled",
+          "type": "boolean"
+        },
+        "cursor_scale": {
+          "default": 1.0,
+          "maximum": 2.5,
+          "minimum": 0.5,
+          "title": "Cursor Scale",
+          "type": "number"
+        },
+        "cursor_shape": {
+          "default": "arrow",
+          "enum": [
+            "arrow",
+            "dot",
+            "ring",
+            "crosshair"
+          ],
+          "title": "Cursor Shape",
+          "type": "string"
+        },
+        "cursor_trail": {
+          "default": true,
+          "title": "Cursor Trail",
+          "type": "boolean"
+        },
+        "hud_anchor": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "top_left",
+            "top_center",
+            "top_right",
+            "bottom_left",
+            "bottom_center",
+            "bottom_right",
+            "custom",
+            "follow_cursor"
+          ],
+          "title": "Hud Anchor",
+          "type": "string"
+        },
+        "hud_form": {
+          "default": "pill",
+          "enum": [
+            "pill",
+            "dot",
+            "compact"
+          ],
+          "title": "Hud Form",
+          "type": "string"
+        },
+        "hud_scale": {
+          "default": 1.0,
+          "maximum": 1.6,
+          "minimum": 0.65,
+          "title": "Hud Scale",
+          "type": "number"
+        },
+        "hud_theme": {
+          "default": "orb",
+          "enum": [
+            "orb",
+            "rail"
+          ],
+          "title": "Hud Theme",
+          "type": "string"
+        },
+        "hud_x": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hud X"
+        },
+        "hud_y": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hud Y"
+        },
+        "show_action_labels": {
+          "default": true,
+          "title": "Show Action Labels",
+          "type": "boolean"
+        },
+        "voice_acks": {
+          "default": "brief",
+          "enum": [
+            "brief",
+            "text_only",
+            "off"
+          ],
+          "title": "Voice Acks",
+          "type": "string"
+        }
+      },
+      "title": "OverlayPrefs",
       "type": "object"
     },
     "PlanCardEvent": {
@@ -925,6 +1059,9 @@
           ],
           "title": "Mic Privacy Mode",
           "type": "string"
+        },
+        "overlay_prefs": {
+          "$ref": "#/$defs/OverlayPrefs"
         },
         "type": {
           "const": "runtime_settings",
@@ -1475,6 +1612,17 @@
           "default": null,
           "title": "Mic Privacy Mode"
         },
+        "overlay_prefs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OverlayPrefs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "type": {
           "const": "update_runtime_settings",
           "default": "update_runtime_settings",
@@ -1541,6 +1689,7 @@
         "action": {
           "enum": [
             "arm",
+            "ptt_hold",
             "ptt_release",
             "toggle",
             "cancel"

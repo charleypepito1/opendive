@@ -33,6 +33,7 @@ from opendive_daemon.model_catalog import (
     resolve_cache_dir,
     select_artifacts,
 )
+from opendive_daemon.stt_hardware import recommend_whisper_model
 from opendive_daemon.user_config import (
     ALLOWED_SECRET_KEYS,
     build_live_systemone_client,
@@ -45,7 +46,6 @@ from opendive_daemon.user_config import (
     write_user_config,
 )
 from opendive_daemon.whisper_installer import (
-    DEFAULT_WHISPER_MODEL,
     install_whisper_cpp,
     probe_whisper_installation,
 )
@@ -56,8 +56,8 @@ from opendive_protocol.config import OpenDiveConfig, load_config
 
 _PROFILE_META: dict[str, dict[str, str]] = {
     "free_hybrid": {"title": "Local-First + Optional Cloud Fallback (Recommended)", "tagline": "Free local Whisper voice + instant local commands (zero quota). Uses local AI first and only escalates to a cloud model for hard visual tasks.", "cost": "Free locally · Optional cloud", "privacy": "Voice & everyday commands stay 100% on-device; optional cloud fallback is used only for hard visual tasks"},
-    "local_8gb": {"title": "100% Offline Local (8 GB+ RAM)", "tagline": "Downloads a local AI model (~3.3 GB) so everything runs on your PC with zero cloud calls and zero quota limits.", "cost": "100% Free · Zero Quota", "privacy": "100% offline on your PC — zero cloud calls, zero quota"},
-    "local_16gb": {"title": "100% Offline Local Pro (16 GB+ RAM)", "tagline": "Full local AI stack on your PC with extra RAM headroom — zero cloud calls, zero quota limits.", "cost": "100% Free · Zero Quota", "privacy": "100% offline on your PC — zero cloud calls, zero quota"},
+    "local_8gb": {"title": "100% Offline Local (8 GB+ RAM)", "tagline": "Downloads a local AI model (~3.3 GB) so everything runs on your PC with zero cloud calls and zero quota limits.", "cost": "100% Free · Zero Quota", "privacy": "100% offline on your PC - zero cloud calls, zero quota"},
+    "local_16gb": {"title": "100% Offline Local Pro (16 GB+ RAM)", "tagline": "Full local AI stack on your PC with extra RAM headroom - zero cloud calls, zero quota limits.", "cost": "100% Free · Zero Quota", "privacy": "100% offline on your PC - zero cloud calls, zero quota"},
     "paid_hybrid": {"title": "Cloud API Fast Lane (BYO Key)", "tagline": "Local Whisper voice + your own pay-as-you-go API key (Gemini, Claude, OpenAI, or OpenRouter) for fast complex screen tasks.", "cost": "Pay-as-you-go API", "privacy": "Voice stays 100% on-device; complex screen turns use your chosen API key"},
 }
 
@@ -130,7 +130,7 @@ def _detect_best_brain(backends: Mapping[str, Any]) -> tuple[str, bool]:
     cloud_label, cloud_ready = _detect_cloud_fallback(backends)
     if cloud_ready and cloud_label:
         return f"Free Local Commands + Optional {cloud_label}", True
-    return "Local AI (Ollama / llama-server — 100% Free, Zero Quota) + Optional Cloud Fallback", False
+    return "Local AI (Ollama / llama-server - 100% Free, Zero Quota) + Optional Cloud Fallback", False
 
 
 def _build_best_for_pc(
@@ -155,11 +155,14 @@ def _build_best_for_pc(
     if core_audio_ready:
         already_ready.append("Clap, VAD & voice reply models")
 
+    stt_label = str(voice.get("engine_label") or "Whisper")
+    stt_model = str(voice.get("recommended_model_name") or "ggml-base-q5_1.bin")
+    stt_mb = int(voice.get("download_mb") or voice.get("recommended_model_mb") or 60)
     needs_action: list[str] = []
     if not voice.get("binary_found"):
-        needs_action.append("1-click install whisper-server + Whisper large-v3-turbo (~610 MB)")
-    elif not voice.get("model_found"):
-        needs_action.append("1-click download Whisper large-v3-turbo model (574 MB)")
+        needs_action.append(f"1-click install whisper-server + {stt_label} (~{stt_mb} MB)")
+    elif not voice.get("model_found") or voice.get("needs_model_optimize"):
+        needs_action.append(f"1-click download {stt_model} ({stt_mb} MB)")
     if not core_audio_ready:
         needs_action.append(f"1-click download mic/clap/turn models ({core_missing_human})")
     if not brain_ready:
@@ -171,13 +174,13 @@ def _build_best_for_pc(
 
     prefix = "All Ready" if not needs_action else "Best for your PC"
     fallback_note = (
-        "ChatGPT Codex counts against your paid ChatGPT Plus/Pro 5-hour usage window — heavy screen tasks can burn quota quickly, so it is best kept as an optional fallback after local commands and Local AI."
+        "ChatGPT Codex counts against your paid ChatGPT Plus/Pro 5-hour usage window - heavy screen tasks can burn quota quickly, so it is best kept as an optional fallback after local commands and Local AI."
         if backends.get("codex_logged_in")
-        else "Use Local AI (Ollama / llama-server — 100% Free, Zero Quota) first, and add an optional cloud fallback (Gemini, Claude, OpenRouter, or paid ChatGPT Codex) only for hard multi-step visual screen tasks."
+        else "Use Local AI (Ollama / llama-server - 100% Free, Zero Quota) first, and add an optional cloud fallback (Gemini, Claude, OpenRouter, or paid ChatGPT Codex) only for hard multi-step visual screen tasks."
     )
     return {
-        "headline": f"{prefix}: Local First — Whisper large-v3-turbo + {brain_label}",
-        "rationale": f"Local-first setup for your {round(ram_total_gb)} GB PC: Whisper large-v3-turbo and everyday commands (open apps, scroll, tabs, volume) run 100% locally for free with zero quota. {fallback_note}",
+        "headline": f"{prefix}: Local First - {stt_label} + {brain_label}",
+        "rationale": f"Local-first setup for your {round(ram_total_gb)} GB PC: {stt_label} and everyday commands (open apps, scroll, tabs, volume) run 100% locally for free with zero quota. {fallback_note}",
         "already_ready": already_ready, "needs_action": needs_action,
     }
 
@@ -243,7 +246,7 @@ def scan_pc(
     if "voice" in ov and isinstance(ov["voice"], Mapping):
         voice = dict(ov["voice"])
     else:
-        probe_kw: dict[str, Any] = {"cache_dir": models_dir, "check_system": bool(ov.get("check_system_whisper", True))}
+        probe_kw: dict[str, Any] = {"cache_dir": models_dir, "check_system": bool(ov.get("check_system_whisper", True)), "recommended_model": recommend_whisper_model(total_ram_gb=ram_total_gb)}
         for src_k, dst_k in (("whisper_binary", "binary_override"), ("whisper_model", "model_override")):
             if src_k in ov:
                 probe_kw[dst_k] = ov[src_k]
@@ -393,20 +396,19 @@ def run_setup_install(
             completed_before += artifact.size_bytes
 
         if wants_whisper:
-            emit({"type": "stage", "stage": "whisper", "message": "Setting up Whisper large-v3-turbo (reusing existing binary if found)…"})
+            rec_stt = recommend_whisper_model()
+            emit({"type": "stage", "stage": "whisper", "message": f"Setting up {rec_stt.short_label} ({rec_stt.expected_ms_label}, reusing existing binary if found)…"})
 
             def _on_whisper_progress(done: int, total: int, status: str) -> None:
                 emit({
-                    "type": "progress", "artifact_id": "whisper_large_v3_turbo", "relpath": f"whisper/{DEFAULT_WHISPER_MODEL}",
+                    "type": "progress", "artifact_id": "whisper_stt", "relpath": f"whisper/{rec_stt.filename}",
                     "index": 1, "total": 1, "bytes_done": done, "bytes_total": total,
                     "overall_done": done, "overall_total": total, "status": status,
                 })
 
             whisper_res = install_whisper_cpp(
-                cache_dir=models_dir,
-                log=lambda msg: emit({"type": "stage", "stage": "whisper", "message": msg}),
-                client=active_client,
-                on_progress=_on_whisper_progress,
+                cache_dir=models_dir, log=lambda msg: emit({"type": "stage", "stage": "whisper", "message": msg}),
+                client=active_client, on_progress=_on_whisper_progress, recommended_model=rec_stt,
             )
     finally:
         if owns_client:
@@ -426,10 +428,14 @@ def run_setup_install(
         relax_blindfold_with_visual_redactor=relax_blindfold_with_visual_redactor, visual_redactor_model_dir=visual_redactor_model_dir,
         cache_root=cache_root if cache_dir is not None else None, config_path=config_path, secrets=secrets,
     )
-    _persist_audio_stt_settings(written_cfg, stt_engine=persisted_stt, stt_language="auto")
+    eff_stt = persisted_stt
+    if wants_whisper and isinstance(whisper_res, dict) and not whisper_res.get("ok"):
+        emit({"type": "stage", "stage": "whisper", "message": f"Whisper setup note: {whisper_res.get('error') or 'unavailable'} - falling back to auto STT"})
+        eff_stt = "moonshine" if wants_moonshine else "auto"
+    _persist_audio_stt_settings(written_cfg, stt_engine=eff_stt, stt_language="auto")
     summary = {
         "type": "done", "ok": True, "profile": profile, "moonshine": moonshine_variant,
-        "voice_engine": persisted_stt, "stt_language": "auto", "include_moonshine": wants_moonshine,
+        "voice_engine": eff_stt, "stt_language": "auto", "include_moonshine": wants_moonshine,
         "whisper": whisper_res, "config_path": str(written_cfg), "models_dir": str(models_dir), "ocu": ocu_note,
     }
     emit(summary)

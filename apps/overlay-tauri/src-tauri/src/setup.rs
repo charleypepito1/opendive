@@ -162,6 +162,10 @@ pub fn run_mic_test(input_device: Option<String>) -> Result<serde_json::Value, S
     let output = cmd
         .output()
         .map_err(|err| format!("failed to run mic test: {}", err))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("mic test failed: {}", stderr.trim()));
+    }
     serde_json::from_slice::<serde_json::Value>(&output.stdout)
         .map_err(|err| format!("invalid JSON from mic test: {}", err))
 }
@@ -256,6 +260,22 @@ pub fn start_setup_install<R: Runtime>(
                 }
             }
 
+            let stderr_handle = child.stderr.take().map(|stderr| {
+                thread::spawn(move || {
+                    let mut tail: Vec<String> = Vec::new();
+                    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                        let t = line.trim().to_string();
+                        if !t.is_empty() {
+                            if tail.len() >= 6 {
+                                tail.remove(0);
+                            }
+                            tail.push(t);
+                        }
+                    }
+                    tail.join(" | ")
+                })
+            });
+
             let mut saw_terminal = false;
             if let Some(stdout) = child.stdout.take() {
                 let reader = BufReader::new(stdout);
@@ -277,9 +297,11 @@ pub fn start_setup_install<R: Runtime>(
             }
 
             let status = child.wait();
+            let stderr_tail = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
             if !saw_terminal {
                 let msg = match status {
                     Ok(s) if s.success() => return,
+                    Ok(s) if !stderr_tail.is_empty() => format!("installer exited with status {}: {}", s, stderr_tail),
                     Ok(s) => format!("installer exited with status {}", s),
                     Err(err) => format!("failed waiting for installer: {}", err),
                 };
@@ -308,19 +330,24 @@ pub fn resolve_setup_link(target: &str) -> Option<&'static str> {
 /// Locate the bundled `apps/browser-extension` folder relative to the executable or working directory.
 fn resolve_browser_extension_dir() -> Option<std::path::PathBuf> {
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(cwd) = env::current_dir() {
-        roots.push(cwd);
+    if let Ok(repo) = env::var("OPENDIVE_REPO_ROOT") {
+        let p = std::path::PathBuf::from(repo.trim());
+        if !p.as_os_str().is_empty() { roots.push(p); }
     }
+    if let Ok(cwd) = env::current_dir() { roots.push(cwd); }
     if let Ok(exe) = env::current_exe() {
         for anc in exe.ancestors().take(6) {
             roots.push(anc.to_path_buf());
+            let res_ext = anc.join("Resources").join("browser-extension");
+            if res_ext.is_dir() { return Some(res_ext); }
         }
+    }
+    if let Ok(home) = env::var("HOME").or_else(|_| env::var("USERPROFILE")) {
+        roots.push(std::path::PathBuf::from(home).join("opendive"));
     }
     for root in roots {
         let cand = root.join("apps").join("browser-extension");
-        if cand.is_dir() {
-            return Some(cand);
-        }
+        if cand.is_dir() { return Some(cand); }
     }
     None
 }
@@ -367,6 +394,39 @@ pub fn open_setup_link(target: &str) -> Result<(), String> {
         .spawn()
         .map_err(|err| format!("failed to open browser: {}", err))?;
     Ok(())
+}
+
+/// Read the current user's local `writing_style.toml` snapshot as JSON via `opendive style --json`.
+pub fn get_writing_style() -> Result<serde_json::Value, String> {
+    let bin = resolve_daemon_bin();
+    let mut cmd = Command::new(&bin);
+    cmd.args(["style", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    configure_hidden_command(&mut cmd);
+    let output = cmd.output().map_err(|err| format!("failed to read writing style: {}", err))?;
+    if !output.status.success() {
+        return Err(format!("writing style load failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .map_err(|err| format!("invalid JSON from writing style: {}", err))
+}
+
+/// Analyze up to 15 pasted messages locally and save per-user `writing_style.toml` via stdin JSON.
+pub fn train_writing_style(payload: serde_json::Value) -> Result<serde_json::Value, String> {
+    let bin = resolve_daemon_bin();
+    let mut cmd = Command::new(&bin);
+    cmd.args(["style", "--train-json-stdin"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    configure_hidden_command(&mut cmd);
+    let mut child = cmd.spawn().map_err(|err| format!("failed to launch style trainer: {}", err))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let encoded = serde_json::to_vec(&payload).map_err(|err| format!("encode style payload failed: {}", err))?;
+        let _ = stdin.write_all(&encoded);
+    }
+    let output = child.wait_with_output().map_err(|err| format!("style trainer failed: {}", err))?;
+    if !output.status.success() {
+        return Err(format!("style training failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .map_err(|err| format!("invalid JSON from style trainer: {}", err))
 }
 
 #[cfg(test)]

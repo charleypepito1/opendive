@@ -189,11 +189,21 @@ def run_mic_test(*, input_device: str | None = None, duration_s: float = 3.0) ->
                 sd.wait()
                 played_back = True
 
+        perm_hint = (
+            "System Settings -> Privacy & Security -> Microphone"
+            if sys.platform == "darwin"
+            else ("Windows privacy permissions" if sys.platform == "win32" else "your system audio input permissions")
+        )
+        vol_hint = (
+            "System Settings -> Sound -> Input"
+            if sys.platform == "darwin"
+            else ("Windows Sound settings" if sys.platform == "win32" else "your system audio input settings")
+        )
         if peak_db < -48.0:
-            verdict = "No sound detected - check your mic mute switch or Windows privacy permissions."
+            verdict = f"No sound detected - check your mic mute switch or {perm_hint}."
             quality = "silent"
         elif peak_db < -28.0:
-            verdict = "Signal is quiet - works better if you boost mic volume in Windows Sound settings."
+            verdict = f"Signal is quiet - works better if you boost mic volume in {vol_hint}."
             quality = "quiet"
         elif peak_db > -1.0:
             verdict = "Audio is clipping - lower your mic gain slightly so speech stays crisp."

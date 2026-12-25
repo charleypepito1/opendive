@@ -334,7 +334,7 @@ async def test_planner_blocks_unpaid_training_providers_when_disallowed() -> Non
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("app_name", "window_title"),
-    [("1Password", "Vault - Personal"), ("Google Chrome", "Settings — Incognito")],
+    [("1Password", "Vault - Personal"), ("Google Chrome", "Settings - Incognito")],
 )
 async def test_screen_qa_blindfold_hard_blocks_capture_and_llm(
     app_name: str, window_title: str

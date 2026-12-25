@@ -95,17 +95,20 @@ def sync_agent_loop_v36(
 
 
 def prepare_turn_v36(
-    learning_runtime: Any | None, utterance: str, probe: ContextProbe, *, intent_verb: str = "click",
+    learning_runtime: Any | None, utterance: str, probe: ContextProbe, *, intent_verb: str = "",
 ) -> PreparedTurn | None:
     """Run pre-turn phonetic alias resolution, temporal detection, and bandit tier selection."""
     if learning_runtime is None:
         return None
+    from opendive_daemon.repeat_escalation import infer_intent_verb
+
+    eff_verb = intent_verb.strip() or infer_intent_verb(utterance)
     try:
         return learning_runtime.prepare_turn(
             utterance,
             app_id=probe.active_app or "",
             etld_plus_1=normalize_etld_plus_1(probe.active_url or ""),
-            intent_verb=intent_verb,
+            intent_verb=eff_verb,
         )
     except Exception:
         return None

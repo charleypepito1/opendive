@@ -288,11 +288,19 @@ def write_user_config(
                     k, v = line.split("=", 1)
                     existing[k.strip()] = v.strip()
         existing.update(env_updates)
-        env_path.write_text(
-            "\n".join(f"{k}={v}" for k, v in sorted(existing.items())) + "\n",
-            encoding="utf-8",
-        )
+        env_body = "\n".join(f"{k}={v}" for k, v in sorted(existing.items())) + "\n"
         if os.name == "posix":
+            tmp_env = env_path.with_suffix(".env.tmp")
+            fd = os.open(tmp_env, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(env_body)
+            except BaseException:
+                tmp_env.unlink(missing_ok=True)
+                raise
+            os.replace(tmp_env, env_path)
             os.chmod(env_path, 0o600)
+        else:
+            env_path.write_text(env_body, encoding="utf-8")
 
     return cfg_path

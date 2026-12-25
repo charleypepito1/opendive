@@ -9,7 +9,7 @@ The same natural phrase means different things depending on the daemon's live st
 | Phrase | When `IDLE` (Standby) | When `ARMED` (Listening) | When `EXECUTING` (Acting/Seeing) | When `AWAITING_CONFIRM` / `PendingQuestion` |
 |---|---|---|---|---|
 | `"can you ..."` / `"tu peux ..."` | Wake + start command (gated by action verb) | Strip prefix cleanly before Tier-0 / DOM bridge | Ignored unless barge-in enabled | Treated as follow-up clarification |
-| `"thank you"` / `"merci"` | Ignored | **EOU Commit**: cut silence wait, strip cue, execute NOW | **Job-Done Stop**: cleanly stop loop (`All good — stopped`) | Dismisses answered card |
+| `"thank you"` / `"merci"` | Ignored | **EOU Commit**: cut silence wait, strip cue, execute NOW | **Job-Done Stop**: cleanly stop loop (`All good - stopped`) | Dismisses answered card |
 | `"wait"` / `"hold on"` / `"attends"` | Ignored | Pause / extend listen window (+2.5 s) | **Interrupt & Listen**: stop current action AND stay `ARMED` for next command | Pause countdown / stay listening |
 | `"actually ..."` / `"no wait ..."` | Ignored | Replace partial utterance before it | **Interrupt & Redirect**: cancel current task + immediately run the new command | Replace / clarify choice |
 | `"stop"` / `"cancel"` / `"arrête"` | Ignored | Abort listening → `IDLE` | Hard abort → `IDLE` | Reject / dismiss → `IDLE` |
@@ -32,7 +32,7 @@ Cuts off the 600–800 ms end-of-speech VAD wait the instant the cue appears at 
 - **fr-CA:** `"merci"`, `"merci beaucoup"`, `"s'il te plaît"`, `"vas-y"`, `"c'est bon"`
 
 ### 3. Job-Done Soft Stop Cues (`EXECUTING → Clean OK Stop`)
-Stops a running loop cleanly when OpenDive already succeeded and is doing unnecessary extra verification steps — shows calm confirmation (`All good — stopped`) instead of a harsh red abort:
+Stops a running loop cleanly when OpenDive already succeeded and is doing unnecessary extra verification steps - shows calm confirmation (`All good - stopped`) instead of a harsh red abort:
 - **EN:** `"thank you"`, `"thanks"`, `"that's good"`, `"all good"`, `"you're good"`, `"perfect"`, `"got it"`, `"that's enough"`, `"that's it"`, `"done"`, `"stop there"`, `"nice"`
 - **fr-CA:** `"merci"`, `"c'est bon"`, `"parfait"`, `"correct"`, `"c'est correct"`, `"t'es bon"`, `"arrête là"`
 

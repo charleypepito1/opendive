@@ -326,10 +326,24 @@ async def call_text_or_vision_qa(
         if wire_format == "anthropic":
             headers["x-api-key"] = api_key
             headers["anthropic-version"] = "2023-06-01"
+        elif wire_format == "gemini_native":
+            headers["x-goog-api-key"] = api_key
         else:
             headers["Authorization"] = f"Bearer {api_key}"
 
-    if wire_format == "anthropic":
+    if wire_format == "gemini_native":
+        if png_bytes is not None:
+            payload = build_gemini_vision_payload(
+                model, system_prompt, user_prompt, png_bytes, image_mime="image/png", max_output_tokens=300,
+            )
+        else:
+            gen_cfg: dict[str, Any] = {"maxOutputTokens": 300}
+            if "2.5" in model.lower():
+                gen_cfg.update({"temperature": 0.1, "thinkingConfig": {"thinkingBudget": 0}})
+            payload = {"contents": [{"role": "user", "parts": [{"text": user_prompt}]}], "generationConfig": gen_cfg}
+            if system_prompt.strip():
+                payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
+    elif wire_format == "anthropic":
         content: Any = user_prompt
         if png_bytes is not None:
             b64 = base64.b64encode(png_bytes).decode("ascii")
@@ -369,6 +383,8 @@ async def call_text_or_vision_qa(
     if resp.status_code >= 400:
         raise RuntimeError(scrub_secrets(f"QA LLM HTTP {resp.status_code}: {resp.text[:240]}"))
     body = resp.json()
+    if wire_format == "gemini_native":
+        return parse_gemini_native_text(body)
     if wire_format == "anthropic":
         blocks = body.get("content", [])
         return "\n".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()

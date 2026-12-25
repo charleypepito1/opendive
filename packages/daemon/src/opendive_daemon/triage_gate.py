@@ -171,7 +171,7 @@ def triage_episode(
     if is_sensitive_utterance(inp.user_utterance):
         return TriageDecision(TriageVerdict.SECURITY_HARD_DROP, "sensitive_utterance", purge_in_ram=True)
 
-    # 2. Class B — OS / Runtime / Hardware Fault (disqualify from skill & bandit edits).
+    # 2. Class B - OS / Runtime / Hardware Fault (disqualify from skill & bandit edits).
     if (fault_code := _match_class_b_code(reason_u, outcome_u)) is not None:
         count = 1
         if health_counters is not None:
@@ -188,14 +188,14 @@ def triage_episode(
     if (reason_u in _CONFOUNDED_REASON_CODES or outcome_u in _CONFOUNDED_REASON_CODES) and not inp.hold_followed_by_completion and not has_voice_repair:
         return TriageDecision(TriageVerdict.CONFOUNDED_NO_ENTRY, "KEEP_BASE:confounded_abort")
 
-    # 4. Class A1 — ASR / Lexical Mishear (voice repair <= 10 s & phonetic distance <= 0.35).
+    # 4. Class A1 - ASR / Lexical Mishear (voice repair <= 10 s & phonetic distance <= 0.35).
     if (
         inp.voice_repair_within_s is not None and 0.0 <= inp.voice_repair_within_s <= MAX_VOICE_REPAIR_WINDOW_S
         and inp.phonetic_distance is not None and 0.0 <= inp.phonetic_distance <= MAX_PHONETIC_REPAIR_DISTANCE
     ):
         return TriageDecision(TriageVerdict.CLASS_A1_LEXICAL_REPAIR, "voice_lexical_repair", allow_disk_write=True, allow_skill_mutation=True)
 
-    # 5. Class A2 — Strategy / App-Quirk Miss.
+    # 5. Class A2 - Strategy / App-Quirk Miss.
     if (
         inp.recrop_attempt >= 1 or reason_u in _CLASS_A2_REASON_CODES or outcome_u in _CLASS_A2_REASON_CODES
         or inp.undo_triggered or inp.hold_followed_by_completion

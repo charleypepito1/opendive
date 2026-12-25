@@ -10,8 +10,12 @@
 //!   Windows, `Ctrl+Space` on Linux by default via `[overlay].global_hotkey`; `Cmd+D`/`Ctrl+D`
 //!   stays scoped strictly to `hud-pill` frontend focus and is NEVER registered globally).
 
+pub mod capture_macos;
 pub mod capture_win;
+pub mod dxgi_diff_win;
 mod hotkey_util;
+pub mod hud_pos;
+pub mod job_win;
 pub mod native_rpc_win;
 pub mod ocr_win;
 pub mod panel_macos;
@@ -27,10 +31,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize,
-    RunEvent,
-};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -62,10 +63,9 @@ pub const GLOBAL_HOTKEY_CONFLICT_EVENT: &str = "hotkey-conflict";
 pub const HUD_ESCAPE_EVENT: &str = "hud-escape";
 
 const PTT_HOLD_THRESHOLD_MS: u128 = 250;
+pub const HOTKEY_STALE_MS: u128 = 15_000;
 const HUD_PILL_WIDTH: f64 = 160.0;
 const HUD_PILL_HEIGHT: f64 = 28.0;
-#[cfg(not(target_os = "macos"))]
-const HUD_PILL_BOTTOM_MARGIN: f64 = 56.0;
 
 /// Managed state storing any startup global hotkey registration conflict payload.
 #[derive(Default)]
@@ -87,7 +87,8 @@ pub mod commands {
 
     use crate::native_rpc_win::{NativeRpcHandshake, NativeRpcState};
     use crate::panel_macos::{
-        hide_hud_panel, set_hud_panel_focus, show_hud_panel, HUD_PILL_LABEL, OVERLAY_CANVAS_LABEL,
+        hide_hud_panel, set_hud_panel_clickthrough, set_hud_panel_focus, show_hud_panel,
+        HUD_PILL_LABEL, OVERLAY_CANVAS_LABEL,
     };
     use crate::setup::{
         open_setup_window, run_mic_test, run_pc_scan, start_setup_install as spawn_setup_install,
@@ -143,7 +144,13 @@ pub mod commands {
     #[tauri::command]
     pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> { set_hud_panel_focus(&app, focused) }
     #[tauri::command]
+    pub fn set_hud_clickthrough(app: AppHandle, enabled: bool) -> Result<(), String> { set_hud_panel_clickthrough(&app, enabled) }
+    #[tauri::command]
     pub fn resize_hud_pill(app: AppHandle, width: f64, height: f64) -> Result<(), String> { crate::position_hud_pill(&app, width, height) }
+    #[tauri::command]
+    pub fn set_hud_anchor(app: AppHandle, anchor: String, x: Option<f64>, y: Option<f64>) -> Result<serde_json::Value, String> {
+        crate::hud_pos::set_hud_anchor(&app, anchor, x, y)
+    }
 
     #[tauri::command]
     pub fn set_escape_dismiss(app: AppHandle, active: bool) -> Result<(), String> { crate::set_global_escape_dismiss(&app, active) }
@@ -152,21 +159,13 @@ pub mod commands {
         #[cfg(target_os = "windows")] { return crate::panel_win::set_overlay_canvas_visible_win(&app, visible); }
         #[cfg(not(target_os = "windows"))] { let _ = (app, visible); Ok(()) }
     }
-    #[tauri::command]
-    pub async fn scan_pc_setup(cache_dir: Option<String>) -> Result<serde_json::Value, String> {
-        tauri::async_runtime::spawn_blocking(move || run_pc_scan(cache_dir)).await.map_err(|err| format!("pc scan task failed: {}", err))?
-    }
-    #[tauri::command]
-    pub async fn test_microphone(input_device: Option<String>) -> Result<serde_json::Value, String> {
-        tauri::async_runtime::spawn_blocking(move || run_mic_test(input_device)).await.map_err(|err| format!("mic test task failed: {}", err))?
-    }
-
-    #[tauri::command]
-    pub fn start_setup_install(app: AppHandle, request: SetupInstallRequest) -> Result<(), String> { spawn_setup_install(app, request) }
-    #[tauri::command]
-    pub fn open_setup_wizard(app: AppHandle) -> Result<(), String> { open_setup_window(&app) }
-    #[tauri::command]
-    pub fn open_setup_link(target: String) -> Result<(), String> { crate::setup::open_setup_link(&target) }
+    #[tauri::command] pub async fn scan_pc_setup(cache_dir: Option<String>) -> Result<serde_json::Value, String> { tauri::async_runtime::spawn_blocking(move || run_pc_scan(cache_dir)).await.map_err(|err| format!("pc scan task failed: {}", err))? }
+    #[tauri::command] pub async fn test_microphone(input_device: Option<String>) -> Result<serde_json::Value, String> { tauri::async_runtime::spawn_blocking(move || run_mic_test(input_device)).await.map_err(|err| format!("mic test task failed: {}", err))? }
+    #[tauri::command] pub fn start_setup_install(app: AppHandle, request: SetupInstallRequest) -> Result<(), String> { spawn_setup_install(app, request) }
+    #[tauri::command] pub fn open_setup_wizard(app: AppHandle) -> Result<(), String> { open_setup_window(&app) }
+    #[tauri::command] pub fn open_setup_link(target: String) -> Result<(), String> { crate::setup::open_setup_link(&target) }
+    #[tauri::command] pub async fn get_writing_style() -> Result<serde_json::Value, String> { tauri::async_runtime::spawn_blocking(crate::setup::get_writing_style).await.map_err(|e| format!("style load failed: {}", e))? }
+    #[tauri::command] pub async fn train_writing_style(payload: serde_json::Value) -> Result<serde_json::Value, String> { tauri::async_runtime::spawn_blocking(move || crate::setup::train_writing_style(payload)).await.map_err(|e| format!("style train failed: {}", e))? }
 
     /// Restart the daemon sidecar with newly installed models/config, close Setup, and show HUD.
     /// Fails honestly without closing Setup or emitting `sidecar-restarted` if sidecar restart fails.
@@ -188,9 +187,7 @@ pub mod commands {
 
         let _ = app.emit_to(HUD_PILL_LABEL, "sidecar-restarted", ());
         let _ = app.emit_to(OVERLAY_CANVAS_LABEL, "sidecar-restarted", ());
-        if let Some(win) = app.get_webview_window(SETUP_WINDOW_LABEL) {
-            let _ = win.close();
-        }
+        if let Some(win) = app.get_webview_window(SETUP_WINDOW_LABEL) { let _ = win.close(); }
         let _ = show_hud_panel(&app, true);
         let _ = app.emit_to(HUD_PILL_LABEL, "tray-show-hud", ());
         Ok(())
@@ -198,40 +195,21 @@ pub mod commands {
 }
 
 pub(crate) fn position_hud_pill(app: &AppHandle, width: f64, height: f64) -> Result<(), String> {
-    let hud = app.get_webview_window(HUD_PILL_LABEL).ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
-    let (clamped_w, clamped_h) = (width.clamp(140.0, 600.0), height.clamp(24.0, 360.0));
-    let _ = hud.set_size(LogicalSize::new(clamped_w, clamped_h));
-    if let Ok(Some(monitor)) = app.primary_monitor() {
-        let (size, pos, scale) = (*monitor.size(), *monitor.position(), monitor.scale_factor());
-        let logical_w = (size.width as f64) / scale;
-        let logical_x = ((pos.x as f64) / scale) + ((logical_w - clamped_w) / 2.0).max(0.0);
-        #[cfg(target_os = "macos")]
-        let logical_y = (pos.y as f64) / scale;
-        #[cfg(not(target_os = "macos"))]
-        let logical_y = ((pos.y as f64) / scale) + (((size.height as f64) / scale) - clamped_h - HUD_PILL_BOTTOM_MARGIN).max(0.0);
-        let _ = hud.set_position(LogicalPosition::new(logical_x, logical_y));
-    }
-    Ok(())
+    crate::hud_pos::position_hud_pill(app, width, height).map(|_| ())
 }
 
 fn configure_window_geometry(app: &AppHandle) -> Result<(), String> {
-    let canvas = app
-        .get_webview_window(OVERLAY_CANVAS_LABEL)
+    let canvas = app.get_webview_window(OVERLAY_CANVAS_LABEL)
         .ok_or_else(|| format!("missing window '{}'", OVERLAY_CANVAS_LABEL))?;
-
     // Hard invariant: overlay-canvas is ALWAYS click-through.
-    canvas
-        .set_ignore_cursor_events(true)
+    canvas.set_ignore_cursor_events(true)
         .map_err(|err| format!("failed to lock overlay-canvas click-through: {}", err))?;
-
     if let Ok(Some(monitor)) = app.primary_monitor() {
-        let size = *monitor.size();
-        let pos = *monitor.position();
+        let (size, pos) = (*monitor.size(), *monitor.position());
         let _ = canvas.set_position(PhysicalPosition::new(pos.x, pos.y));
         let _ = canvas.set_size(PhysicalSize::new(size.width, size.height));
     }
-    position_hud_pill(app, HUD_PILL_WIDTH, HUD_PILL_HEIGHT)?;
-    Ok(())
+    position_hud_pill(app, HUD_PILL_WIDTH, HUD_PILL_HEIGHT)
 }
 
 pub(crate) fn resolve_browser_token_dir() -> Option<PathBuf> {
@@ -320,6 +298,9 @@ fn resolve_global_hotkey() -> (String, Shortcut) {
     (GLOBAL_HOTKEY_LABEL.to_string(), default_global_shortcut())
 }
 
+/// Return `true` when no press is latched or a missed `Released` event has gone stale.
+pub fn should_accept_hotkey_press(prev_elapsed_ms: Option<u128>) -> bool { prev_elapsed_ms.map_or(true, |ms| ms >= HOTKEY_STALE_MS) }
+
 fn register_global_hotkey(app: &AppHandle) -> Result<(), (String, String)> {
     let (hotkey_label, shortcut) = resolve_global_hotkey();
     let pressed_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
@@ -328,7 +309,7 @@ fn register_global_hotkey(app: &AppHandle) -> Result<(), (String, String)> {
             match event.state {
                 ShortcutState::Pressed => {
                     if let Ok(mut guard) = pressed_at.lock() {
-                        if guard.is_none() {
+                        if should_accept_hotkey_press(guard.map(|t| t.elapsed().as_millis())) {
                             *guard = Some(Instant::now());
                             let _ = show_hud_panel(app_handle, false);
                             let _ = app_handle.emit_to(HUD_PILL_LABEL, GLOBAL_HOTKEY_EVENT, "pressed");
@@ -380,11 +361,16 @@ fn init_daemon_sidecar(app: &AppHandle) {
 /// Build and run the two-window Tauri v2 application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let Some(_instance_guard) = tray::acquire_single_instance() else {
+        eprintln!("[opendive-overlay] another OpenDive instance is already running; exiting.");
+        return;
+    };
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut builder = tauri::Builder::default()
         .manage(SidecarState::default())
         .manage(NativeRpcState::default())
         .manage(HotkeyConflictState::default())
+        .manage(hud_pos::HudAnchorState::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![])));
 
@@ -395,9 +381,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_ws_handshake, commands::get_native_rpc_handshake, commands::get_hotkey_conflict,
             commands::get_browser_pairing_token, commands::show_hud_pill, commands::hide_hud_pill,
-            commands::set_hud_focus, commands::resize_hud_pill, commands::set_escape_dismiss, commands::set_overlay_visible,
+            commands::set_hud_focus, commands::set_hud_clickthrough, commands::resize_hud_pill, commands::set_hud_anchor, commands::set_escape_dismiss, commands::set_overlay_visible,
             commands::scan_pc_setup, commands::test_microphone, commands::start_setup_install,
-            commands::open_setup_wizard, commands::open_setup_link, commands::finish_setup_and_launch
+            commands::open_setup_wizard, commands::open_setup_link, commands::finish_setup_and_launch, commands::get_writing_style, commands::train_writing_style
         ])
         .setup(|app| {
             let handle = app.handle();
@@ -408,7 +394,8 @@ pub fn run() {
             tray::setup_tray(handle)?;
             crate::panel_macos::request_macos_permissions(false);
             if let Err((hotkey, err)) = register_global_hotkey(handle) {
-                let payload = serde_json::json!({"hotkey": hotkey, "error": err, "fallback": "Win+Alt+Space"});
+                let fb = if cfg!(target_os = "macos") { "Option+Space" } else if cfg!(target_os = "windows") { "Win+Alt+Space" } else { "Ctrl+Space" };
+                let payload = serde_json::json!({"hotkey": hotkey, "error": err, "fallback": fb});
                 eprintln!("[opendive-overlay] global shortcut conflict warning: {}", payload);
                 handle.state::<HotkeyConflictState>().set(payload.clone());
                 let _ = handle.emit_to(HUD_PILL_LABEL, GLOBAL_HOTKEY_CONFLICT_EVENT, payload);
@@ -427,6 +414,10 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            let _ = set_global_escape_dismiss(app_handle, false);
+            hud_pos::stop_follow_cursor_loop(app_handle);
+            tray::teardown_tray(app_handle);
+            crate::capture_macos::shutdown_helper();
             if let Some(rpc) = app_handle.try_state::<NativeRpcState>() { rpc.shutdown(); }
             if let Some(sidecar) = app_handle.try_state::<SidecarState>() { sidecar.shutdown(); }
         }
@@ -442,5 +433,10 @@ mod tests {
         assert!(parse_global_hotkey("Option+Space").is_some() && parse_global_hotkey("Space").is_none());
         let win_sc = parse_global_hotkey("Win+Alt+Space").expect("Win+Alt+Space should parse");
         assert_eq!(win_sc, Shortcut::new(Some(Modifiers::SUPER | Modifiers::ALT), Code::Space));
+    }
+    #[test]
+    fn hotkey_press_recovers_after_stale_release() {
+        assert!(should_accept_hotkey_press(None) && !should_accept_hotkey_press(Some(100)));
+        assert!(!should_accept_hotkey_press(Some(HOTKEY_STALE_MS - 1)) && should_accept_hotkey_press(Some(16_000)));
     }
 }

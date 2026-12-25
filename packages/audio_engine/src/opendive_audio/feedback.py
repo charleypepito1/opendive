@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import os
 import re
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -81,6 +82,36 @@ _DIGRAPH_RULES: tuple[tuple[str, str], ...] = (
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_WORD_TOKEN_RE = re.compile(r"[a-z']+|[.,!?;:\-]+|\s+")
+
+# Exact Misaki American English IPA for Kokoro-82M v1.0 (zero GPL espeak).
+_PHRASE_IPA: dict[str, str] = {
+    "on it.": "\u02c8\u0251n \u026at.",
+    "on it": "\u02c8\u0251n \u026at",
+    "got it.": "\u02c8\u0261\u0251\u027e\u026at.",
+    "got it": "\u02c8\u0261\u0251\u027e\u026at",
+    "sure.": "\u0283\u028a\u0279.",
+    "sure": "\u0283\u028a\u0279",
+    "checking.": "\u02c8\u02a7\u025bk\u026a\u014b.",
+    "checking": "\u02c8\u02a7\u025bk\u026a\u014b",
+    "done.": "d\u028cn.",
+    "done": "d\u028cn",
+    "here you go.": "h\u026a\u0279 ju \u0261O.",
+    "here you go": "h\u026a\u0279 ju \u0261O",
+    "confirm?": "k\u0259n\u02c8f\u025c\u0279m?",
+    "confirm": "k\u0259n\u02c8f\u025c\u0279m",
+}
+
+_WORD_IPA: dict[str, str] = {
+    "okay": "OkA", "ok": "OkA", "yes": "j\u025bs", "no": "nO", "sorry": "\u02c8s\u0251\u0279i",
+    "ready": "\u02c8\u0279\u025bdi", "cancelled": "\u02c8k\u00e6ns\u0259ld", "stopped": "st\u0251pt",
+    "paused": "p\u0254zd", "opening": "\u02c8Op\u0259n\u026a\u014b", "clicking": "\u02c8kl\u026ak\u026a\u014b",
+    "scrolling": "\u02c8sk\u0279Ol\u026a\u014b", "please": "pli\u02d0z", "you": "ju", "the": "\u00f0\u0259",
+    "to": "tu", "it": "\u026at", "is": "\u026az", "not": "n\u0251t", "here": "h\u026a\u0279",
+    "there": "\u00f0\u025b\u0279", "go": "\u0261O", "on": "\u0251n", "got": "\u0261\u0251t",
+    "sure": "\u0283\u028a\u0279", "done": "d\u028cn", "checking": "\u02c8\u02a7\u025bk\u026a\u014b",
+    "confirm": "k\u0259n\u02c8f\u025c\u0279m",
+}
 
 
 class OnnxSessionProtocol(Protocol):
@@ -154,16 +185,31 @@ def earcon_cache_bytes() -> int:
     return sum(arr.nbytes for arr in _EARCON_CACHE.values())
 
 
+def _phonemize_fallback_word(word: str) -> str:
+    phonemic = word.replace("'", "")
+    for src, dst in _DIGRAPH_RULES:
+        phonemic = phonemic.replace(src, dst)
+    return phonemic.replace("g", "\u0261").replace("r", "\u0279")
+
+
 def text_to_tokens(text: str, *, max_tokens: int = MAX_KOKORO_TOKENS) -> np.ndarray:
     """Convert text to Kokoro-82M v1.0 `int64` token IDs of shape `(1, seq_len)`."""
     cleaned = _WHITESPACE_RE.sub(" ", text.strip()).lower()
     if not cleaned:
         return np.array([[0, 0]], dtype=np.int64)
 
-    phonemic = cleaned.replace("-", " ").replace("'", "")
-    for src, dst in _DIGRAPH_RULES:
-        phonemic = phonemic.replace(src, dst)
-    phonemic = phonemic.replace("g", "\u0261").replace("r", "\u0279")
+    if cleaned in _PHRASE_IPA:
+        phonemic = _PHRASE_IPA[cleaned]
+    else:
+        parts: list[str] = []
+        for piece in _WORD_TOKEN_RE.findall(cleaned):
+            if piece in _WORD_IPA:
+                parts.append(_WORD_IPA[piece])
+            elif piece.isalpha() or "'" in piece:
+                parts.append(_phonemize_fallback_word(piece))
+            else:
+                parts.append(" " if piece == "-" else piece)
+        phonemic = "".join(parts)
 
     ids: list[int] = []
     for ch in phonemic:
@@ -283,6 +329,7 @@ class LazyKokoroTts:
         self._voices_loader: VoicesLoader = voices_loader or _default_voices_loader
         self._clock: Callable[[], float] = clock or time.monotonic
 
+        self._lock = threading.Lock()
         self._session: OnnxSessionProtocol | None = None
         self._voices: Mapping[str, np.ndarray] | None = None
         self.last_used_monotonic: float | None = None
@@ -291,9 +338,10 @@ class LazyKokoroTts:
 
     @property
     def is_loaded(self) -> bool:
-        return self._session is not None and self._voices is not None
+        with self._lock:
+            return self._session is not None and self._voices is not None
 
-    def _ensure_loaded(self) -> tuple[OnnxSessionProtocol, Mapping[str, np.ndarray]]:
+    def _ensure_loaded_locked(self) -> tuple[OnnxSessionProtocol, Mapping[str, np.ndarray]]:
         if self._session is None or self._voices is None:
             session = self._session_factory(self.model_path, self._cfg)
             voices = self._voices_loader(self.voices_path)
@@ -303,6 +351,10 @@ class LazyKokoroTts:
             self._voices = voices
             self.load_count += 1
         return self._session, self._voices
+
+    def _ensure_loaded(self) -> tuple[OnnxSessionProtocol, Mapping[str, np.ndarray]]:
+        with self._lock:
+            return self._ensure_loaded_locked()
 
     def synthesize(
         self,
@@ -315,29 +367,29 @@ class LazyKokoroTts:
         """Lazy-load Kokoro int8 ONNX, synthesize 24 kHz float32, and return 16 kHz int16."""
         if speed <= 0.0:
             raise ValueError(f"speed must be positive, got {speed}")
-        session, voices = self._ensure_loaded()
-        tokens = text_to_tokens(text)
-        inner_len = max(0, int(tokens.shape[1]) - 2)
+        with self._lock:
+            session, voices = self._ensure_loaded_locked()
+            tokens = text_to_tokens(text)
+            inner_len = max(0, int(tokens.shape[1]) - 2)
 
-        voice_key = voice or self.default_voice
-        voice_table = voices[voice_key] if voice_key in voices else next(iter(voices.values()))
-        style = _select_style_vector(voice_table, inner_len)
-        speed_arr = np.array([float(speed)], dtype=np.float32)
+            voice_key = voice or self.default_voice
+            voice_table = voices[voice_key] if voice_key in voices else next(iter(voices.values()))
+            style = _select_style_vector(voice_table, inner_len)
+            speed_arr = np.array([float(speed)], dtype=np.float32)
 
-        outputs = session.run(None, {"tokens": tokens, "style": style, "speed": speed_arr})
-        if not outputs:
-            raise RuntimeError("Kokoro ONNX session returned no output tensors")
-        audio_24k = np.asarray(outputs[0], dtype=np.float32)
-        self.last_used_monotonic = self._clock()
+            outputs = session.run(None, {"tokens": tokens, "style": style, "speed": speed_arr})
+            if not outputs:
+                raise RuntimeError("Kokoro ONNX session returned no output tensors")
+            audio_24k = np.asarray(outputs[0], dtype=np.float32)
+            self.last_used_monotonic = self._clock()
         return resample_24k_to_16k_int16(
             audio_24k,
             src_rate=KOKORO_SAMPLE_RATE,
             dst_rate=sample_rate,
         )
 
-    def unload(self) -> bool:
-        """Release ONNX session & voices and force GC to reclaim arena-free heap memory."""
-        if not self.is_loaded:
+    def _unload_locked(self) -> bool:
+        if self._session is None and self._voices is None:
             return False
         session = self._session
         voices = self._voices
@@ -348,11 +400,17 @@ class LazyKokoroTts:
         self.unload_count += 1
         return True
 
+    def unload(self) -> bool:
+        """Release ONNX session & voices and force GC to reclaim arena-free heap memory."""
+        with self._lock:
+            return self._unload_locked()
+
     def unload_if_idle(self, now: float | None = None) -> bool:
         """Unload Kokoro if idle for at least `idle_timeout_s` seconds (default 60 s)."""
-        if not self.is_loaded or self.last_used_monotonic is None:
+        with self._lock:
+            if self._session is None or self._voices is None or self.last_used_monotonic is None:
+                return False
+            current = self._clock() if now is None else now
+            if (current - self.last_used_monotonic) >= self.idle_timeout_s:
+                return self._unload_locked()
             return False
-        current = self._clock() if now is None else now
-        if (current - self.last_used_monotonic) >= self.idle_timeout_s:
-            return self.unload()
-        return False

@@ -52,7 +52,7 @@ class _FakeAdapter:
         return AdapterResult(ok=True, code="ok", message=f"Focused {query}")
 
     def list_open_windows(self) -> list[str]:
-        return ["Brave Browser", "OBS Studio — Already Running", "NVIDIA GeForce NOW"]
+        return ["Brave Browser", "OBS Studio - Already Running", "NVIDIA GeForce NOW"]
 
 
 class _SpyVisualPlanner:
@@ -89,7 +89,7 @@ def test_direct_hit_clicks_obs_cancel_with_zero_vlm_calls() -> None:
     gbuf = DesktopGBuffer()
     gbuf.update_from_sources(
         app_id="obs64.exe",
-        window_title="OBS Studio — Already Running",
+        window_title="OBS Studio - Already Running",
         ocr_elements=[
             OcrElement(text="Launch Anyway", x=420, y=420, width=130, height=32),
             OcrElement(text="Cancel", x=590, y=420, width=80, height=32),
@@ -146,10 +146,10 @@ def test_direct_hit_cross_app_focuses_obs_before_clicking() -> None:
     gbuf = DesktopGBuffer()
     gbuf.update_from_sources(
         app_id="brave.exe",
-        window_title="Brave — YouTube",
+        window_title="Brave - YouTube",
         ocr_elements=[OcrElement(text="Open", x=100, y=100, width=60, height=24)],
     )
-    adapter = _FakeAdapter(active_app="brave.exe", active_title="Brave — YouTube")
+    adapter = _FakeAdapter(active_app="brave.exe", active_title="Brave - YouTube")
     recorded_clicks: list[_FakeClick] = []
 
     def _refresh(p: ContextProbe) -> Any:
@@ -165,7 +165,7 @@ def test_direct_hit_cross_app_focuses_obs_before_clicking() -> None:
     res, _ = asyncio.run(
         try_direct_hit_stage(
             "click Launch Anyway on OBS",
-            ContextProbe(utterance="click Launch Anyway on OBS", active_app="brave.exe", active_window_title="Brave — YouTube"),
+            ContextProbe(utterance="click Launch Anyway on OBS", active_app="brave.exe", active_window_title="Brave - YouTube"),
             gbuffer=gbuf, resolver=DirectHitResolver(), config=OpenDiveConfig(),
             adapter=adapter, click_fn=_click, refresh_fn=_refresh,  # type: ignore[arg-type]
         )

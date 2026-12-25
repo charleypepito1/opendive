@@ -94,7 +94,9 @@ def build_gemini_vision_payload(
         gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
     elif is_gemini_next_gen_model(model):
         gen_cfg["maxOutputTokens"] = max(1024, int(max_output_tokens))
-        gen_cfg["thinkingConfig"] = {"thinkingLevel": "minimal"}
+        # Gemini 3.6/3.7/3.8 reject 'minimal' with HTTP 400; gemini-helium is both faster (~2.1s) and smarter on 'low'.
+        level = "low" if any(tok in low for tok in ("helium", "gemini-3.6", "gemini-3.7", "gemini-3.8")) else "minimal"
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": level}
         res_key = "low" if compact_dialog else media_resolution.strip().lower()
         gen_cfg["mediaResolution"] = _MEDIA_RES_MAP.get(res_key, "MEDIA_RESOLUTION_MEDIUM")
     else:
@@ -333,6 +335,9 @@ def coerce_som_visual_step(
         out.setdefault("action", "click")
         out["x"], out["y"] = float(xy[0]), float(xy[1])
         out.setdefault("label", str(out.pop("l", None) or "target"))
+    if "end_xy" in out and isinstance(out["end_xy"], (list, tuple)) and len(out["end_xy"]) >= 2:
+        exy = out.pop("end_xy")
+        out["end_x"], out["end_y"] = float(exy[0]), float(exy[1])
     return out
 
 

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, Literal
 
 from opendive_os import (
     AdapterResult,
@@ -17,7 +21,7 @@ from opendive_os import (
 )
 from opendive_protocol.actions import ActionKind, ActionPlan, MacrosFile, PlannedStep
 from opendive_protocol.config import OpenDiveConfig, load_config, load_macros
-from opendive_protocol.events import TriggerSource
+from opendive_protocol.events import OverlayHighlightEvent, ScreenRect, TriggerSource
 from opendive_router import (
     looks_like_app_launch,
     match_fastpath,
@@ -58,6 +62,82 @@ _WINDOW_ALIASES: dict[str, WindowCommand] = {
     "tile_right": WindowCommand.TILE_RIGHT,
     "close": WindowCommand.CLOSE,
 }
+
+_DEFAULT_VIEWPORT_RECT = ScreenRect(x=0.0, y=0.0, width=1280.0, height=800.0)
+_DEFAULT_TYPE_RECT = ScreenRect(x=440.0, y=340.0, width=400.0, height=36.0)
+_KineticStyle = Literal["scroll_down", "scroll_up", "slow_scroll", "window_manage", "focus", "type"]
+
+_BASE_SHORTCUTS: dict[str, str] = {
+    "next_tab": "ctrl+tab", "prev_tab": "ctrl+shift+tab",
+    "zoom_in": "ctrl++", "zoom_out": "ctrl+-", "zoom_reset": "ctrl+0",
+    "new_tab": "ctrl+t", "close_tab": "ctrl+w", "reopen_tab": "ctrl+shift+t",
+    "browser_back": "alt+left", "browser_forward": "alt+right",
+    "browser_reload": "ctrl+r", "browser_find": "ctrl+f",
+    "undo": "ctrl+z", "copy": "ctrl+c", "scroll_top": "home", "scroll_bottom": "end",
+}
+_MACOS_SHORTCUT_OVERRIDES: dict[str, str] = {
+    "new_tab": "cmd+t", "close_tab": "cmd+w", "reopen_tab": "cmd+shift+t",
+    "browser_back": "cmd+[", "browser_forward": "cmd+]",
+    "browser_reload": "cmd+r", "browser_find": "cmd+f",
+    "undo": "cmd+z", "copy": "cmd+c",
+    "zoom_in": "cmd++", "zoom_out": "cmd+-", "zoom_reset": "cmd+0",
+}
+
+
+def resolve_platform_shortcut(command: str) -> str:
+    """Resolve a viewport/browser shortcut command to the platform-appropriate hotkey chord."""
+    key = command.strip().lower()
+    if sys.platform == "darwin" and key in _MACOS_SHORTCUT_OVERRIDES:
+        return _MACOS_SHORTCUT_OVERRIDES[key]
+    return _BASE_SHORTCUTS.get(key, key)
+
+
+def _emit_step_animation(
+    step: PlannedStep, *, step_idx: int, total_steps: int, emit: Callable[[Any], None] | None
+) -> None:
+    """Emit a Zero-Blue Bone Plate kinetic overlay cue for Tier-0 / Tier-1.5 fast-path steps."""
+    if emit is None:
+        return
+    style: _KineticStyle | None = None
+    label = step.target or step.summary
+    bounds = step.target_bounds or _DEFAULT_VIEWPORT_RECT
+
+    if step.kind == ActionKind.OPEN_APP:
+        style, label = "focus", str(step.params.get("app_name") or step.target or "Open")
+    elif step.kind == ActionKind.FOCUS_WINDOW:
+        style = "focus"
+        label = str(step.params.get("tab_query") or step.params.get("app_name") or step.target or "Focus")
+    elif step.kind == ActionKind.DICTATE_TEXT:
+        style, label, bounds = "type", "Type", step.target_bounds or _DEFAULT_TYPE_RECT
+    elif step.kind == ActionKind.WINDOW_MANAGE:
+        raw_cmd = str(step.params.get("command") or step.target).strip().lower()
+        if raw_cmd == "scroll":
+            direction = str(step.params.get("direction") or step.target or "down").strip().lower()
+            style, label = ("scroll_up" if direction == "up" else "scroll_down"), f"Scroll {direction}"
+        elif raw_cmd == "slow_scroll":
+            direction = str(step.params.get("direction") or step.target or "down").strip().lower()
+            style, label = "slow_scroll", f"Slow-scroll {direction}"
+        elif raw_cmd == "scroll_top":
+            style, label = "scroll_up", "Scroll up"
+        elif raw_cmd == "scroll_bottom":
+            style, label = "scroll_down", "Scroll down"
+        elif raw_cmd in _WINDOW_ALIASES:
+            style = "focus" if _WINDOW_ALIASES[raw_cmd] == WindowCommand.FOCUS else "window_manage"
+            label = raw_cmd
+
+    if style is None:
+        return
+    with contextlib.suppress(Exception):
+        emit(
+            OverlayHighlightEvent(
+                target_id=f"tier0-{style}-{step_idx}",
+                bounds=bounds,
+                label=label,
+                step_index=step_idx,
+                total_steps=max(1, total_steps),
+                style=style,
+            )
+        )
 
 
 def _execute_step(step: PlannedStep, adapter: OSAdapter) -> AdapterResult:
@@ -118,36 +198,22 @@ def _execute_step(step: PlannedStep, adapter: OSAdapter) -> AdapterResult:
             direction = str(step.params.get("direction") or step.target or "down")
             raw_amt = step.params.get("amount", 960)
             amt = int(raw_amt) if isinstance(raw_amt, (int, float)) else 960
-            return scroll_with_focus_restore(direction, amt)
+            region_raw = step.params.get("region")
+            region = str(region_raw) if isinstance(region_raw, str) and region_raw.strip() else None
+            return scroll_with_focus_restore(direction, amt, region=region) if region else scroll_with_focus_restore(direction, amt)
         if raw_cmd == "slow_scroll":
             from opendive_os.native_actions import slow_scroll
 
             direction = str(step.params.get("direction") or step.target or "down")
             raw_steps = step.params.get("steps", 12)
             steps = int(raw_steps) if isinstance(raw_steps, (int, float)) else 12
-            return slow_scroll(direction, steps=steps)
-        combo_map = {
-            "next_tab": "ctrl+tab",
-            "prev_tab": "ctrl+shift+tab",
-            "zoom_in": "ctrl++",
-            "zoom_out": "ctrl+-",
-            "zoom_reset": "ctrl+0",
-            "new_tab": "ctrl+t",
-            "close_tab": "ctrl+w",
-            "reopen_tab": "ctrl+shift+t",
-            "browser_back": "alt+left",
-            "browser_forward": "alt+right",
-            "browser_reload": "ctrl+r",
-            "browser_find": "ctrl+f",
-            "undo": "ctrl+z",
-            "copy": "ctrl+c",
-            "scroll_top": "home",
-            "scroll_bottom": "end",
-        }
-        if raw_cmd in combo_map:
+            region_raw = step.params.get("region")
+            region = str(region_raw) if isinstance(region_raw, str) and region_raw.strip() else None
+            return slow_scroll(direction, steps=steps, region=region) if region else slow_scroll(direction, steps=steps)
+        if raw_cmd in _BASE_SHORTCUTS:
             from opendive_os.native_actions import press_hotkey
 
-            return press_hotkey(combo_map[raw_cmd])
+            return press_hotkey(resolve_platform_shortcut(raw_cmd))
         win_cmd = _WINDOW_ALIASES.get(raw_cmd)
         if win_cmd is None:
             return AdapterResult(
@@ -190,6 +256,9 @@ def execute_plan(
     plan: ActionPlan,
     adapter: OSAdapter | None,
     dry_run: bool = False,
+    *,
+    on_event: Callable[[Any], None] | None = None,
+    emit: Callable[[Any], None] | None = None,
 ) -> AdapterResult:
     """Execute a Tier-0/1/1.5 ``ActionPlan`` via ``OSAdapter`` (no-op when ``dry_run=True``)."""
     if dry_run:
@@ -224,8 +293,11 @@ def execute_plan(
             message="An OSAdapter instance is required when dry_run=False",
         )
 
+    sink = emit or on_event
     last_result = AdapterResult(ok=True, code="ok", message=plan.summary)
-    for step in plan.steps:
+    total = len(plan.steps)
+    for idx, step in enumerate(plan.steps, start=1):
+        _emit_step_animation(step, step_idx=idx, total_steps=total, emit=sink)
         last_result = _execute_step(step, adapter)
         if not last_result.ok:
             return last_result
@@ -276,6 +348,8 @@ def run_exec(
     macros_path: Path | None = None,
     config_path: Path | None = None,
     adapter: OSAdapter | None = None,
+    on_event: Callable[[Any], None] | None = None,
+    emit: Callable[[Any], None] | None = None,
 ) -> tuple[int, str]:
     """Route and execute a single utterance through Tier-0 / Tier-1.5 fast-paths."""
     t0 = time.perf_counter()
@@ -332,7 +406,7 @@ def run_exec(
     if not dry_run and resolved_adapter is None:
         resolved_adapter = get_os_adapter()
 
-    result = execute_plan(plan, resolved_adapter, dry_run=dry_run)
+    result = execute_plan(plan, resolved_adapter, dry_run=dry_run, on_event=on_event, emit=emit)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
     if as_json:
@@ -354,4 +428,4 @@ def run_exec(
     return (EXIT_OK if result.ok else EXIT_ERROR), line
 
 
-__all__ = ["EXIT_ERROR", "EXIT_ESCALATE_SYSTEM1", "EXIT_OK", "execute_plan", "run_exec"]
+__all__ = ["EXIT_ERROR", "EXIT_ESCALATE_SYSTEM1", "EXIT_OK", "execute_plan", "resolve_platform_shortcut", "run_exec"]

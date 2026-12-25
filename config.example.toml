@@ -2,10 +2,10 @@
 # Copy to ~/.config/opendive/config.toml (or pass --config <path>).
 #
 # Hardware-aware deployment profiles:
-#   - "free_hybrid"  (Profile A — $0/mo, default on 8 GB hosts: local CPU audio + Cloudflare Clef + Groq/OpenRouter free)
-#   - "paid_hybrid"  (Profile B — ~$4-6/mo: Cloudflare/TypeSafe Jev + no-training Flash-Lite / DeepSeek)
-#   - "local_8gb"    (Profile C-Lite — $0/mo air-gapped 8 GB: Kev-4B Q4 + Qwen3.5-4B + Qwen3-VL-2B)
-#   - "local_16gb"   (Profile C-Full — $0/mo air-gapped 16+ GB: Clef-flash Q8 + Gemma 4 E4B + Qwen3-VL-4B)
+#   - "free_hybrid"  (Profile A - $0/mo, default on 8 GB hosts: local CPU audio + Cloudflare Clef + Groq/OpenRouter free)
+#   - "paid_hybrid"  (Profile B - ~$4-6/mo: Cloudflare/TypeSafe Jev + no-training Flash-Lite / DeepSeek)
+#   - "local_8gb"    (Profile C-Lite - $0/mo air-gapped 8 GB: Kev-4B Q4 + Qwen3.5-4B + Qwen3-VL-2B)
+#   - "local_16gb"   (Profile C-Full - $0/mo air-gapped 16+ GB: Clef-flash Q8 + Gemma 4 E4B + Qwen3-VL-4B)
 
 profile = "free_hybrid"
 macros_path = "macros.toml"
@@ -126,7 +126,9 @@ frontier_burst_strikes = 2
 # Loopback-only authenticated WebSocket IPC (port=0 picks an ephemeral port)
 ws_host = "127.0.0.1"
 ws_port = 0
-global_hotkey = "Ctrl+Space"
-type_toggle_hotkey = "Cmd+D"
+# Leave global_hotkey commented out to use OS-safe defaults:
+#   macOS: Option+Space | Windows: Win+Alt+Space | Linux: Ctrl+Space
+# global_hotkey = "Option+Space"
+# type_toggle_hotkey = "Cmd+D"
 enable_nspanel = true
 highlight_ttl_ms = 3000

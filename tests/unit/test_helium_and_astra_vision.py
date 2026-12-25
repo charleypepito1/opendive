@@ -51,7 +51,7 @@ def test_gemini_helium_single_and_multiframe_payloads() -> None:
         "gemini-helium", "sys", "click play", _sample_jpeg(), media_resolution="medium"
     )
     gen = single["generationConfig"]
-    assert gen["thinkingConfig"] == {"thinkingLevel": "minimal"}
+    assert gen["thinkingConfig"] == {"thinkingLevel": "low"}
     assert "thinkingBudget" not in gen["thinkingConfig"]
     assert "temperature" not in gen
     assert gen["mediaResolution"] == "MEDIA_RESOLUTION_MEDIUM"
@@ -138,7 +138,7 @@ async def test_visual_planner_sends_helium_minimal_and_astra_low_effort() -> Non
     finally:
         await gem_client.close()
     assert out.model == "gemini-helium" and out.step.action == "done"
-    assert seen[0]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
+    assert seen[0]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
     assert "temperature" not in seen[0]["generationConfig"]
 
     oai_bodies: list[dict[str, Any]] = []

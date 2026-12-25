@@ -60,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     doc_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
     doc_p.add_argument("--ping", action="store_true", help="Probe local Ollama/LM Studio and 1x1 PNG vision support.")
-    doc_p.add_argument("--fix", action="store_true", help="Auto-install missing Switchboard-grade whisper.cpp (large-v3-turbo) and report remaining setup steps.")
+    doc_p.add_argument("--fix", action="store_true", help="Auto-install hardware-matched local whisper.cpp STT model and report remaining setup steps.")
     doc_p.add_argument("--config", type=Path, default=None, help="Path to config.toml.")
 
     mcp_p = subparsers.add_parser(
@@ -144,8 +144,10 @@ def build_parser() -> argparse.ArgumentParser:
     setup_p.add_argument("--cache-dir", type=Path, default=None, help="Override model cache directory.")
 
     from opendive_daemon.skills_cli import register_skills_subparser
+    from opendive_daemon.writing_style import register_style_subparser
 
     register_skills_subparser(subparsers)
+    register_style_subparser(subparsers)
     return parser
 
 
@@ -398,7 +400,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 return EXIT_OK
             except Exception as exc:
-                print(_json.dumps({"type": "error", "message": str(exc)}), flush=True)
+                from opendive_router.structured_router import scrub_secrets
+
+                print(_json.dumps({"type": "error", "message": scrub_secrets(str(exc))}), flush=True)
                 return EXIT_ERROR
 
         report = scan_pc(config_path=args.config, cache_dir=args.cache_dir)
@@ -412,6 +416,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         from opendive_daemon.skills_cli import run_skills_cli
 
         return run_skills_cli(args)
+
+    if args.command == "style":
+        from opendive_daemon.writing_style import run_style_cli
+
+        return run_style_cli(args)
 
     parser.print_help()
     return EXIT_ERROR

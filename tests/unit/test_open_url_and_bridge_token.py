@@ -24,7 +24,7 @@ from opendive_router.parametric_fastpath import match_parametric
         ("openyoutube.com", "https://www.youtube.com"),
         ("open linear.app", "https://linear.app"),
         ("go to docs.rs", None),
-        ("go to github.com/charleypepito1/opendive", "https://github.com/charleypepito1/opendive"),
+        ("go to github.com/opendive/opendive", "https://github.com/opendive/opendive"),
     ],
 )
 def test_parametric_fastpath_opens_x_glued_and_generic_domains(

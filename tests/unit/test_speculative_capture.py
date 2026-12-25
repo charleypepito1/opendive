@@ -260,7 +260,7 @@ async def test_post_click_settle_sleeps_420ms_when_step_delay_positive(
         "go back to YouTube home", ContextProbe(utterance="go back to YouTube home", active_app="Chrome"), max_steps=3,
     )
     assert res.status == "ok"
-    assert sleeps == [0.42]
+    assert sleeps == [0.18]
 
 
 def test_headless_capture_trigger_context_prefetches_and_on_abort_clears(

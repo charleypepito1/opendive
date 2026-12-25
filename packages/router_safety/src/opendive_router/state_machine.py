@@ -2,7 +2,7 @@
 
 Enforces every legal transition in the SPEC §2.2 state diagram and guarantees
 that Red actions can NEVER reach ``EXECUTING`` via direct ``ROUTING -> EXECUTING``
-or Yellow timer expiry — ONLY via explicit ``human_approved=True`` from
+or Yellow timer expiry - ONLY via explicit ``human_approved=True`` from
 ``AWAITING_CONFIRM``.
 """
 

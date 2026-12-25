@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import io
 import threading
@@ -46,18 +47,30 @@ class PrefetchedVisualFrame:
     from_ring: bool = False
 
 
-def capture_via_win_rpc(
+class CapturePermissionError(RuntimeError):
+    """A privacy or OS denial must never trigger a broader capture backend."""
+
+
+def capture_via_win_rpc_checked(
     rpc: WinNativeRpcClient | None,
     config: OpenDiveConfig,
 ) -> CapturedWindow | None:
-    """Capture the foreground window via Windows native WGC RPC when available."""
+    """Return None on an unavailable RPC, but propagate explicit capture denials."""
     if rpc is None:
         return None
-    with contextlib.suppress(Exception):
+    try:
         res = rpc.capture_window(
             max_dim=config.vision.jpeg_max_edge,
             jpeg_quality=config.vision.jpeg_quality / 100.0,
         )
+        reason = getattr(res, "reason_code", None)
+        if reason in {
+            "PERM_DENIED", "no_permission", "blindfold_blocked", "ram_only_required",
+            "unauthorized", "forbidden_host", "macos_screen_recording_permission_off",
+        }:
+            raise CapturePermissionError(reason)
+        if not res.ok and getattr(res, "error", None) == "macos_screen_recording_permission_off":
+            raise CapturePermissionError("no_permission")
         if not res.ok or not res.jpeg_bytes:
             return None
         with Image.open(io.BytesIO(res.jpeg_bytes)) as loaded:
@@ -83,7 +96,17 @@ def capture_via_win_rpc(
             )
         )
         return CapturedWindow(image=rgb_img, window_bounds=bounds, backend="rust_wgc")
-    return None
+    except CapturePermissionError:
+        raise
+    except PermissionError as exc:
+        raise CapturePermissionError("no_permission") from exc
+    except Exception:
+        return None
+
+
+# Existing callers use `capture_via_win_rpc(...) or fallback()`. Denials must
+# short-circuit those expressions too, even before callers adopt the explicit name.
+capture_via_win_rpc = capture_via_win_rpc_checked
 
 
 def _run_lazy_grounding(
@@ -213,6 +236,7 @@ class SpeculativeCaptureBuffer:
         self._lock = threading.Lock()
         self._generation = 0
         self._frame: PrefetchedVisualFrame | None = None
+        self._denial: str | None = None
         self._done_event: threading.Event | None = None
 
     def _select_fresh_ring_entry(self, config: OpenDiveConfig, app_name: str) -> KeyframeEntry | None:
@@ -251,6 +275,7 @@ class SpeculativeCaptureBuffer:
             self._generation += 1
             gen = self._generation
             self._frame = None
+            self._denial = None
             self._done_event = done
 
         def _worker() -> None:
@@ -267,16 +292,9 @@ class SpeculativeCaptureBuffer:
                     )
                 else:
                     captured = capture_fn()
-                    if self.keyframe_ring is not None:
-                        b = captured.window_bounds
-                        with contextlib.suppress(Exception):
-                            self.keyframe_ring.push_live(
-                                captured.image,
-                                trigger_event="speech_onset",
-                                app_id=app_name,
-                                logical_bounds=(b.x, b.y, b.width, b.height),
-                                timestamp=self._clock(),
-                            )
+                    with self._lock:
+                        if self._generation != gen:
+                            return
                     prepared = prepare_visual_frame(
                         captured,
                         config,
@@ -287,9 +305,29 @@ class SpeculativeCaptureBuffer:
                         from_ring=False,
                         clock=self._clock,
                     )
+                    with self._lock:
+                        if self._generation != gen:
+                            return
+                        if self.keyframe_ring is not None:
+                            b = prepared.captured.window_bounds
+                            with contextlib.suppress(Exception):
+                                self.keyframe_ring.push_live(
+                                    prepared.base_img,
+                                    trigger_event="speech_onset",
+                                    app_id=app_name,
+                                    logical_bounds=(b.x, b.y, b.width, b.height),
+                                    timestamp=prepared.captured_at,
+                                )
+                        self._frame = prepared
+                    return
+                with self._lock:
+                    if self._generation != gen:
+                        return
+                    self._frame = prepared
+            except CapturePermissionError as exc:
                 with self._lock:
                     if self._generation == gen:
-                        self._frame = prepared
+                        self._denial = str(exc)
             except Exception:
                 pass
             finally:
@@ -309,30 +347,45 @@ class SpeculativeCaptureBuffer:
         if done is not None and not done.is_set() and wait_s > 0.0:
             done.wait(timeout=wait_s)
         with self._lock:
+            if self._done_event is not done:
+                return None
+            if self._denial is not None:
+                raise CapturePermissionError(self._denial)
             frame = self._frame
             self._frame = None
-            if self._done_event is done:
-                self._done_event = None
-                if done is not None and not done.is_set():
-                    self._generation += 1
+            self._done_event = None
+            if done is not None and not done.is_set():
+                self._generation += 1
         if frame is None:
             return None
         if max_age_s <= 0.0 or (self._clock() - frame.captured_at) > max_age_s:
             return None
         return frame
 
+    async def consume_fresh_async(
+        self,
+        *,
+        max_age_s: float = 8.0,
+        wait_s: float = 0.6,
+    ) -> PrefetchedVisualFrame | None:
+        """Non-blocking async wrapper around ``consume_fresh`` so callers never stall the event loop."""
+        return await asyncio.to_thread(self.consume_fresh, max_age_s=max_age_s, wait_s=wait_s)
+
     def clear(self) -> None:
         """Discard any cached or in-flight speculative frame immediately."""
         with self._lock:
             self._generation += 1
             self._frame = None
+            self._denial = None
             self._done_event = None
 
 
 __all__ = [
+    "CapturePermissionError",
     "PrefetchedVisualFrame",
     "SpeculativeCaptureBuffer",
     "capture_via_win_rpc",
+    "capture_via_win_rpc_checked",
     "frame_from_ring_entry",
     "prepare_visual_frame",
 ]

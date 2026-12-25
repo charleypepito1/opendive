@@ -55,7 +55,7 @@ def test_mem_status_all_five_states_in_node(
 ) -> None:
     payload = json.dumps({"type": "visual_memory_status", "status": status, "frame_count": frames, "ram_bytes": ram_bytes, "reason": reason})
     script = _v34_prefix() + f"""
-const memEl = makeEl({{ text: "MEM —", dataset: {{ status: "unknown" }} }});
+const memEl = makeEl({{ text: "MEM -", dataset: {{ status: "unknown" }} }});
 const ctrl = v34.createV34SurfacesController({{ querySelector: (s) => (s === "#mem-indicator" ? memEl : null) }}, {{}}, globalThis);
 const ok = ctrl.onMemoryStatus({payload});
 console.log(JSON.stringify({{
@@ -74,7 +74,7 @@ console.log(JSON.stringify({{
 
 def test_mem_status_unknown_and_invalid_events_ignored_in_node() -> None:
     script = _v34_prefix() + """
-const memEl = makeEl({ text: "MEM —", dataset: { status: "unknown" }, attrs: { "aria-label": "Visual memory unavailable" } });
+const memEl = makeEl({ text: "MEM -", dataset: { status: "unknown" }, attrs: { "aria-label": "Visual memory unavailable" } });
 const ctrl = v34.createV34SurfacesController({ querySelector: (s) => (s === "#mem-indicator" ? memEl : null) }, {}, globalThis);
 const results = [
   ctrl.onMemoryStatus(null), ctrl.onMemoryStatus(undefined), ctrl.onMemoryStatus({}),
@@ -84,13 +84,13 @@ console.log(JSON.stringify({ results, status: memEl.dataset.status, text: memEl.
 """
     data = _run_node(script)
     assert data["results"] == [False, False, False, False, False, False]
-    assert data["status"] == "unknown" and data["text"] == "MEM —"
+    assert data["status"] == "unknown" and data["text"] == "MEM -"
     assert data["label"] == "Visual memory unavailable" and data["state"] is None
 
 
 def test_mem_status_negative_and_missing_counters_clamped_in_node() -> None:
     script = _v34_prefix() + """
-const memEl = makeEl({ text: "MEM —", dataset: { status: "unknown" } });
+const memEl = makeEl({ text: "MEM -", dataset: { status: "unknown" } });
 const ctrl = v34.createV34SurfacesController({ querySelector: (s) => (s === "#mem-indicator" ? memEl : null) }, {}, globalThis);
 const ok = ctrl.onMemoryStatus({ status: "ready", frame_count: -9, ram_bytes: -2048 });
 console.log(JSON.stringify({ ok, desc: memEl.getAttribute("aria-description"), state: ctrl.getState().memoryStatus }));
@@ -115,7 +115,7 @@ def test_mem_status_xss_safety_forbids_innerhtml_in_node() -> None:
     xss = "<img src=x onerror=alert(1)>"
     script = _v34_prefix() + f"""
 let innerHtmlTouched = false;
-const memEl = makeEl({{ text: "MEM —", dataset: {{ status: "unknown" }} }});
+const memEl = makeEl({{ text: "MEM -", dataset: {{ status: "unknown" }} }});
 Object.defineProperty(memEl, "innerHTML", {{
   set() {{ innerHtmlTouched = true; throw new Error("innerHTML forbidden"); }},
   get() {{ return ""; }},
@@ -187,7 +187,7 @@ console.log(JSON.stringify({{ html: stage.innerHTML, afterPausedPurge, afterRese
     assert strip_match is not None
     strip_html = strip_match.group(1)
     assert strip_html.index('id="mem-indicator"') < strip_html.index('id="bridge-dot"')
-    for attr in ('role="status"', 'aria-live="polite"', 'aria-atomic="true"', 'aria-label="Visual memory unavailable"', 'data-status="unknown"', ">MEM —</span>"):
+    for attr in ('role="status"', 'aria-live="polite"', 'aria-atomic="true"', 'aria-label="Visual memory unavailable"', 'data-status="unknown"', ">MEM -</span>"):
         assert attr in strip_html
 
 

@@ -6,14 +6,22 @@ import concurrent.futures
 import contextlib
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 import opendive_router as _rtr
 from opendive_daemon import context_binding as _cb
+from opendive_daemon import fastpath_guards as _fg
 from opendive_daemon import form_executor as _fe
 from opendive_daemon import headless_dispatch as _hd
+from opendive_daemon import overlay_prefs_voice as _opv
+from opendive_daemon import red_binding as _rb
+from opendive_daemon import repeat_escalation as _re
+from opendive_daemon import self_ui_and_teach as _st
+from opendive_daemon import task_queue as _tq
 from opendive_daemon import v36_runtime_wiring as _v36
+from opendive_daemon import writing_style as _ws
 from opendive_daemon.agent_loop import LiveAgentLoop
 from opendive_daemon.control_plane import ControlPlane, PlanRevisionResult, RevisionSlot
 from opendive_daemon.dispatch_helpers import DispatchOutcome, KeytermTarget, PendingConfirmation
@@ -44,6 +52,7 @@ class PendingQuestion:
     question: str
     options: tuple[str, ...] = ()
     asked_at: float = 0.0
+    mode: str = "clarify"
 
 
 class HeadlessDaemon:
@@ -58,30 +67,35 @@ class HeadlessDaemon:
         input_guard: PhysicalOverrideGuard | None = None, control_plane: ControlPlane | None = None,
         context_binder: _cb.ContextBinder | None = None, keyframe_ring: Any | None = None,
         keyframe_watcher: Any | None = None, learning_runtime: Any | None = None,
+        config_path: Path | None = None,
     ) -> None:
-        self.config, self.macros, self.adapter = config or OpenDiveConfig(), macros or MacrosFile(), adapter
+        self.config, self.macros, self.adapter, self.config_path = config or OpenDiveConfig(), macros or MacrosFile(), adapter, config_path
+        self._on_overlay_prefs_changed: Callable[[Any], Any] | None = None
         self.systemone_client, self.speech_branch = systemone_client, speech_branch
         self.latency_logger = latency_logger or LatencyLogger(None)
         self.execution_mode = execution_mode if execution_mode is not None else (ExecutionMode.DRY_RUN if dry_run else self.config.safety.execution_mode)
         self.dry_run, self.apps, self.on_event = dry_run or self.execution_mode == ExecutionMode.DRY_RUN, list(apps), on_event
         self.agent_loop, self.input_guard = agent_loop, input_guard
         self.keyframe_ring, self.keyframe_watcher, self.learning_runtime, self._last_prepared_turn = keyframe_ring, keyframe_watcher, learning_runtime, None
+        self.repeat_tracker, self.taught_memory = _re.RepeatEscalationTracker(), _st.TaughtMemoryStore(_st.resolve_taught_store_path(self))
+        if self.agent_loop is not None:
+            self.agent_loop.taught_memory = self.taught_memory
         _v36.sync_agent_loop_v36(self.agent_loop, keyframe_ring, keyframe_watcher, learning_runtime)
         self.control_plane, self.context_binder = control_plane or ControlPlane(), context_binder or _cb.ContextBinder()
-        self.fsm = _rtr.DaemonStateMachine()
+        self.fsm, self.action_memory = _rtr.DaemonStateMachine(), _rtr.RecentActionMemory()
         self.pending_confirmation: PendingConfirmation | None = None
         self._pending_question: PendingQuestion | None = None
         self._pending_gated_step: Any | None = None
-        self._pending_approval_id: str | None = None
-        self._active_task_id: str | None = None
-        self._suppress_abort_task_id: str | None = None
+        self._pending_direct_action: Any | None = None
+        self._pending_approval_id = self._active_task_id = self._suppress_abort_task_id = None
         self._active_future: concurrent.futures.Future[Any] | None = None
         self._remaining_steps: list[Any] = []
+        self.recent_actions: list[str] = []
         self._last_trigger_ref: _cb.TriggerContextRef | None = None
         self._last_deictic: _cb.DeicticResolution | None = None
-        self.recent_actions: list[str] = []
-        self.action_memory = _rtr.RecentActionMemory()
         self._armed_trigger: TriggerSource | None = None
+        self.task_queue = _tq.TaskQueue()
+        self._draining_queue = False
 
     def set_mode(
         self, mode: ExecutionMode, *, scoped_app: str | None = None, reason: str = "user_request"
@@ -156,6 +170,10 @@ class HeadlessDaemon:
         if macros is not None:
             self.macros = macros
         terms: list[str] = []
+        if self.adapter is not None and callable(list_wins := getattr(self.adapter, "list_open_windows", None)):
+            with contextlib.suppress(Exception):
+                if isinstance((wins := list_wins()), list):
+                    terms.extend(str(w) for w in wins[:20])
         for app in self.apps:
             terms.extend((app.name, *app.aliases))
         for macro in self.macros.macros:
@@ -192,12 +210,13 @@ class HeadlessDaemon:
     def on_abort(self, reason: str = "abort") -> ev.StateChangedEvent | None:
         """Abort any active non-IDLE state immediately back to ``IDLE``."""
         self._pending_question = None
+        self.task_queue.clear()
         if self.agent_loop is not None and hasattr(self.agent_loop, "speculative_capture"):
             self.agent_loop.speculative_capture.clear()
         if self.fsm.state == DaemonState.IDLE:
             return None
         self.pending_confirmation = None
-        self._pending_gated_step = None
+        self._pending_gated_step = self._pending_direct_action = None
         self._pending_approval_id = None
         self._remaining_steps.clear()
         self._suppress_abort_task_id = self._active_task_id if reason == "hotkey_barge_in" else None
@@ -267,7 +286,7 @@ class HeadlessDaemon:
         if action == "cancel":
             released = self.control_plane.cancel_hold(task_id=task_id, expected_epoch=epoch)
             self.pending_confirmation = None
-            self._pending_gated_step = None
+            self._pending_gated_step = self._pending_direct_action = None
             self._pending_approval_id = None
             self._remaining_steps.clear()
             self._emit(self.fsm.abort(f"hold_cancelled:{task_id}"))
@@ -285,18 +304,11 @@ class HeadlessDaemon:
         if self.pending_confirmation is not None and pending_risk in {RiskTier.RED, RiskTier.YELLOW}:
             assert pending_risk is not None
             pending = self.pending_confirmation
-            new_app = self.control_plane.issue_approval(
-                task_id=task_id, op="confirm_red", target=pending.plan.utterance, risk=pending_risk,
-                scope=pending.probe.active_app or "desktop", pending_change=pending.plan.summary,
-                precondition=pending.decision.reason,
-            )
-            self.pending_confirmation = replace(pending, action_id=new_app.approval_id)
+            new_app = self.control_plane.issue_approval(task_id=task_id, op="confirm_red", target=pending.plan.utterance, risk=pending_risk, scope=pending.probe.active_app or "desktop", pending_change=pending.plan.summary, precondition=pending.decision.reason)
+            new_plan = pending.plan.model_copy(update={"action_id": new_app.approval_id})
+            self.pending_confirmation = _rb.rebind_confirmation(pending, new_app, plan=new_plan, probe=pending.probe, step=self._pending_gated_step, pending_action=self._pending_direct_action)
             self._pending_approval_id = new_app.approval_id
-            self._emit(
-                self.fsm.resume_from_hold(
-                    explicit_user_resume=True, action_id=new_app.approval_id, risk=pending_risk, reason="user_resume_gated"
-                )
-            )
+            self._emit(self.fsm.resume_from_hold(explicit_user_resume=True, action_id=new_app.approval_id, risk=pending_risk, reason="user_resume_gated"))
             self._emit(new_app.to_plan_card_event())
             return DispatchOutcome(status="awaiting_confirm", state=self.fsm.state, action_id=new_app.approval_id, message="resumed_to_confirm")
         self._remaining_steps = list(soft.next_steps)
@@ -313,16 +325,21 @@ class HeadlessDaemon:
         self, task_id: str, epoch: int, slot: RevisionSlot, value: str, *, now_ms: int | None = None
     ) -> PlanRevisionResult:
         """Edit one slot of a pending approval in-place, bumping epoch and emitting updated ``PlanCardEvent``."""
+        if slot == "target" and self._pending_direct_action is not None:
+            raise ValueError("Cannot revise target on a coordinate-bound direct action; cancel and re-issue instead")
+        if slot == "pending_change" and _rtr.is_denied_shell_text(value):
+            raise ValueError("Blocked by DENY_TEXT safety rule")
         rev = self.control_plane.revise_plan(task_id, epoch, slot, value, now_ms=now_ms)
-        if self.pending_confirmation is not None:
-            pending = self.pending_confirmation
-            new_probe = pending.probe.model_copy(update={"active_app": value}) if slot == "scope" else pending.probe
-            new_plan = pending.plan.model_copy(
-                update={"action_id": rev.approval.approval_id, "summary": value if slot == "pending_change" else pending.plan.summary}
-            )
-            self.pending_confirmation = replace(pending, action_id=rev.approval.approval_id, plan=new_plan, probe=new_probe)
         if self._pending_gated_step is not None and slot == "target" and hasattr(self._pending_gated_step, "target_ref"):
             self._pending_gated_step.target_ref = value
+        if self.pending_confirmation is not None:
+            pending = self.pending_confirmation
+            if slot == "pending_change" and self._pending_direct_action is not None:
+                self._pending_direct_action = _ws.apply_revised_visual_text(self._pending_direct_action, value)
+                _ws.learn_from_reply_edit(value, original_draft=pending.plan.summary, active_app=pending.probe.active_app, goal=pending.plan.utterance, blindfolded=pending.decision.blocked_by_blindfold)
+            new_probe = pending.probe.model_copy(update={"active_app": value}) if slot == "scope" else pending.probe
+            new_plan = pending.plan.model_copy(update={"action_id": rev.approval.approval_id, "summary": value if slot == "pending_change" else pending.plan.summary})
+            self.pending_confirmation = _rb.rebind_confirmation(pending, rev.approval, plan=new_plan, probe=new_probe, step=self._pending_gated_step, pending_action=self._pending_direct_action)
         self._pending_approval_id = rev.approval.approval_id
         if self.fsm.state == DaemonState.AWAITING_CONFIRM:
             self.fsm.active_action_id = rev.approval.approval_id
@@ -385,6 +402,12 @@ class HeadlessDaemon:
                 return DispatchOutcome(status="aborted", state=self.fsm.state, tier="dictation")
             return self.handle_dictation(cleaned, stt_ms=stt_ms)
         if self.fsm.state == DaemonState.AWAITING_CONFIRM:
+            if self.pending_confirmation is not None:
+                conf_match = _rtr.evaluate_discourse(cleaned, state=DaemonState.AWAITING_CONFIRM, trigger_source=trigger_source)
+                if conf_match.intent == _rtr.DiscourseIntent.CONFIRM_YES:
+                    return self.confirm_red(self.pending_confirmation.action_id, approved=True)
+                if conf_match.intent == _rtr.DiscourseIntent.CONFIRM_NO:
+                    return self.confirm_red(self.pending_confirmation.action_id, approved=False)
             return DispatchOutcome(status="awaiting_confirm", state=self.fsm.state, action_id=self.fsm.active_action_id, message="Explicit confirmation required before accepting new utterances")
         if self.fsm.state == DaemonState.HELD:
             return DispatchOutcome(status="rejected", state=self.fsm.state, action_id=self.fsm.active_action_id, message="held_by_user")
@@ -399,47 +422,87 @@ class HeadlessDaemon:
             self._armed_trigger = None
             self._emit(self.fsm.begin_routing("utterance_received"))
         elif self.fsm.state == DaemonState.EXECUTING:
+            if (queued_body := _tq.extract_queue_prefix(cleaned)) is not None:
+                pos = self.task_queue.enqueue(queued_body, effective_source)
+                self._emit(ev.StatusUpdateEvent(phase="acting", detail=f"Queued (#{pos}): {queued_body[:52]}"))
+                return DispatchOutcome(status="executed", state=self.fsm.state, tier="queue", message=f"Queued (#{pos}): {queued_body}")
             if self.agent_loop is not None:
                 self.agent_loop.steerer.steering_history.append(cleaned)
                 self.agent_loop.steerer.cancelled_event.set()
             self._emit(self.fsm.steer_mid_task("spoken_steer"))
 
-        if (pq := self._pending_question) is not None:
-            if (time.monotonic() - pq.asked_at) > 90.0:
-                self._pending_question = None
-            else:
-                cancel_plan = _rtr.match_tier0(cleaned, trigger_source=effective_source)
-                self._pending_question = None
-                if not (cancel_plan is not None and cancel_plan.steps and all(s.kind == ActionKind.CANCEL for s in cancel_plan.steps)):
-                    cleaned = f"{pq.original_goal} (Clarification — Assistant asked: {pq.question} | User answered: {cleaned})"
-                    skip_fastpath = True
+        if not self._draining_queue and self._pending_question is None and not skip_fastpath:
+            split_items = _tq.split_queued_tasks(cleaned)
+            if len(split_items) >= 2:
+                cleaned = split_items[0]
+                queued_n = self.task_queue.start_batch(split_items[1:], effective_source)
+                self._emit(ev.StatusUpdateEvent(phase="thinking", detail=f"Queue 1/{queued_n + 1} · {cleaned[:52]}"))
 
         probe = self._build_probe(cleaned, effective_source)
-        self._last_prepared_turn = _v36.prepare_turn_v36(self.learning_runtime, cleaned, probe)
+        t_route = time.perf_counter()
+        if not skip_fastpath and getattr(self._pending_question, "mode", None) != "teach":
+            if (pref_out := _opv.try_dispatch_overlay_pref(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
+                return pref_out
+            if (style_msg := _ws.try_apply_voice_style_rule(cleaned)) is not None:
+                self._emit(self.fsm.complete("style_rule_saved"))
+                self._emit(ev.ActionResultEvent(action_id=f"style-{int(time.time() * 1000)}", status="ok", message=style_msg, tier=ExecutionTier.TIER0, latency_ms=max(0.0, (time.perf_counter() - started) * 1000.0)))
+                return DispatchOutcome(status="executed", state=self.fsm.state, tier="tier0", message=style_msg, total_ms=(time.perf_counter() - started) * 1000.0)
+        if (pq := self._pending_question) is not None:
+            self._pending_question = None
+            if (time.monotonic() - pq.asked_at) <= 90.0:
+                cancel_plan = _rtr.match_tier0(cleaned, trigger_source=effective_source)
+                if not (cancel_plan is not None and cancel_plan.steps and all(s.kind == ActionKind.CANCEL for s in cancel_plan.steps)):
+                    pq_out, cleaned, skip_fastpath = _st.resolve_pending_question_reply(self, pq, cleaned, probe, stt_ms=stt_ms, started=started)
+                    if pq_out is not None:
+                        return pq_out
+        orig_cleaned = cleaned
+        cleaned, skip_fastpath = _re.apply_repeat_precheck(self.repeat_tracker, cleaned, probe, skip_fastpath=skip_fastpath, has_agent_loop=self.agent_loop is not None, learning_runtime=self.learning_runtime, emit=self._emit, config=self.config)
+        self._last_prepared_turn = _v36.prepare_turn_v36(self.learning_runtime, orig_cleaned, probe)
         t_route = time.perf_counter()
         out: DispatchOutcome
         if not skip_fastpath and (why_out := _hd.dispatch_whyline_query(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
             out = why_out
-        elif not skip_fastpath and (plan := self.action_memory.match_followup(cleaned, trigger_source=effective_source) or _rtr.match_fastpath(cleaned, macros=self.macros, apps=self.apps, trigger_source=effective_source, min_score=float(self.config.router.tier0_rapidfuzz_min))) is not None:
+        elif not skip_fastpath and (ui_out := _st.try_dispatch_self_ui_or_teach(self, cleaned, probe, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
+            out = ui_out
+        elif not skip_fastpath and (plan := _fg.match_fastpath_for_probe(self.action_memory, cleaned, probe, macros=self.macros, apps=self.apps, trigger_source=effective_source, min_score=float(self.config.router.tier0_rapidfuzz_min))) is not None:
             out = self._dispatch_fastpath(plan, probe, cleaned, effective_source, stt_ms, t_route, started)
         else:
             out = self._dispatch_systemone(probe, cleaned, effective_source, stt_ms, t_route, started)
+        if out.status in {"executed", "rejected"}:
+            self.repeat_tracker.record(orig_cleaned, app_id=probe.active_app, tier=out.tier, message=out.message, prepared_turn=self._last_prepared_turn)
         if self.learning_runtime is not None and self._last_prepared_turn is not None:
             _v36.record_turn_outcome_v36(self.learning_runtime, self._last_prepared_turn, _v36.build_turn_outcome_from_dispatch(out, probe, self._last_prepared_turn, config=self.config), self._emit)
+        if not self._draining_queue and out.status == "executed" and self.fsm.state == DaemonState.IDLE and len(self.task_queue) > 0:
+            return self._drain_task_queue(out)
+        self.task_queue.reset_if_empty()
         return out
 
+    def enqueue_tasks(self, texts: Sequence[str], trigger_source: TriggerSource = TriggerSource.TYPED) -> int:
+        """Queue one or more tasks to run sequentially after any active task completes."""
+        return self.task_queue.enqueue_many(texts, trigger_source)
+
+    def _drain_task_queue(self, last_out: DispatchOutcome) -> DispatchOutcome:
+        self._draining_queue = True
+        final_out = last_out
+        try:
+            while self.fsm.state == DaemonState.IDLE and (nxt := self.task_queue.pop_next()) is not None:
+                item, idx, total = nxt
+                self._emit(ev.StatusUpdateEvent(phase="thinking", detail=f"Queue {idx}/{total} · {item.text[:52]}"))
+                final_out = self.on_utterance(item.text, item.trigger_source)
+                if final_out.status in {"aborted", "awaiting_confirm"} or self.fsm.state != DaemonState.IDLE:
+                    break
+        finally:
+            self._draining_queue = False
+            self.task_queue.reset_if_empty()
+        return final_out
+
     def record_v36_override(self, reason: str, chord: str, *, blindfold_active: bool = False) -> list[Any]:
-        """Compile a user override chord against the last prepared turn and emit #skill-toast."""
         return _v36.handle_override_v36(self.learning_runtime, reason, chord, self._last_prepared_turn, self._emit, blindfold_active=blindfold_active)
+    def confirm_red(self, action_id: str, *, approved: bool, epoch: int | None = None, now_ms: int | None = None) -> DispatchOutcome:
+        out = _hd.handle_confirm_red(self, action_id, approved=approved, epoch=epoch, now_ms=now_ms)
+        if approved and out.status == "executed" and self.fsm.state == DaemonState.IDLE and len(self.task_queue) > 0 and not self._draining_queue:
+            return self._drain_task_queue(out)
+        return out
 
-    def confirm_red(
-        self, action_id: str, *, approved: bool, epoch: int | None = None, now_ms: int | None = None
-    ) -> DispatchOutcome:
-        """Explicit human decision gate redeeming a one-use epoch-bound ``RED`` approval."""
-        return _hd.handle_confirm_red(self, action_id, approved=approved, epoch=epoch, now_ms=now_ms)
 
-
-__all__ = [
-    "DispatchOutcome", "HeadlessDaemon", "KeytermTarget", "LatencyLogger",
-    "LatencyRecord", "PendingConfirmation", "PendingQuestion", "current_rss_mb",
-]
+__all__ = ["DispatchOutcome", "HeadlessDaemon", "KeytermTarget", "LatencyLogger", "LatencyRecord", "PendingConfirmation", "PendingQuestion", "current_rss_mb"]

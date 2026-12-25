@@ -312,7 +312,7 @@ async def test_filler_cloud_fallback_and_destructive_red_override() -> None:
 
     form2 = await filler.fill("delete all files in downloads", probe=_probe("delete all files in downloads"))
     assert form2 is not None
-    # Negative local discovery was cached — zero additional local probes on turn 2!
+    # Negative local discovery was cached - zero additional local probes on turn 2!
     assert sum(1 for c in calls if c.startswith("GET 127.0.0.1")) == 3
 
 

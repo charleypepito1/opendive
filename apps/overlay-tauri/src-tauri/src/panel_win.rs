@@ -6,11 +6,30 @@
 
 #![cfg_attr(not(target_os = "windows"), allow(dead_code, unused_imports))]
 
+use std::sync::atomic::{AtomicIsize, Ordering};
+
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::panel_macos::{
     HUD_FOCUS_CHANGED_EVENT, HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT, OVERLAY_CANVAS_LABEL,
 };
+
+static PREV_FOREGROUND_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Record the previous external foreground HWND before focusing `hud-pill`,
+/// ignoring null handles and OpenDive's own overlay windows.
+pub fn remember_prev_hwnd(prev: isize, hud_hwnd: isize, canvas_hwnd: isize) -> bool {
+    if prev == 0 || prev == hud_hwnd || prev == canvas_hwnd {
+        return false;
+    }
+    PREV_FOREGROUND_HWND.store(prev, Ordering::SeqCst);
+    true
+}
+
+/// Atomically consume and clear the previously recorded foreground HWND.
+pub fn take_prev_hwnd() -> isize {
+    PREV_FOREGROUND_HWND.swap(0, Ordering::SeqCst)
+}
 
 #[cfg(target_os = "windows")]
 mod win32 {
@@ -44,6 +63,9 @@ mod win32 {
         ) -> i32;
         pub fn ShowWindow(hwnd: *mut c_void, cmd_show: i32) -> i32;
         pub fn SetWindowDisplayAffinity(hwnd: *mut c_void, affinity: u32) -> i32;
+        pub fn GetForegroundWindow() -> *mut c_void;
+        pub fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+        pub fn IsWindow(hwnd: *mut c_void) -> i32;
     }
 
     pub unsafe fn apply_noactivate_style(hwnd: *mut c_void, noactivate: bool) {
@@ -130,6 +152,16 @@ pub fn show_hud_panel_win<R: Runtime>(app: &AppHandle<R>, make_key: bool) -> Res
     let window = app
         .get_webview_window(HUD_PILL_LABEL)
         .ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
+    let hud_raw = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
+    let canvas_raw = app
+        .get_webview_window(OVERLAY_CANVAS_LABEL)
+        .and_then(|w| w.hwnd().ok())
+        .map(|h| h.0 as isize)
+        .unwrap_or(0);
+    if make_key {
+        let prev = unsafe { win32::GetForegroundWindow() as isize };
+        let _ = remember_prev_hwnd(prev, hud_raw, canvas_raw);
+    }
     let _ = window.unminimize();
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
@@ -149,7 +181,8 @@ pub fn show_hud_panel_win<R: Runtime>(app: &AppHandle<R>, make_key: bool) -> Res
     Ok(())
 }
 
-/// Toggle explicit focus on `hud-pill` on Windows, restoring `WS_EX_NOACTIVATE` on resign.
+/// Toggle explicit focus on `hud-pill` on Windows, restoring `WS_EX_NOACTIVATE` and
+/// returning foreground focus to the previous non-OpenDive window on resign.
 #[cfg(target_os = "windows")]
 pub fn set_hud_panel_focus_win<R: Runtime>(app: &AppHandle<R>, focused: bool) -> Result<(), String> {
     let window = app
@@ -163,8 +196,45 @@ pub fn set_hud_panel_focus_win<R: Runtime>(app: &AppHandle<R>, focused: bool) ->
                 win32::apply_noactivate_style(hwnd.0 as *mut std::ffi::c_void, true);
             }
         }
+        let prev = take_prev_hwnd();
+        if prev != 0 {
+            let prev_ptr = prev as *mut std::ffi::c_void;
+            unsafe {
+                if win32::IsWindow(prev_ptr) != 0 {
+                    let _ = win32::SetForegroundWindow(prev_ptr);
+                }
+            }
+        }
         let _ = app.emit_to(HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT, ());
         let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, false);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remember_and_take_prev_hwnd_filters_self_and_null() {
+        let _ = take_prev_hwnd();
+        let hud = 0x1001_isize;
+        let canvas = 0x1002_isize;
+        let chrome = 0x2005_isize;
+
+        assert!(!remember_prev_hwnd(0, hud, canvas));
+        assert!(!remember_prev_hwnd(hud, hud, canvas));
+        assert!(!remember_prev_hwnd(canvas, hud, canvas));
+        assert_eq!(take_prev_hwnd(), 0);
+
+        assert!(remember_prev_hwnd(chrome, hud, canvas));
+        // Re-focusing when HUD or canvas is already active must not clobber the saved window.
+        assert!(!remember_prev_hwnd(hud, hud, canvas));
+        assert!(!remember_prev_hwnd(canvas, hud, canvas));
+        assert!(!remember_prev_hwnd(0, hud, canvas));
+
+        assert_eq!(take_prev_hwnd(), chrome);
+        // Consuming resets the slot to 0.
+        assert_eq!(take_prev_hwnd(), 0);
     }
 }

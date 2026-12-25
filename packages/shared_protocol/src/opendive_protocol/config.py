@@ -11,6 +11,7 @@ from pydantic import Field
 
 from opendive_protocol.actions import MacrosFile
 from opendive_protocol.events import ExecutionMode, StrictProtocolModel
+from opendive_protocol.overlay_prefs import OverlayPrefs
 
 ProfileName = Literal["free_hybrid", "paid_hybrid", "local_8gb", "local_16gb"]
 MicPrivacyMode = Literal["mic_only_on_trigger", "standby_gated"]
@@ -242,6 +243,7 @@ class OverlayConfig(StrictProtocolModel):
     type_toggle_hotkey: str = "Cmd+D"
     enable_nspanel: bool = True
     highlight_ttl_ms: int = Field(default=3000, ge=200)
+    prefs: OverlayPrefs = Field(default_factory=OverlayPrefs)
 
 
 class OpenDiveConfig(StrictProtocolModel):

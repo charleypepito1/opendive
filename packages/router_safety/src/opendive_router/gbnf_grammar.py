@@ -46,8 +46,30 @@ def sanitize_target_ids(target_ids: Sequence[str | int]) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
+_ACTION_LITERAL_SET: frozenset[str] = frozenset(_ACTION_LITERALS)
+
+
+def sanitize_allowed_actions(allowed_actions: Sequence[str] | None) -> tuple[str, ...]:
+    """Return deduplicated allowlisted actions, always keeping ``vis`` for safe abstention."""
+    if not allowed_actions:
+        return _ACTION_LITERALS
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in allowed_actions:
+        act = str(raw).strip().lower()
+        if act in _ACTION_LITERAL_SET and act not in seen:
+            seen.add(act)
+            cleaned.append(act)
+    if "vis" not in seen:
+        cleaned.append("vis")
+    return tuple(cleaned)
+
+
 @lru_cache(maxsize=256)
-def _compile_command_form_gbnf(sanitized_ids: tuple[str, ...]) -> str:
+def _compile_command_form_gbnf(
+    sanitized_ids: tuple[str, ...],
+    actions: tuple[str, ...] = _ACTION_LITERALS,
+) -> str:
     if sanitized_ids:
         id_alts: list[str] = []
         for tid in sanitized_ids:
@@ -69,7 +91,7 @@ def _compile_command_form_gbnf(sanitized_ids: tuple[str, ...]) -> str:
         'd-opt ::= ( ",\\"d\\":" ( direction | short-str ) )?',
         's-opt ::= ( ",\\"s\\":" short-str )?',
         'q-opt ::= ( ",\\"q\\":" short-str )?',
-        f"action ::= {_gbnf_alt(_ACTION_LITERALS)}",
+        f"action ::= {_gbnf_alt(actions)}",
         f"method ::= {_gbnf_alt(_METHOD_LITERALS)}",
         f"direction ::= {_gbnf_alt(_DIRECTION_LITERALS)}",
         f"target-id ::= {target_rule}",
@@ -78,29 +100,44 @@ def _compile_command_form_gbnf(sanitized_ids: tuple[str, ...]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build_command_form_gbnf(target_ids: Sequence[str] = ()) -> str:
-    """Return a flat pre-compiled GBNF grammar constraining keys (a,r,t,w,m,d,s,q) and target IDs."""
-    return _compile_command_form_gbnf(sanitize_target_ids(target_ids))
+def build_command_form_gbnf(
+    target_ids: Sequence[str] = (),
+    *,
+    allowed_actions: Sequence[str] | None = None,
+) -> str:
+    """Return a flat pre-compiled GBNF grammar constraining keys (a,r,t,w,m,d,s,q), actions, and IDs."""
+    return _compile_command_form_gbnf(
+        sanitize_target_ids(target_ids),
+        sanitize_allowed_actions(allowed_actions),
+    )
 
 
 def build_llama_completion_grammar_payload(
     prompt: str,
     *,
     target_ids: Sequence[str] = (),
+    allowed_actions: Sequence[str] | None = None,
     n_predict: int = 32,
     cache_prompt: bool = True,
     temperature: float = 0.0,
     stop: Sequence[str] = ("\n",),
+    n_probs: int | None = None,
+    post_sampling_probs: bool | None = None,
 ) -> dict[str, Any]:
     """Build a llama-server `/completion` payload with GBNF `grammar` and strictly NO `tools` key."""
     payload: dict[str, Any] = {
         "prompt": prompt,
-        "grammar": build_command_form_gbnf(target_ids),
+        "grammar": build_command_form_gbnf(target_ids, allowed_actions=allowed_actions),
         "n_predict": max(1, int(n_predict)),
         "cache_prompt": bool(cache_prompt),
         "temperature": float(temperature),
         "stop": list(stop),
     }
+    if n_probs is not None and int(n_probs) > 0:
+        payload["n_probs"] = int(n_probs)
+    if post_sampling_probs is not None:
+        # False returns raw pre-grammar logits so GBNF masking cannot inflate OOD confidence.
+        payload["post_sampling_probs"] = bool(post_sampling_probs)
     return payload
 
 
@@ -129,6 +166,7 @@ __all__ = [
     "append_tail_skill_hint",
     "build_command_form_gbnf",
     "build_llama_completion_grammar_payload",
+    "sanitize_allowed_actions",
     "sanitize_target_ids",
     "verify_kv_prefix_preserved",
 ]

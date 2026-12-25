@@ -77,7 +77,7 @@ async def test_verify_and_record_appends_rich_notes_to_planner_history(
     )
     assert res.status == "ok"
     assert len(planner.histories) == 4
-    assert any("[NO visual change — click may have missed]" in h for h in planner.histories[1])
+    assert any("[NO visual change - click may have missed]" in h for h in planner.histories[1])
     assert any("[LOCAL UI CHANGE (roi_mad=" in h for h in planner.histories[2])
     assert any("[VERIFIED: major screen/page transition (mad=" in h for h in planner.histories[3])
     assert any("NOTE: Click on 'ChapterLink' already caused a major page jump" in h for h in planner.histories[3])
@@ -288,7 +288,7 @@ async def test_visual_executor_pauses_cleanly_when_user_switches_app_mid_task(
 
     class _SwitchAdapter:
         def get_active_window(self) -> Any:
-            return type("W", (), {"app_name": "Switchboard", "window_title": "Switchboard", "url": None})()
+            return type("W", (), {"app_name": "Notes", "window_title": "Notes", "url": None})()
 
     frames = [f0, f1]
     planner = _ScriptedPlanner([
@@ -301,5 +301,5 @@ async def test_visual_executor_pauses_cleanly_when_user_switches_app_mid_task(
         action_runner=lambda s, **__: (True, f"{s.action} {s.label}"),
         max_recrop_retries=0, batch_delay_s=0.0, step_delay_s=0.0,
     ).run("open history", ContextProbe(utterance="open history", active_app="Brave Browser"), max_steps=4)
-    assert res.status == "ok" and "switched to Switchboard" in res.message
+    assert res.status == "ok" and "switched to Notes" in res.message
     assert len(planner.histories) == 1

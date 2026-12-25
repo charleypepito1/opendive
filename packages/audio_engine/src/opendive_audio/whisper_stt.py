@@ -1,10 +1,9 @@
-"""Local ``whisper.cpp`` (``whisper-cli``) STT backend — same high-accuracy engine as Switchboard.
+"""Local ``whisper.cpp`` (``whisper-cli``) STT backend.
 
 Auto-discovers ``whisper-cli`` / ``whisper-cli.exe`` and GGML models (preferring
 ``ggml-large-v3-turbo-q5_0.bin`` -> ``ggml-small.en.bin`` -> ``ggml-base.en.bin``)
-from OpenDive's cache, PATH, and existing local voice installs (such as Switchboard's
-``%LOCALAPPDATA%\\Switchboard\\voice`` on Windows). Zero extra Python dependencies,
-MIT-compatible, zero idle RAM between utterances.
+from OpenDive's cache, PATH, Homebrew, and standard local Whisper directories.
+Zero extra Python dependencies, MIT-compatible, zero idle RAM between utterances.
 """
 
 from __future__ import annotations
@@ -34,13 +33,9 @@ from opendive_audio.moonshine_stt import (
 MIN_WHISPER_MODEL_BYTES: int = 5 * 1024 * 1024
 
 PREFERRED_WHISPER_MODELS: tuple[str, ...] = (
-    "ggml-large-v3-turbo-q5_0.bin",
-    "ggml-large-v3-turbo-q8_0.bin",
-    "ggml-large-v3-turbo.bin",
-    "ggml-small.en.bin",
-    "ggml-small.bin",
-    "ggml-base.en.bin",
-    "ggml-base.bin",
+    "ggml-large-v3-turbo-q5_0.bin", "ggml-large-v3-turbo-q8_0.bin", "ggml-large-v3-turbo.bin",
+    "ggml-small-q5_1.bin", "ggml-small.en.bin", "ggml-small.bin",
+    "ggml-base-q5_1.bin", "ggml-base.en.bin", "ggml-base.bin",
 )
 
 NOISE_ONLY_RE = re.compile(
@@ -57,16 +52,17 @@ def _search_dirs() -> list[Path]:
     dirs: list[Path] = [cache_models_root() / "whisper"]
     if sys.platform == "win32":
         if local_app := os.environ.get("LOCALAPPDATA", "").strip():
-            dirs.extend((Path(local_app) / "Switchboard" / "voice", Path(local_app) / "whisper.cpp"))
+            dirs.append(Path(local_app) / "whisper.cpp")
         dirs.extend((home / ".cache" / "whisper", home / ".cache" / "whisper.cpp"))
     elif sys.platform == "darwin":
         dirs.extend((
-            home / "Library" / "Application Support" / "Switchboard" / "voice",
             home / ".cache" / "whisper",
             home / ".cache" / "whisper.cpp",
             home / ".local" / "share" / "whisper",
             Path("/opt/homebrew/share/whisper.cpp"),
+            Path("/opt/homebrew/share/whisper-cpp"),
             Path("/usr/local/share/whisper.cpp"),
+            Path("/usr/local/share/whisper-cpp"),
             Path("/opt/homebrew/bin"),
             Path("/usr/local/bin"),
         ))
@@ -118,7 +114,7 @@ def _find_binary_in_search_dirs(exe_names: Sequence[str], *, override: Path | No
 
 
 def find_whisper_server_binary(override: Path | None = None) -> Path | None:
-    """Locate ``whisper-server`` / ``whisper-server.exe`` across OpenDive, Homebrew, Switchboard, and PATH."""
+    """Locate ``whisper-server`` / ``whisper-server.exe`` across OpenDive, Homebrew, and PATH."""
     names = ("whisper-server.exe", "whisper-server") if sys.platform == "win32" else ("whisper-server",)
     return _find_binary_in_search_dirs(names, override=override)
 
@@ -355,11 +351,9 @@ class WhisperCppTranscriber:
         _ = sample_rate
         self._chunks.append(chunk_to_float32(chunk).copy())
 
-    def finalize_stream(self) -> tuple[str, float]:
-        if not self._chunks:
-            return ("", 0.0)
-        audio = np.concatenate(self._chunks)
-        self._chunks.clear()
+    def transcribe_samples(self, samples: np.ndarray) -> tuple[str, float]:
+        """Transcribe a detached float32 audio buffer via ``whisper-cli`` without mutating ``_chunks``."""
+        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
         if audio.size < int(self.sample_rate * 0.15):
             self.last_debug = f"too_short samples={audio.size}"
             return ("", 0.0)
@@ -424,6 +418,13 @@ class WhisperCppTranscriber:
             with contextlib.suppress(OSError):
                 wav_path.unlink(missing_ok=True)
                 tmp_dir.rmdir()
+
+    def finalize_stream(self) -> tuple[str, float]:
+        if not self._chunks:
+            return ("", 0.0)
+        audio = np.concatenate(self._chunks)
+        self._chunks.clear()
+        return self.transcribe_samples(audio)
 
     def close(self) -> None:
         self.stop()

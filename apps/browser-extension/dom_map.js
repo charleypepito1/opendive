@@ -238,7 +238,7 @@ function captureDomMapInPage(options = {}) {
   };
 }
 
-function clickInteractiveInPage(query, expectedFp, ref) {
+function clickInteractiveInPage(query, expectedFp, ref, opts = {}) {
   const win = typeof window !== "undefined" ? window : globalThis, doc = typeof document !== "undefined" ? document : null;
   if (!doc) return { clicked: false, reason: "no_document" };
   const vw = Number(win.innerWidth) || 1280, vh = Number(win.innerHeight) || 900;
@@ -274,15 +274,17 @@ function clickInteractiveInPage(query, expectedFp, ref) {
     return true;
   };
 
+  const RED_RE = /\b(?:delete|remove|erase|send|submit|pay|purchase|buy|confirm\s+payment|checkout|transfer|publish|unsubscribe|wipe|reset|destroy|format|uninstall|terminate|revoke)\b/i;
   const normRef = ref ? (String(ref).startsWith("#") ? String(ref) : `#${ref}`) : "";
   if (normRef && win.__odRefMap?.[normRef] && win.__odRefMap[normRef].isConnected !== false) {
     const target = win.__odRefMap[normRef], fpErr = checkFp(target);
     if (fpErr) return fpErr;
-    const r = typeof target.getBoundingClientRect === "function" ? target.getBoundingClientRect() : { x: 0, y: 0, width: 0, height: 0 };
-    target.scrollIntoView?.({ behavior: "instant", block: "center" });
-    target.click?.();
     const label = norm(target.innerText || attr(target, "aria-label") || attr(target, "title") || target.textContent, 100);
-    return { clicked: true, ref: normRef, label, rect: { x: Math.round(r.left ?? r.x ?? 0), y: Math.round(r.top ?? r.y ?? 0), width: Math.round(r.width ?? 0), height: Math.round(r.height ?? 0) } };
+    const r = typeof target.getBoundingClientRect === "function" ? target.getBoundingClientRect() : { x: 0, y: 0, width: 0, height: 0 };
+    const rect = { x: Math.round(r.left ?? r.x ?? 0), y: Math.round(r.top ?? r.y ?? 0), width: Math.round(r.width ?? 0), height: Math.round(r.height ?? 0) };
+    if (!opts?.allowDestructive && RED_RE.test(label)) return { clicked: false, blocked_red: true, reason: "red_destructive_ui", ref: normRef, label, rect };
+    target.scrollIntoView?.({ behavior: "instant", block: "center" }); target.click?.();
+    return { clicked: true, ref: normRef, label, rect };
   }
 
   const q = String(query || "").trim().toLowerCase(), words = q.split(/\s+/).filter((w) => w.length > 1);
@@ -324,6 +326,7 @@ function clickInteractiveInPage(query, expectedFp, ref) {
     for (const el of doc.querySelectorAll(FALLBACK_SEL) || []) if (!isOwn(el)) evalEl(el, doc, 0, 0, []);
   }
   if (!best || bestScore < 20) return { clicked: false, reason: "not_found" };
+  if (!opts?.allowDestructive && RED_RE.test(best.txt)) return { clicked: false, blocked_red: true, reason: "red_destructive_ui", label: best.txt, rect: best.rect };
   const fpErr = checkFp(best.el);
   if (fpErr) return fpErr;
   best.el.scrollIntoView?.({ behavior: "instant", block: "center" });

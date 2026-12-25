@@ -28,10 +28,22 @@ if ($DryRun) { $env:OPENDIVE_DRY_RUN = "1" }
 
 $RunningOverlay = Get-Process -Name "opendive-overlay" -ErrorAction SilentlyContinue
 if ($RunningOverlay) {
-    Write-Host "[opendive] Stopping running OpenDive instance(s)..."
-    $RunningOverlay | Stop-Process -Force -ErrorAction SilentlyContinue
-    $RunningOverlay | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 300
+    Write-Host "[opendive] Stopping running OpenDive instance(s) cleanly..."
+    foreach ($proc in $RunningOverlay) {
+        try { $null = $proc.CloseMainWindow() } catch {}
+    }
+    $deadline = (Get-Date).AddMilliseconds(1400)
+    while ((Get-Date) -lt $deadline) {
+        $still = Get-Process -Name "opendive-overlay" -ErrorAction SilentlyContinue
+        if (-not $still) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    $Remaining = Get-Process -Name "opendive-overlay" -ErrorAction SilentlyContinue
+    if ($Remaining) {
+        $Remaining | Stop-Process -Force -ErrorAction SilentlyContinue
+        $Remaining | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Milliseconds 250
 }
 
 if (-not (Test-Path $VenvDaemon)) {

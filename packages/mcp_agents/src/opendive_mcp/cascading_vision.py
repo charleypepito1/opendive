@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
 import os
 import re
-from collections.abc import Mapping, Sequence
+import sys
+import time
+from collections.abc import Callable, Mapping, Sequence
+from io import BytesIO
 from typing import Any
 
 import httpx
+from PIL import Image
 
 from opendive_mcp import byom as _byom
-from opendive_mcp.fast_vision import SomMarker
 from opendive_mcp.visual_planner import (
     VisionEndpoint,
     VisualPlannerClient,
     VisualPlanOutcome,
-    VisualPlanStep,
     resolve_vision_planner_endpoint,
 )
 from opendive_protocol.config import OpenDiveConfig
@@ -53,35 +58,69 @@ def _rank_local_vision_model(name: str) -> int | None:
     return len(_PREFERRED_LOCAL_VISION_TIERS) if any(tok in low for tok in _LOCAL_VISION_HINTS) else None
 
 
+def _l1_mode(cfg: OpenDiveConfig, source: Mapping[str, str]) -> str:
+    mode = source.get("OPENDIVE_LOCAL_VISION_L1", "").strip().lower()
+    if mode in {"0", "false", "off", "no"}:
+        return "off"
+    if mode in {"1", "true", "on", "force"}:
+        return "force"
+    override = source.get("OPENDIVE_VISION_MODEL", "").strip()
+    configured = cfg.vision.cloud_vlm_model.strip() not in {"", "gemini-3.5-flash-lite"}
+    return "auto" if mode == "auto" or override or configured else "force"
+
+
+def _resident_names(response: httpx.Response) -> set[str]:
+    entries = response.json()["models"] if response.is_success else ()
+    return {
+        name for row in entries if isinstance(row, dict)
+        and isinstance(name := row.get("name") or row.get("model"), str)
+        and type(size := row.get("size_vram")) is int and size > 0
+    }
+
+
+async def _ollama_loaded_models(client: VisualPlannerClient) -> set[str]:
+    """Probe on the same pool just before inference, since the daemon caches the cascade."""
+    url = client.endpoint.url.removesuffix("/v1/chat/completions") + "/api/ps"
+    try:
+        async with asyncio.timeout(0.15):
+            return _resident_names(await client._get_http_client().get(url, timeout=0.15))
+    except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):
+        return set()
+
+
 def resolve_local_vision_endpoint(
     config: OpenDiveConfig | None = None,
     *,
     env: Mapping[str, str] | None = None,
     timeout_s: float = 0.35,
+    _defer_warm_check: bool = False,
 ) -> VisionEndpoint | None:
-    """Discover the best locally installed Vision model (preferring ``qwen3-vl:4b/2b`` via Ollama/LM Studio)."""
+    """Discover an eligible local VLM. A cascade can defer residency checks until dispatch."""
     cfg = config or OpenDiveConfig()
     source = os.environ if env is None else env
-    if source.get("OPENDIVE_LOCAL_VISION_L1", "1").strip().lower() in {"0", "false", "off", "no"}:
+    mode = _l1_mode(cfg, source)
+    if mode == "off":
         return None
     best: tuple[int, VisionEndpoint] | None = None
+    if mode == "auto":
+        timeout_s = min(timeout_s, 0.08)
     for rt in _byom.probe_local_runtimes(env=source, timeout_s=timeout_s):
-        if not (rt.reachable and rt.models):
+        if not rt.reachable or not rt.models or (mode == "auto" and rt.runtime != "ollama"):
             continue
-        for model in rt.models:
-            rank = _rank_local_vision_model(model)
-            if rank is None:
+        models = rt.models
+        if mode == "auto" and not _defer_warm_check:
+            try:
+                loaded = _resident_names(httpx.get(f"{rt.base_url.rstrip('/')}/api/ps", timeout=timeout_s))
+            except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):
                 continue
-            ep = VisionEndpoint(
-                provider=rt.runtime,
-                model=model,
-                url=rt.chat_url,
-                api_key=None,
-                wire_format="ollama" if rt.runtime == "ollama" else "openai",
-                disable_thinking=cfg.router.ollama_disable_thinking,
-            )
-            if best is None or rank < best[0]:
-                best = (rank, ep)
+            models = tuple(model for model in models if model in loaded)
+        for model in models:
+            rank = _rank_local_vision_model(model)
+            if rank is not None and (best is None or rank < best[0]):
+                best = rank, VisionEndpoint(
+                    rt.runtime, model, rt.chat_url, wire_format="ollama" if rt.runtime == "ollama" else "openai",
+                    disable_thinking=cfg.router.ollama_disable_thinking,
+                )
     return best[1] if best is not None else None
 
 
@@ -94,77 +133,98 @@ def _needs_cloud_escalation_before_l1(
     return any(marker in recent for marker in _ESCALATE_HISTORY_MARKERS)
 
 
-def _should_escalate_l1_outcome(
-    outcome: VisualPlanOutcome, history: Sequence[str],
-) -> bool:
+def _should_escalate_l1_outcome(outcome: VisualPlanOutcome, history: Sequence[str]) -> bool:
     """Return True when Layer-1 local vision produced an uncertain/invalid step that Layer-2 should verify."""
-    step: VisualPlanStep = outcome.step
-    if step.action == "ask_user":
-        return True
-    if step.action == "done" and not history:
-        return True
-    return bool(step.action in _COORD_ACTIONS and (step.x is None or step.y is None))
+    step = outcome.step
+    return (
+        step.action == "ask_user" or (step.action == "done" and not history)
+        or (step.action in _COORD_ACTIONS and (step.x is None or step.y is None))
+    )
+
+
+def _diag(message: str) -> None:
+    logging.getLogger(__name__).info(message)
+    # Never import the daemon package just to emit telemetry from the standalone MCP client.
+    if log_diag := getattr(sys.modules.get("opendive_daemon.diag_log"), "log_diag", None):
+        log_diag(message)
+
+
+class _VisionLayer(VisualPlannerClient):
+    """Log provider timing without capturing goals, labels, images or provider responses."""
+
+    def __init__(self, endpoint: VisionEndpoint, layer: str, *, warm_only: bool = False, **kwargs: Any) -> None:
+        super().__init__(endpoint, **kwargs)
+        self.layer, self.warm_only = layer, warm_only
+
+    async def plan_visual_step(self, goal: str, *, screenshot_png: bytes, **kwargs: Any) -> VisualPlanOutcome:
+        if self.warm_only and self.endpoint.model not in await _ollama_loaded_models(self):
+            _diag("vision L1 provider=ollama skipped=cold_or_unavailable")
+            raise _ColdModelError("Ollama vision model is no longer resident in VRAM")
+        if self.endpoint.wire_format == "gemini_native" and "media_resolution" not in kwargs:
+            # Read only the image header. An escalation can outlive the first cropped frame.
+            with contextlib.suppress(OSError), Image.open(BytesIO(screenshot_png), formats=("JPEG", "PNG")) as image:
+                if 384 <= image.width == image.height <= 448:
+                    kwargs["media_resolution"] = "low"
+        start = time.perf_counter()
+        try:
+            return await super().plan_visual_step(goal, screenshot_png=screenshot_png, **kwargs)
+        finally:
+            elapsed = (time.perf_counter() - start) * 1000
+            _diag(f"vision {self.layer} provider={self.endpoint.provider} latency_ms={elapsed:.1f}")
+
+
+class _ColdModelError(RuntimeError):
+    """A skipped local request must not count towards the failure circuit breaker."""
 
 
 class CascadingVisualPlannerClient(VisualPlannerClient):
-    """Layer-1 Local Vision (``qwen3-vl``) with automatic Layer-2 Cloud Vision (``Gemini Helium``) escalation."""
+    """Layer-1 Local Vision with automatic Layer-2 Cloud Vision escalation."""
 
     def __init__(
         self,
         local_client: VisualPlannerClient,
         cloud_client: VisualPlannerClient,
+        l1_cooldown_s: float = 60.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(cloud_client.endpoint, timeout_s=cloud_client.timeout_s)
         self.local_client = local_client
         self.cloud_client = cloud_client
         self._l1_consecutive_failures = 0
+        self._l1_cooldown_s = max(0.0, float(l1_cooldown_s))
+        self._clock = clock
+        self._l1_cooldown_until = 0.0
+
+    def _l1_ready(self) -> bool:
+        return self._l1_consecutive_failures < 3 or self._clock() >= self._l1_cooldown_until
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        return self.cloud_client._get_http_client()
 
     async def close(self) -> None:
         await self.local_client.close()
         await self.cloud_client.close()
 
     async def plan_visual_step(
-        self,
-        goal: str,
-        *,
-        screenshot_png: bytes,
-        ax_text: str = "",
-        history: Sequence[str] = (),
-        active_app: str = "",
-        image_mime: str = "image/png",
-        content_bounds: tuple[float, float, float, float] | None = None,
-        platform_name: str | None = None,
-        som_markers: Mapping[int, SomMarker] | None = None,
-        media_resolution: str = "medium",
-        compact_dialog: bool = False,
-        temporal_frames: Sequence[Any] | None = None,
+        self, goal: str, *, screenshot_png: bytes, history: Sequence[str] = (),
+        temporal_frames: Sequence[Any] | None = None, **kwargs: Any,
     ) -> VisualPlanOutcome:
-        kw: dict[str, Any] = {
-            "screenshot_png": screenshot_png,
-            "ax_text": ax_text,
-            "history": history,
-            "active_app": active_app,
-            "image_mime": image_mime,
-            "content_bounds": content_bounds,
-            "platform_name": platform_name,
-            "som_markers": som_markers,
-            "media_resolution": media_resolution,
-            "compact_dialog": compact_dialog,
-            "temporal_frames": temporal_frames,
-        }
-        if self._l1_consecutive_failures >= 3 or _needs_cloud_escalation_before_l1(history, temporal_frames):
-            return await self.cloud_client.plan_visual_step(goal, **kw)
-
-        try:
-            l1_outcome = await self.local_client.plan_visual_step(goal, **kw)
-            self._l1_consecutive_failures = 0
-        except Exception:
-            self._l1_consecutive_failures += 1
-            return await self.cloud_client.plan_visual_step(goal, **kw)
-
-        if _should_escalate_l1_outcome(l1_outcome, history):
-            return await self.cloud_client.plan_visual_step(goal, **kw)
-        return l1_outcome
+        kwargs.update(screenshot_png=screenshot_png, history=history, temporal_frames=temporal_frames)
+        if self._l1_ready() and not _needs_cloud_escalation_before_l1(history, temporal_frames):
+            try:
+                local = await self.local_client.plan_visual_step(goal, **kwargs)
+            except _ColdModelError:
+                pass
+            except Exception:
+                self._l1_consecutive_failures += 1
+                if self._l1_consecutive_failures >= 3:
+                    self._l1_cooldown_until = self._clock() + self._l1_cooldown_s
+            else:
+                self._l1_consecutive_failures = 0
+                self._l1_cooldown_until = 0.0
+                if not _should_escalate_l1_outcome(local, history):
+                    return local
+        return await self.cloud_client.plan_visual_step(goal, **kwargs)
 
 
 def build_visual_planner_client(
@@ -179,21 +239,15 @@ def build_visual_planner_client(
     """Build a Cascading Local L1 (qwen3-vl) -> Cloud L2 (Helium/Astra) client when both exist."""
     cfg = config or OpenDiveConfig()
     cloud_ep = resolve_vision_planner_endpoint(cfg, env=env, probe_local=False)
-    local_ep = resolve_local_vision_endpoint(cfg, env=env) if probe_local else None
-    if local_ep is not None and cloud_ep is not None:
-        return CascadingVisualPlannerClient(
-            VisualPlannerClient(local_ep, timeout_s=local_timeout_s, transport=transport),
-            VisualPlannerClient(cloud_ep, timeout_s=cloud_timeout_s, transport=transport),
-        )
-    if cloud_ep is not None:
-        return VisualPlannerClient(cloud_ep, timeout_s=cloud_timeout_s, transport=transport)
-    if local_ep is not None:
-        return VisualPlannerClient(local_ep, timeout_s=local_timeout_s, transport=transport)
-    return None
+    cloud = _VisionLayer(cloud_ep, "L2", timeout_s=cloud_timeout_s, transport=transport) if cloud_ep else None
+    if not probe_local:
+        return cloud
+    auto = _l1_mode(cfg, os.environ if env is None else env) == "auto"
+    local_ep = resolve_local_vision_endpoint(cfg, env=env, _defer_warm_check=cloud is not None)
+    if not local_ep:
+        return cloud
+    local = _VisionLayer(local_ep, "L1", warm_only=auto, timeout_s=local_timeout_s, transport=transport)
+    return CascadingVisualPlannerClient(local, cloud) if cloud else local
 
 
-__all__ = [
-    "CascadingVisualPlannerClient",
-    "build_visual_planner_client",
-    "resolve_local_vision_endpoint",
-]
+__all__ = ["CascadingVisualPlannerClient", "build_visual_planner_client", "resolve_local_vision_endpoint"]

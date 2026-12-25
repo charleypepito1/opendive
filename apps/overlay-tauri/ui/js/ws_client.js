@@ -151,6 +151,7 @@ export class OpenDiveWsClient {
     this.onHudResignKey = options.onHudResignKey ?? (() => {});
     this._ws = null;
     this._seq = 0;
+    this._connectGen = 0;
     this._reconnectAttempt = 0;
     this._reconnectTimer = null;
     this._destroyed = false;
@@ -166,6 +167,7 @@ export class OpenDiveWsClient {
 
   reconnectNow() {
     if (this._destroyed) return;
+    this._connectGen += 1;
     if (this._reconnectTimer !== null) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
     this._reconnectAttempt = 0;
     if (this._ws) {
@@ -177,6 +179,7 @@ export class OpenDiveWsClient {
 
   destroy() {
     this._destroyed = true;
+    this._connectGen += 1;
     if (this._reconnectTimer !== null) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
     if (typeof this._unlistenResignKey === "function") { this._unlistenResignKey(); this._unlistenResignKey = null; }
     if (this.trackWindowFocus && globalThis.window) {
@@ -232,9 +235,10 @@ export class OpenDiveWsClient {
 
   async _connect() {
     if (this._destroyed) return;
+    const gen = ++this._connectGen;
     this.onStatus("connecting");
     const handshake = await resolveWsHandshake();
-    if (this._destroyed) return;
+    if (this._destroyed || gen !== this._connectGen) return;
     if (!handshake) {
       this.onStatus("standalone", "No WS handshake found (provide ?ws_url=&token=)");
       this._scheduleReconnect(2000);
@@ -243,6 +247,13 @@ export class OpenDiveWsClient {
     let ws;
     try { ws = new WebSocket(handshake.wsUrl); }
     catch { this.onStatus("disconnected", "WebSocket constructor failed"); this._scheduleReconnect(); return; }
+    if (this._destroyed || gen !== this._connectGen) {
+      try { ws.close(1000, "stale_connect"); } catch { /* ignore */ }
+      return;
+    }
+    if (this._ws && this._ws !== ws) {
+      try { this._ws.close(1000, "superseded"); } catch { /* ignore */ }
+    }
     this._ws = ws;
     ws.addEventListener("open", () => {
       if (this._destroyed || this._ws !== ws) return;
@@ -250,7 +261,7 @@ export class OpenDiveWsClient {
       this.onStatus("connected", handshake.via);
     });
     ws.addEventListener("message", (msg) => {
-      if (this._destroyed || typeof msg.data !== "string") return;
+      if (this._destroyed || this._ws !== ws || typeof msg.data !== "string") return;
       try {
         const envelope = JSON.parse(msg.data);
         if (envelope?.protocol_version === PROTOCOL_VERSION && typeof envelope.event?.type === "string") {

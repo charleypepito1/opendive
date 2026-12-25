@@ -273,7 +273,7 @@ async def test_native_app_click_cancel_never_queries_background_browser_dom_or_f
             _ = (params, kw)
             if method == "click_text":
                 self.click_calls += 1
-            return {"tabs": [{"title": "Switchboard", "url": "http://localhost:8765"}]}
+            return {"tabs": [{"title": "Dashboard", "url": "http://localhost:8765"}]}
 
         async def dom_snapshot(self, **kw: Any) -> dict[str, Any]:
             _ = kw
