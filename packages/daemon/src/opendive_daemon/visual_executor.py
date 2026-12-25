@@ -17,6 +17,7 @@ from opendive_daemon import gbuffer_live as _gl
 from opendive_daemon import icon_cache as _ic
 from opendive_daemon import noca_controls as _nc
 from opendive_daemon import red_binding as _rb
+from opendive_daemon import task_continuation as _tc
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v37_runtime_wiring as _v37
 from opendive_daemon import v38_overlay_feedback as _v38
@@ -140,7 +141,8 @@ class VisualActionExecutor:
         needs_red = step.is_destructive_ui or _sg.is_destructive_target(step.label, step.target_ref, action=step.action, submit=step.submit) or (self.config.safety.confirm_clipboard_paste and _sg.is_clipboard_paste_action(step.action, step.text))
         if needs_red and not human_approved:
             pa = _rb.make_visual_pending_action(step, logical_xy=logical_xy, end_xy=end_xy, target_bounds=target_bounds)
-            return AgentRunResult(status="needs_confirmation", message=f"Confirm irreversible action: {step.action} {step.label or step.text or ''}".strip(), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history, target_bounds=target_bounds, pending_action=pa)
+            _, red_msg = _tc.format_visual_red_summary(step, active_app=probe.active_app or self._active_app_name())
+            return AgentRunResult(status="needs_confirmation", message=red_msg, tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history, target_bounds=target_bounds, pending_action=pa)
         if mode == ExecutionMode.DRY_RUN:
             preview = f"[dry-run] Would {step.action} {step.label or step.text or ''}".strip()
             history.append(preview)
@@ -265,11 +267,23 @@ class VisualActionExecutor:
         self, goal: str, probe: ContextProbe, *, mode: ExecutionMode = ExecutionMode.BACKGROUND, max_steps: int = 8,
         observe_fn: Callable[[ContextProbe], Awaitable[ObservationSnapshot]] | None = None, abort_check: Callable[[], bool] | None = None,
         human_approved: bool = False, task_id: str | None = None, epoch: int = 0,
+        continuation: _tc.VisualContinuationState | None = None, wall_clock_limit_s: float = _tc.DEFAULT_WALL_CLOCK_LIMIT_S,
     ) -> AgentRunResult:
         """Run a verified screenshot+Native-OS multi-step loop across any desktop or browser app."""
         _ = observe_fn
-        resolved_task_id, history, step_ledger = task_id or f"vis-{uuid4().hex[:10]}", [], _nc.CompactStepLedger()
-        plan_tracker, working_memory, brain_state = _nc.MultiStepPlanTracker.from_goal(goal), _nc.AgentWorkingMemory(), _br.BrainSessionState()
+        resolved_task_id, step_ledger = task_id or f"vis-{uuid4().hex[:10]}", _nc.CompactStepLedger()
+        history: list[str] = list(continuation.history) if continuation is not None else []
+        plan_tracker = _nc.MultiStepPlanTracker(continuation.plan_steps) if (continuation is not None and continuation.plan_steps) else _nc.MultiStepPlanTracker.from_goal(goal)
+        if continuation is not None and continuation.plan_steps:
+            plan_tracker.current_step, plan_tracker.llm_owned = continuation.plan_current_step, continuation.plan_llm_owned
+        working_memory, brain_state = _nc.AgentWorkingMemory(), _br.BrainSessionState()
+        if continuation is not None:
+            for saved_note in continuation.working_memory_notes:
+                working_memory.add(saved_note)
+            max_steps = max(max_steps, continuation.max_steps)
+            wall_clock_limit_s = continuation.wall_clock_limit_s
+        batch_goal = bool(continuation.batch_goal) if continuation is not None else _tc.is_batch_or_long_multi_step_goal(goal)
+        run_started = (continuation.started_monotonic if (continuation is not None and continuation.started_monotonic > 0) else time.monotonic())
         self.last_mog_marks, self.last_temporal_frames = (), []
         verified_major_clicks: dict[str, int] = {}
         last_verified_label, prev_step_was_major_click, prev_nav_action = "", False, False
@@ -282,15 +296,31 @@ class VisualActionExecutor:
                 raw_wins = lw()
                 if isinstance(raw_wins, list):
                     open_wins = [str(w) for w in raw_wins[:12]]
-        max_steps = await _br.run_pretask_brain(
-            brain=self.brain, goal=goal, active_app=expected_app or probe.active_app or "",
-            open_windows=open_wins, plan_tracker=plan_tracker, working_memory=working_memory,
-            emit=self._emit, max_steps=max_steps, state=brain_state,
-        )
+        if continuation is None:
+            max_steps = await _br.run_pretask_brain(
+                brain=self.brain, goal=goal, active_app=expected_app or probe.active_app or "",
+                open_windows=open_wins, plan_tracker=plan_tracker, working_memory=working_memory,
+                emit=self._emit, max_steps=max_steps, state=brain_state,
+            )
         restore_non_hud_focus()
+
+        def _with_cont(res: AgentRunResult, cur_step_idx: int) -> AgentRunResult:
+            if res.status == "needs_confirmation" and res.continuation is None:
+                res.continuation = _tc.VisualContinuationState(
+                    goal=goal, plan_steps=plan_tracker.steps, plan_current_step=plan_tracker.current_step,
+                    plan_llm_owned=plan_tracker.llm_owned, working_memory_notes=working_memory.notes,
+                    history=tuple(history[-_tc.MAX_CONTINUATION_HISTORY:]), steps_taken=max(0, cur_step_idx - 1),
+                    max_steps=max_steps, started_monotonic=run_started, wall_clock_limit_s=wall_clock_limit_s,
+                    trigger_source=probe.trigger_source, batch_goal=batch_goal,
+                )
+            return res
+
         try:
-            step_idx, total_turns, pivot_grants, max_pivot_grants, consecutive_pivots = 1, 0, 0, (4 if max_steps >= 4 else 0), 0
+            step_idx = (continuation.steps_taken + 1) if continuation is not None else 1
+            total_turns, pivot_grants, max_pivot_grants, consecutive_pivots = 0, 0, (4 if max_steps >= 4 else 0), 0
             while step_idx <= max_steps and total_turns < (max_steps + max_pivot_grants):
+                if wall_clock_limit_s > 0 and (time.monotonic() - run_started) >= wall_clock_limit_s:
+                    return AgentRunResult(status="max_steps_exhausted", message=f"Paused after reaching the {int(wall_clock_limit_s // 60)}-minute run limit ({step_idx - 1} steps completed)", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 total_turns += 1
                 pivot_blocked = False
                 if (veto := self._check_control_gates(step=None, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
@@ -470,7 +500,7 @@ class VisualActionExecutor:
                     _v38.emit_action_animation(self._emit, step.action, bounds=target_bounds, logical_xy=focus_xy, arrow_from=logical_xy if step.action == "drag" else None, window_bounds=cur_bounds, label=(step.text or step.label or step.action) if step.action == "window_manage" else (step.label or step.text or step.action), direction=step.direction, target_id=f"vis-{step_idx}-{b_idx}", step_index=step_idx, total_steps=max_steps, dry_run=(mode == ExecutionMode.DRY_RUN))
                     for early in (self._check_safety(step, probe=probe, step_idx=step_idx, mode=mode, human_approved=human_approved, history=history, target_bounds=target_bounds, logical_xy=pending_xy, end_xy=end_xy), self._check_control_gates(step=step, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)):
                         if early is not None:
-                            return early
+                            return _with_cont(early, step_idx)
 
                     if (stale_msg := _nc.verify_state_token_fresh(state_token, action=step.action, adapter=self.adapter, desktop_gbuffer=self.desktop_gbuffer, prior_batch_shifted_focus=step_may_shift)) is not None:
                         history.append(stale_msg)
@@ -528,7 +558,7 @@ class VisualActionExecutor:
                             recrop_used += 1
                             early, cur_img, cur_bounds, rec_changed, rec_hit, rec_lbl = await self._try_recrop_after_miss(goal=goal, probe=probe, step=step, active_transform=active_transform, cur_img=cur_img, cur_bounds=cur_bounds, step_idx=step_idx, mode=mode, human_approved=human_approved, task_id=resolved_task_id, epoch=epoch, recrop_attempt=recrop_used, abort_check=abort_check, history=history, verified_major_clicks=verified_major_clicks)
                             if early is not None:
-                                return early
+                                return _with_cont(early, step_idx)
                             changed = changed or rec_changed
                             if rec_hit:
                                 prev_step_was_major_click, last_verified_label = True, rec_lbl
@@ -594,13 +624,14 @@ async def run_visual_task(
     gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None, win_native_rpc: WinNativeRpcClient | None = None,
     speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None, keyframe_ring: Any | None = None,
     mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None, browser_bridge: Any | None = None, brain: Any | None = None, icon_cache: Any | None = None, task_id: str | None = None, epoch: int = 0,
+    continuation: _tc.VisualContinuationState | None = None, wall_clock_limit_s: float = _tc.DEFAULT_WALL_CLOCK_LIMIT_S,
 ) -> AgentRunResult:
     """Run a universal screenshot+AX multi-step loop across any desktop or browser app."""
     return await VisualActionExecutor(
         visual_planner=visual_planner, config=config, adapter=adapter, change_gate=change_gate, telemetry=telemetry, emit=emit, outcome_ledger=outcome_ledger,
         whyline_log=whyline_log, epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc, speculative_capture=speculative_capture,
         visual_redactor=visual_redactor, keyframe_ring=keyframe_ring, mog_grounder=mog_grounder, desktop_gbuffer=desktop_gbuffer, escalation=escalation, browser_bridge=browser_bridge, brain=brain, icon_cache=icon_cache,
-    ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch)
+    ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch, continuation=continuation, wall_clock_limit_s=wall_clock_limit_s)
 
 
 __all__ = ["VisualActionExecutor", "click_point", "drag_points", "focus_browser_tab", "move_pointer", "press_hotkey", "run_visual_task", "scroll_with_focus_restore", "slow_scroll"]

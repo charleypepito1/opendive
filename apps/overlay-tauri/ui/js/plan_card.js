@@ -26,8 +26,11 @@ const PLAN_AND_HOLD_HTML = `
       <time id="plan-expiry"></time>
     </header>
     <div id="plan-preview" class="plan-compact" tabindex="0">
+      <div class="plan-field-meta">
+        <span id="plan-field-label" class="plan-field-label"></span>
+        <span id="plan-scope-chip"></span>
+      </div>
       <p id="plan-summary"></p>
-      <span id="plan-scope-chip"></span>
     </div>
     <div id="plan-details" class="plan-rows" tabindex="0" hidden>
       <div class="plan-row" data-slot="scope">
@@ -136,13 +139,40 @@ function createPlanAndHoldController(stage, client, timers, onChange, setHudFocu
     setHidden("hold-next-step", !hold.next_step);
   }
 
+  function parsePlanDisplay(rawChange, target, scope, risk) {
+    const cleaned = String(rawChange || target || "")
+      .replace(/^Confirm irreversible action:\s*/i, "")
+      .replace(/\s*\(submit=(?:true|false)\)\s*$/i, "")
+      .trim();
+    const scopeLow = String(scope || "").toLowerCase();
+    const isMail = /(mail|gmail|outlook|spark|thunderbird|proton)/i.test(scopeLow);
+    const colon = cleaned.match(/^(Send email|Send message|Write email|Delete|Submit|Publish|Complete payment|Approve action)\s*:\s*([\s\S]+)$/i);
+    if (colon) {
+      const actionTitle = colon[1][0].toUpperCase() + colon[1].slice(1);
+      const body = colon[2].trim().replace(/^"(.*)"$/s, "$1");
+      const sending = /^(send|write)/i.test(actionTitle);
+      return { title: actionTitle, label: sending ? "SENDING" : "TARGET", body, isMessage: sending };
+    }
+    const legacyType = cleaned.match(/^(?:type\s*(?:&\s*send)?|send)\s+([\s\S]+)$/i);
+    if (legacyType) {
+      const actionTitle = isMail ? "Send email" : "Send message";
+      const body = legacyType[1].trim().replace(/^"(.*)"$/s, "$1");
+      return { title: actionTitle, label: "SENDING", body, isMessage: true };
+    }
+    const fallbackTitle = risk === "red" ? "Approve action" : "Confirm step";
+    return { title: fallbackTitle, label: "ACTION", body: cleaned || "Proceed with this action?", isMessage: false };
+  }
+
   function syncPlanSummary() {
     if (!plan) return;
-    const rawChange = String(plan.pending_change || plan.target || "").replace(/^Confirm irreversible action:\s*/i, "").trim();
-    const summary = rawChange || "Proceed with this action?";
-    setText("plan-summary", summary);
+    const parsed = parsePlanDisplay(plan.pending_change, plan.target, plan.scope, plan.risk);
+    setText("plan-title", parsed.title);
+    setText("plan-field-label", parsed.label);
+    setText("plan-summary", parsed.body);
+    const preview = $("plan-preview");
+    if (preview?.dataset) preview.dataset.kind = parsed.isMessage ? "message" : "action";
     const scope = String(plan.scope || "").trim();
-    const showScope = Boolean(scope && scope.toLowerCase() !== "desktop" && !summary.toLowerCase().includes(scope.toLowerCase()));
+    const showScope = Boolean(scope && scope.toLowerCase() !== "desktop");
     setText("plan-scope-chip", showScope ? `in ${scope}` : "");
     setHidden("plan-scope-chip", !showScope);
   }

@@ -265,26 +265,38 @@
   scrollbar-width: thin;
   user-select: text;
 }
-.plan-compact, .confirm-copy { padding: 12px var(--pad) 16px; }
-.plan-compact { max-height: 180px; }
+.plan-compact, .confirm-copy { padding: 13px var(--pad) 16px; }
+.plan-compact { max-height: 210px; display: flex; flex-direction: column; gap: 8px; }
+.plan-field-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.plan-field-label {
+  color: var(--tx-3);
+  font: 620 10.5px/1.4 var(--mono);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
 #plan-summary, #confirm-summary {
   color: var(--ink);
   white-space: pre-wrap;
   overflow-wrap: break-word;
   word-break: normal;
   text-wrap: pretty;
-  font-size: 15px;
-  line-height: 1.45;
+  font-size: 14.5px;
+  line-height: 1.48;
+}
+.plan-compact[data-kind="message"] #plan-summary {
+  padding: 10px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--line-2);
+  background: rgba(232, 230, 227, .04);
 }
 #plan-scope-chip {
   display: inline-block;
   max-width: 100%;
-  margin-top: 10px;
-  padding: 2px 8px;
+  padding: 1px 7px;
   color: var(--tx-2);
   background: var(--line);
-  border-radius: var(--button);
-  font-size: 12px;
+  border-radius: 4px;
+  font: 500 11.5px/1.5 var(--mono);
 }
 #confirm-details {
   margin-top: 12px;

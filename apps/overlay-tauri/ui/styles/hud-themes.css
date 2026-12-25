@@ -329,30 +329,35 @@
 [data-theme] :is(#plan-card, #confirm-card) {
   --rule: var(--accent);
   --accent: var(--orb-light);
+  --corner: 8px;
+  --button: 5px;
+  border-radius: 8px;
+  border: 1px solid var(--line-2);
+  background: #141413;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .52), 0 0 0 1px rgba(255, 255, 255, .04);
 }
 [data-theme] :is(#plan-card, #confirm-card)[data-risk="red"] {
   --accent: #ff917f;
   --cast: var(--red-cast);
 }
-.hud-stage[data-theme="orb"] :is(#plan-card, #confirm-card, #qa-card[data-kind="question"]) {
+[data-theme] :is(#plan-card, #confirm-card)::after {
+  content: ""; position: absolute; top: 0; left: calc(50% - 32px);
+  width: 64px; height: 2px; border-radius: 1px; background: var(--rule, var(--rail-bone));
+}
+[data-theme] :is(.plan-head, .confirm-head) {
+  padding-block: 13px; border-bottom: 1px solid var(--hair);
+}
+[data-theme] .plan-rows { margin-top: 0; }
+[data-theme] .plan-row:first-child { border-top: none; }
+[data-theme] :is(#btn-approve, #btn-plan-approve:enabled) {
+  background: var(--rail-face); color: var(--rail-ink);
+  box-shadow: inset 0 1px var(--rail-paper), 0 1px var(--rail-edge), 0 2px var(--rail-ink);
+}
+.hud-stage[data-theme="orb"] #qa-card[data-kind="question"] {
   background: radial-gradient(ellipse 260px 135px at top left, var(--cast, var(--amber-cast)), transparent),
     linear-gradient(140deg, rgba(33,31,28,.97), rgba(17,17,16,.98));
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
-}
-[data-theme="orb"] :is(#btn-approve, #btn-plan-approve:enabled) {
-  background: linear-gradient(175deg, var(--accent), var(--orb-ember));
-}
-[data-theme="orb"] [data-risk="red"] :is(#btn-approve, #btn-plan-approve:enabled) {
-  background: linear-gradient(175deg, var(--accent), var(--orb-red));
-}
-[data-theme="rail"] :is(.plan-head, .confirm-head) {
-  padding-block: 13px; border-bottom: 1px solid var(--hair);
-}
-[data-theme="rail"] .plan-rows { margin-top: 0; }
-[data-theme="rail"] .plan-row:first-child { border-top: none; }
-[data-theme="rail"] :is(#btn-approve, #btn-plan-approve:enabled) {
-  background: var(--rail-face); box-shadow: inset 0 1px var(--rail-paper), 0 1px var(--rail-edge), 0 2px var(--rail-ink);
 }
 [data-theme] :is(.plan-actions, .confirm-actions, #qa-card[data-kind="question"] header) button kbd {
   margin-left: 7px; padding: 1px 4px; border: 1px solid var(--hair); border-radius: 4px;

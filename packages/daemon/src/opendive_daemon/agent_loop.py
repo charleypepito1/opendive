@@ -14,6 +14,7 @@ from typing import Any
 from opendive_daemon import agent_stage_helpers as _ash
 from opendive_daemon import brain_runtime as _br
 from opendive_daemon import fastpath_guards as _fg
+from opendive_daemon import task_continuation as _tc
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v37_runtime_wiring as _v37
 from opendive_daemon import v38_overlay_feedback as _v38
@@ -344,6 +345,7 @@ class LiveAgentLoop:
     async def run_task(
         self, utterance: str, probe: ContextProbe, *, mode: ev.ExecutionMode = ev.ExecutionMode.BACKGROUND,
         abort_check: Callable[[], bool] | None = None, human_approved: bool = False,
+        continuation: Any | None = None,
     ) -> AgentRunResult:
         """Execute a full multi-step Tier-2 / Tier-3 / Guide agent loop with Six Clocks telemetry."""
         blocked = self._check_privacy_gates(probe)
@@ -357,7 +359,8 @@ class LiveAgentLoop:
             notes.extend(tm.find_relevant(utterance, app_id=probe.active_app or ""))
         goal = utterance if not notes else f"{utterance}\nApp notes: {'; '.join(notes)}"
         is_vision_retry = utterance.lstrip().startswith("[RETRY:")
-        multi_step = _fg.is_multi_step_goal(utterance) or _bp.is_complex_multi_action_goal(utterance)
+        batch_goal = bool(getattr(continuation, "batch_goal", False)) or _tc.is_batch_or_long_multi_step_goal(utterance)
+        multi_step = batch_goal or (continuation is not None) or _fg.is_multi_step_goal(utterance) or _bp.is_complex_multi_action_goal(utterance)
 
         eff_filler = self._form_filler if (self._form_filler_explicit or (not (self._planner_explicit or self._visual_planner_explicit) and self._is_browser_probe(probe))) else None
         if not is_vision_retry and not multi_step:
@@ -393,7 +396,8 @@ class LiveAgentLoop:
                 return dh_res
 
         if use_vision and v_planner is not None:
-            eff_max_steps = max(self.max_steps, 28) if multi_step else max(self.max_steps, 14)
+            base_steps = max(self.max_steps, _tc.DEFAULT_BATCH_MAX_STEPS) if batch_goal else (max(self.max_steps, 28) if multi_step else max(self.max_steps, 14))
+            eff_max_steps = max(base_steps, int(getattr(continuation, "max_steps", 0) or 0))
             active_brain = self._brain
             if active_brain is None and os.environ.get("OPENDIVE_MULTI_AGENT_BRAIN", "").strip() == "1" and not self._visual_planner_explicit and not self._planner_explicit:
                 active_brain = self._brain = _br.maybe_build_brain(self.config)
@@ -404,6 +408,7 @@ class LiveAgentLoop:
                 whyline_log=self.whyline_log, win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture,
                 visual_redactor=self.visual_redactor, keyframe_ring=self.keyframe_ring, mog_grounder=self.mog_grounder,
                 desktop_gbuffer=self.desktop_gbuffer, escalation=v37_esc, browser_bridge=self.browser_bridge, brain=active_brain, icon_cache=self.icon_cache,
+                continuation=continuation,
             )
 
         planner = self._ensure_planner()

@@ -15,6 +15,7 @@ import opendive_router as _rtr
 from opendive_daemon import dispatch_helpers as _dh
 from opendive_daemon import fastpath_guards as _fg
 from opendive_daemon import red_binding as _rb
+from opendive_daemon import task_continuation as _tc
 from opendive_daemon.agent_backends import AgentRunResult, dispatch_mcp_step
 from opendive_daemon.cli import execute_plan
 from opendive_daemon.dispatch_helpers import DispatchOutcome
@@ -64,6 +65,7 @@ def pause_for_confirmation(
     trigger_source: TriggerSource, stt_ms: float, router_ms: float, started: float,
     target_bounds: ev.ScreenRect | None = None, pending_step: PlannerStep | None = None,
     pending_action: PendingDirectAction | None = None, verified_evidence: str = "", from_agent: bool = False,
+    continuation: Any | None = None,
 ) -> DispatchOutcome:
     """Pause FSM in ``AWAITING_CONFIRM``, issue a one-use approval, and emit HUD confirm/plan cards."""
     risk = RiskTier.RED if decision.risk == RiskTier.RED else RiskTier.YELLOW
@@ -72,14 +74,15 @@ def pause_for_confirmation(
     target_bounds = target_bounds or (first_step.target_bounds if first_step else None)
     op = getattr(pending_step, "action", None) or (pending_action.kind if pending_action else None) or (first_step.kind.value if first_step else "execute")
     target = getattr(pending_step, "target_ref", None) or (pending_action.label if pending_action and pending_action.label else None) or (first_step.target if first_step else plan.utterance)
-    approval = daemon.control_plane.issue_approval(task_id=plan.action_id, op=str(op), target=str(target), risk=risk, precondition=decision.reason, scope=probe.active_app or "desktop", pending_change=plan.summary, verified_evidence=verified_evidence, approval_id=plan.action_id)
+    ttl_ms = _tc.MULTI_STEP_APPROVAL_TTL_MS if (risk == RiskTier.RED and isinstance(continuation, _tc.VisualContinuationState) and (continuation.batch_goal or len(continuation.plan_steps) >= 2)) else None
+    approval = daemon.control_plane.issue_approval(task_id=plan.action_id, op=str(op), target=str(target), risk=risk, precondition=decision.reason, ttl_ms=ttl_ms, scope=probe.active_app or "desktop", pending_change=plan.summary, verified_evidence=verified_evidence, approval_id=plan.action_id)
     action_json = pending_action.model_dump_json() if pending_action is not None else None
     # ControlPlane's default hash is truncated. Bind the full digest before publishing the card.
     approval.params_hash = _approval_param_hash(plan.summary, target_bounds, probe, action_json)
     daemon.pending_confirmation = _BoundConfirmation(
         plan.action_id, plan, decision, probe, trigger_source, stt_ms, router_ms, target_bounds,
         approval.params_hash, plan.model_dump_json(), (approval.op, approval.target, approval.scope, approval.pending_change),
-        approval.epoch, pending_step.model_dump_json() if pending_step else None, from_agent, action_json, approval.task_id,
+        approval.epoch, pending_step.model_dump_json() if pending_step else None, from_agent, action_json, approval.task_id, continuation,
     )
     daemon._pending_gated_step, daemon._pending_direct_action = pending_step, pending_action
     daemon._active_task_id, daemon._pending_approval_id = plan.action_id, approval.approval_id
@@ -206,7 +209,7 @@ def handle_confirm_red(daemon: HeadlessDaemon, action_id: str, *, approved: bool
 def run_live_agent_controlled(
     daemon: HeadlessDaemon, utterance: str, probe: ContextProbe, *, tier: ExecutionTier,
     trigger_source: TriggerSource, stt_ms: float, router_ms: float, started: float,
-    human_approved: bool = False, action_id: str | None = None,
+    human_approved: bool = False, action_id: str | None = None, continuation: Any | None = None,
 ) -> DispatchOutcome:
     """Run ``daemon.agent_loop`` under ``ControlPlane`` epochs, capturing gated steps & HOLD cleanly."""
     assert daemon.agent_loop is not None
@@ -226,10 +229,13 @@ def run_live_agent_controlled(
             fut.cancel()
 
     try:
+        run_kw: dict[str, Any] = {"mode": daemon.execution_mode, "abort_check": lambda: daemon.fsm.state != DaemonState.EXECUTING or not daemon.control_plane.is_epoch_current(resolved_id, ep.epoch), "human_approved": human_approved}
+        if continuation is not None:
+            run_kw["continuation"] = continuation
         coro = (
             daemon.agent_loop.run_qa(utterance, probe, guide_highlight=(daemon.execution_mode == ev.ExecutionMode.GUIDE))
             if tier == ExecutionTier.QA
-            else daemon.agent_loop.run_task(utterance, probe, mode=daemon.execution_mode, abort_check=lambda: daemon.fsm.state != DaemonState.EXECUTING or not daemon.control_plane.is_epoch_current(resolved_id, ep.epoch), human_approved=human_approved)
+            else daemon.agent_loop.run_task(utterance, probe, **run_kw)
         )
         res: AgentRunResult = _dh.run_coro_sync(coro, on_future=_register_future)
     except CapturePermissionError:
@@ -256,7 +262,7 @@ def run_live_agent_controlled(
                     live_probe.active_app, live_probe.active_window_title, live_probe.active_url = win.app_name, win.window_title, win.url
         red_plan = _dh.build_escalated_plan(utterance, tier=res.tier, risk=RiskTier.RED, trigger_source=trigger_source, summary=res.message, requires_confirmation=True)
         dec = _rtr.SafetyDecision(accepted=False, risk=RiskTier.RED, requires_confirmation=True, veto_countdown_ms=None, reason=res.message, escalation_tier=res.tier, forced_red_override=True)
-        return pause_for_confirmation(daemon, red_plan, dec, live_probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, target_bounds=res.target_bounds, pending_step=res.pending_step, pending_action=res.pending_action, verified_evidence="; ".join(res.history[-3:]), from_agent=True)
+        return pause_for_confirmation(daemon, red_plan, dec, live_probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started, target_bounds=res.target_bounds, pending_step=res.pending_step, pending_action=res.pending_action, verified_evidence="; ".join(res.history[-3:]), from_agent=True, continuation=res.continuation)
     if daemon.fsm.state == DaemonState.HELD:
         return DispatchOutcome(status="aborted", state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message="held_by_user", total_ms=total_ms)
     if daemon.fsm.state == DaemonState.EXECUTING and daemon._active_task_id in {None, resolved_id}:

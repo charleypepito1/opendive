@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from opendive_daemon import dispatch_helpers as _dh
+from opendive_daemon import task_continuation as _tc
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v38_overlay_feedback as _v38
 from opendive_daemon.control_plane import PendingApproval
@@ -65,6 +66,7 @@ class BoundConfirmation(PendingConfirmation):
     from_agent: bool
     pending_action_json: str | None = None
     task_id: str = ""
+    continuation: Any | None = None
 
 
 def approval_param_hash(
@@ -120,6 +122,7 @@ def rebind_confirmation(
         from_agent=from_agent,
         pending_action_json=action_json,
         task_id=approval.task_id,
+        continuation=pending.continuation if isinstance(pending, BoundConfirmation) else None,
     )
 
 
@@ -473,6 +476,30 @@ def execute_pending_direct_action(
     daemon.recent_actions.append(msg)
     if ok:
         daemon.control_plane.record_completed_step(task_id, msg)
+        cont = pending.continuation
+        if (
+            daemon.execution_mode != ExecutionMode.DRY_RUN
+            and daemon.agent_loop is not None
+            and isinstance(cont, _tc.VisualContinuationState)
+            and _tc.should_continue_after_red(cont)
+        ):
+            from uuid import uuid4
+
+            from opendive_daemon import headless_dispatch as _hd
+
+            next_cont = _tc.advance_continuation(cont, msg)
+            resume_probe = (
+                daemon._build_probe(next_cont.goal, pending.trigger_source)
+                if hasattr(daemon, "_build_probe")
+                else pending.probe.model_copy(deep=True)
+            )
+            daemon._emit(ev.StatusUpdateEvent(phase="thinking", detail="Continuing multi-step plan…", step_index=next_cont.steps_taken + 1, total_steps=next_cont.max_steps))
+            return _hd.run_live_agent_controlled(
+                daemon, next_cont.goal, resume_probe, tier=ExecutionTier.TIER3A,
+                trigger_source=pending.trigger_source, stt_ms=pending.stt_ms,
+                router_ms=pending.router_ms, started=started, human_approved=False,
+                action_id=f"agt-{uuid4().hex[:12]}", continuation=next_cont,
+            )
     daemon._emit(daemon.fsm.complete("executed_red_step"))
     daemon._emit(
         ev.ActionResultEvent(

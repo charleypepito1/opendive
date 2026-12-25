@@ -84,6 +84,7 @@ class AgentRunResult:
     qa_event: QaAnswerEvent | None = None
     whyline_receipt: WhylineReceipt | None = None
     question_options: tuple[str, ...] = ()
+    continuation: Any | None = None
 
     @property
     def ok(self) -> bool:
