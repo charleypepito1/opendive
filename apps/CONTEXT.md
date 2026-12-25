@@ -1,7 +1,7 @@
 # Area Context: `apps/`
 
 ## Owns
-- `apps/overlay-tauri/` — two-window `tauri-nspanel` v2.1 HUD shell (`overlay-canvas` + `hud-pill`), Rust platform glue (macOS + Windows), and `ui/mock_player.html`.
+- `apps/overlay-tauri/` - two-window `tauri-nspanel` v2.1 HUD shell (`overlay-canvas` + `hud-pill`), Rust platform glue (macOS + Windows), and `ui/mock_player.html`.
 
 ## Critical Invariants
 - Keep Rust + JS source files modular (`<=450` lines target; `scripts/check_sizes.py` enforces hard cap).

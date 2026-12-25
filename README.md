@@ -20,7 +20,8 @@
   <a href="#safety-privacy-and-control">Safety &amp; Privacy</a> &middot;
   <a href="#per-user-writing-voice">Writing Voice</a> &middot;
   <a href="#hardware-profiles">Profiles</a> &middot;
-  <a href="#documentation">Docs</a>
+  <a href="#documentation">Docs</a> &middot;
+  <a href="assets/promo/opendive_christmas_promo.mp4">Launch Video (79s)</a>
 </p>
 
 ---
