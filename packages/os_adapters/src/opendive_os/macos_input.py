@@ -233,6 +233,9 @@ def release_macos_modifiers(
 class _LiveMacOSAXBackend:
     """Direct ctypes macOS ApplicationServices AX backend (zero PyObjC dependency)."""
 
+    _cf: Any
+    _ax: Any
+
     def __init__(self) -> None:
         if sys.platform != "darwin":
             raise RuntimeError("macOS AX backend is only available on darwin")
