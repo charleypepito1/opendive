@@ -129,6 +129,7 @@ class PhysicalOverrideGuard:
         self._last_physical_ms: float | None = None
         self._last_esc_ms: float | None = None
         self._mouse_grace_until_ms: float = 0.0
+        self._ignored_zone: tuple[float, float, float, float] | None = None
         self._ignored_synthetic_count = 0
         self._last_trigger_latency_ms: float | None = None
 
@@ -229,6 +230,21 @@ class PhysicalOverrideGuard:
             self._abort_reason = None
             self._last_trigger_latency_ms = None
 
+    @property
+    def ignored_zone(self) -> tuple[float, float, float, float] | None:
+        """Optional `(x_min, y_min, x_max, y_max)` user co-work region where mouse motion will not abort."""
+        with self._lock:
+            return self._ignored_zone
+
+    def set_ignored_zone(self, zone: tuple[float, float, float, float] | None) -> None:
+        """Set or clear a split-screen user co-work zone immune to ``mouse_override`` aborts."""
+        with self._lock:
+            if zone is None:
+                self._ignored_zone = None
+            else:
+                x0, y0, x1, y1 = (float(zone[0]), float(zone[1]), float(zone[2]), float(zone[3]))
+                self._ignored_zone = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+
     def handle_mouse_event(self, sample: MouseEventSample) -> bool:
         """Process one pointer sample; return True iff ``mouse_override`` abort fired."""
         t0 = time.perf_counter()
@@ -241,6 +257,12 @@ class PhysicalOverrideGuard:
                 self._anchor_xy = (sample.x, sample.y)
                 self._last_physical_ms = None
                 return False
+            if self._ignored_zone is not None:
+                zx0, zy0, zx1, zy1 = self._ignored_zone
+                if zx0 <= sample.x <= zx1 and zy0 <= sample.y <= zy1:
+                    self._anchor_xy = None
+                    self._last_physical_ms = None
+                    return False
             # Grace window after clicking Approve/Resume so releasing the mouse does not self-abort.
             if self._mouse_grace_until_ms > 0.0 and (time.monotonic() * 1000.0) < self._mouse_grace_until_ms:
                 self._anchor_xy = (sample.x, sample.y)

@@ -23,7 +23,13 @@ from opendive_mcp.fast_vision import gemini_native_url
 from opendive_mcp.ocu_client import OcuClient
 from opendive_mcp.planner_llm import PlannerLlmClient, PlannerStep
 from opendive_mcp.playwright_client import PlaywrightClient, is_mcp_call_ok
-from opendive_mcp.qa_steer import CaptureProvider, ScreenQaEngine
+from opendive_mcp.qa_steer import (
+    QA_SYSTEM_PROMPT,
+    SPOILER_FREE_HINT_PROMPT,
+    CaptureProvider,
+    QaRegion,
+    ScreenQaEngine,
+)
 from opendive_mcp.supervisor import McpError, ToolDeniedError
 from opendive_mcp.vision_helpers import ChangeGate, mask_outside_window
 from opendive_mcp.vision_tier3 import (
@@ -203,8 +209,10 @@ async def run_qa_turn(
     emit: Callable[[Any], None], guide_highlight: bool = False,
     capture_provider: CaptureProvider | None = None,
     win_native_rpc: Any | None = None, visual_redactor: Any | None = None,
+    region: QaRegion | None = None, prefer_vision: bool = False,
+    spoiler_free: bool = False, speaking_tts: bool = False,
 ) -> AgentRunResult:
-    """Execute Screen-Aware Q&A (or Guide mode) and emit ``QaAnswerEvent``."""
+    """Execute Screen-Aware Q&A (or Guide / region-scoped spoiler-free hint mode) and emit ``QaAnswerEvent``."""
     if guide_highlight and (matched := find_guide_highlight_target(utterance, obs)) is not None:
         bounds, label, target_id = matched
         emit(OverlayHighlightEvent(target_id=target_id, bounds=bounds, label=label[:48], style="pulse", ttl_ms=config.overlay.highlight_ttl_ms))
@@ -212,6 +220,9 @@ async def run_qa_turn(
     engine = qa_engine
     if engine is None:
         vlm = _resolve_vlm_for_config(config)
+        sys_prompt = SPOILER_FREE_HINT_PROMPT if spoiler_free else QA_SYSTEM_PROMPT
+        vision_prompt = SPOILER_FREE_HINT_PROMPT if spoiler_free else "Answer concisely in 1-3 sentences based on this screenshot."
+        media_res = "high" if (spoiler_free or region is not None or prefer_vision) else "medium"
 
         async def _text_llm(*, system_prompt: str, ui_context: str | None, query: str, source: str) -> str:
             _ = source
@@ -228,7 +239,10 @@ async def run_qa_turn(
             if vlm is None:
                 raise RuntimeError("No multimodal VLM configured for screenshot Q&A")
             _, model, url, key, wire = vlm
-            return await call_text_or_vision_qa(system_prompt="Answer concisely in 1-3 sentences based on this screenshot.", user_prompt=query, url=url, model=model, api_key=key, wire_format=wire, png_bytes=png_bytes)
+            return await call_text_or_vision_qa(
+                system_prompt=vision_prompt, user_prompt=query, url=url, model=model, api_key=key,
+                wire_format=wire, png_bytes=png_bytes, media_resolution=media_res,
+            )
 
         def _default_capture_provider(_probe: ContextProbe) -> CapturedWindow:
             captured = capture_via_win_rpc(win_native_rpc, config) or capture_active_window_ram(None)
@@ -246,10 +260,14 @@ async def run_qa_turn(
             safety_cfg=config.safety, ax_provider=(lambda _p: obs.snapshot.text) if obs.source == "ax" else None,
             dom_provider=(lambda _p: obs.snapshot.text) if obs.source == "dom" else None,
             capture_provider=resolved_capture, text_llm=_text_llm, vision_llm=_vision_llm if vlm is not None else None,
+            system_prompt=sys_prompt,
         )
 
     try:
-        qa_evt = await engine.answer(utterance, probe)
+        qa_evt = await engine.answer(
+            utterance, probe, speaking_tts=speaking_tts, region=region,
+            prefer_vision=prefer_vision, spoiler_free=spoiler_free,
+        )
         emit(qa_evt)
         return AgentRunResult(status="ok", message=qa_evt.answer, tier=ExecutionTier.QA, steps_taken=1, qa_event=qa_evt)
     except Exception as exc:

@@ -44,7 +44,7 @@ from opendive_mcp.line_parser import build_byom_planner_endpoints
 from opendive_mcp.ocu_client import OcuClient
 from opendive_mcp.planner_llm import PlannerLlmClient, PlannerLlmError
 from opendive_mcp.playwright_client import PlaywrightClient
-from opendive_mcp.qa_steer import MidTaskSteerer, ScreenQaEngine
+from opendive_mcp.qa_steer import MidTaskSteerer, QaRegion, ScreenQaEngine
 from opendive_mcp.system1_grounded_planner import System1GroundedPlanner
 from opendive_mcp.vision_helpers import ChangeGate
 from opendive_mcp.vision_tier3 import FrontierBurstBudget, capture_active_window_ram
@@ -329,17 +329,32 @@ class LiveAgentLoop:
         )
 
     async def run_qa(
-        self, utterance: str, probe: ContextProbe, *, guide_highlight: bool = False
+        self,
+        utterance: str,
+        probe: ContextProbe,
+        *,
+        guide_highlight: bool = False,
+        region: QaRegion | None = None,
+        prefer_vision: bool = False,
+        spoiler_free: bool = False,
+        speaking_tts: bool = False,
     ) -> AgentRunResult:
-        """Execute Screen-Aware Q&A (or Guide mode) and emit ``QaAnswerEvent``."""
+        """Execute Screen-Aware Q&A (or Guide/region spoiler-free hint mode) and emit ``QaAnswerEvent``."""
         blocked = self._check_privacy_gates(probe)
         if blocked is not None:
             return AgentRunResult(status="blocked", message=blocked, tier=ev.ExecutionTier.QA)
-        obs = await self.observe(probe)
+        if prefer_vision and region is not None:
+            fallback_text = f"App: {probe.active_app or 'unknown'}\nWindow: {probe.active_window_title or 'unknown'}\nURL: {probe.active_url or 'none'}"
+            snap = prune_ax_snapshot(fallback_text, max_tokens=self.config.mcp.max_ax_tokens)
+            obs = ObservationSnapshot(source="empty", snapshot=snap, bounds=[], observation_ms=0.0, owner_app=probe.active_app or None, owner_pid=None)
+        else:
+            obs = await self.observe(probe)
         return await run_qa_turn(
             utterance, probe, obs, config=self.config, planner_fn=self._ensure_planner,
             qa_engine=self._qa_engine, emit=self._emit, guide_highlight=guide_highlight,
             win_native_rpc=self.win_native_rpc, visual_redactor=self.visual_redactor,
+            region=region, prefer_vision=prefer_vision, spoiler_free=spoiler_free,
+            speaking_tts=speaking_tts,
         )
 
     async def run_task(

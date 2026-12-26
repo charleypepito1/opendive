@@ -19,6 +19,7 @@ from opendive_daemon import overlay_prefs_voice as _opv
 from opendive_daemon import red_binding as _rb
 from opendive_daemon import repeat_escalation as _re
 from opendive_daemon import self_ui_and_teach as _st
+from opendive_daemon import session_triggers as _st_tr
 from opendive_daemon import task_queue as _tq
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import writing_style as _ws
@@ -96,6 +97,8 @@ class HeadlessDaemon:
         self._armed_trigger: TriggerSource | None = None
         self.task_queue = _tq.TaskQueue()
         self._draining_queue = False
+        self.watch_rules = _st_tr.WatchRuleRegistry()
+        self.active_cowork: _st_tr.CoWorkPlan | None = None
 
     def set_mode(
         self, mode: ExecutionMode, *, scoped_app: str | None = None, reason: str = "user_request"
@@ -178,6 +181,8 @@ class HeadlessDaemon:
             terms.extend((app.name, *app.aliases))
         for macro in self.macros.macros:
             terms.extend((macro.name, *macro.triggers))
+        for rule in self.watch_rules.list_rules():
+            terms.append(rule.trigger_phrase)
         if self.speech_branch is not None:
             self.speech_branch.set_keyterms(terms)
         return terms
@@ -385,6 +390,8 @@ class HeadlessDaemon:
         self, text: str, trigger_source: TriggerSource = TriggerSource.VOICE, *, stt_ms: float = 0.0
     ) -> DispatchOutcome:
         """Route and execute (or pause for confirmation) a finalized utterance."""
+        if (watch_out := _st_tr.handle_watch_rule_precheck(self, text, trigger_source, stt_ms=stt_ms)) is not None:
+            return watch_out
         pre_out, pre_text, skip_fastpath = _fe.handle_discourse_precheck(self, text, trigger_source, stt_ms=stt_ms)
         if pre_out is not None:
             return pre_out
@@ -432,7 +439,10 @@ class HeadlessDaemon:
             self._emit(self.fsm.steer_mid_task("spoken_steer"))
 
         if not self._draining_queue and self._pending_question is None and not skip_fastpath:
-            split_items = _tq.split_queued_tasks(cleaned)
+            cleaned, cowork = _st_tr.extract_and_register_cowork(self, cleaned)
+            if cowork is not None and (cowork.user_region is not None or cowork.draft_only):
+                skip_fastpath = True
+            split_items = _tq.split_queued_tasks(cleaned) if cowork is None else [cleaned]
             if len(split_items) >= 2:
                 cleaned = split_items[0]
                 queued_n = self.task_queue.start_batch(split_items[1:], effective_source)

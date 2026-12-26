@@ -400,13 +400,13 @@ class BrowserBridgeServer:
     async def clear_lens_highlights(self, pin: PinnedTabIdentity | Mapping[str, Any] | None = None, *, probe: ContextProbe | None = None, safety: SafetyConfig | None = None, timeout_s: float = 3.0) -> dict[str, Any]:
         return await self.call("clear_lens_highlights", {}, timeout_s=timeout_s, safety=safety, probe=probe, pin=pin)
 
-    async def type_text(self, text: str, *, selector: str | None = None, query: str | None = None, replace: bool = False, submit: bool = False, probe: ContextProbe | None = None, safety: SafetyConfig | None = None, timeout_s: float = 3.0, pin: PinnedTabIdentity | None = None) -> dict[str, Any]:
+    async def type_text(self, text: str, *, selector: str | None = None, query: str | None = None, replace: bool = False, submit: bool = False, tab_id: int | None = None, probe: ContextProbe | None = None, safety: SafetyConfig | None = None, timeout_s: float = 3.0, pin: PinnedTabIdentity | None = None) -> dict[str, Any]:
         eff_safety = safety or self._safety
         if probe is not None and (bf := _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(eff_safety))).blocked:
             raise BlindfoldBlockedError(f"sensitive_app_blindfold: {bf.reason}")
-        if pin is None:
+        if pin is None and tab_id is None:
             await self._enforce_active_tab_blindfold(safety=eff_safety, probe=probe)
-        params = {k: v for k, v in (("text", text), ("replace", replace), ("submit", submit), ("selector", selector), ("query", query)) if v is not None}
+        params = {k: v for k, v in (("text", text), ("replace", replace), ("submit", submit), ("selector", selector), ("query", query), ("tabId", tab_id)) if v is not None}
         return await self.call("type_text", params, timeout_s=timeout_s, safety=eff_safety, probe=probe, pin=pin)
 
     async def try_fast_browser_goal(self, goal: str, probe: ContextProbe, *, safety: SafetyConfig, adapter: OSAdapter | None = None) -> tuple[bool, str] | None:

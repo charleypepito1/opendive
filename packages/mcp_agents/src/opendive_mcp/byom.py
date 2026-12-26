@@ -316,6 +316,7 @@ async def call_text_or_vision_qa(
     api_key: str | None = None,
     wire_format: str = "openai",
     png_bytes: bytes | None = None,
+    media_resolution: str = "medium",
     disable_thinking: bool = True,
     timeout_s: float = 15.0,
     transport: httpx.AsyncBaseTransport | None = None,
@@ -334,7 +335,8 @@ async def call_text_or_vision_qa(
     if wire_format == "gemini_native":
         if png_bytes is not None:
             payload = build_gemini_vision_payload(
-                model, system_prompt, user_prompt, png_bytes, image_mime="image/png", max_output_tokens=300,
+                model, system_prompt, user_prompt, png_bytes, image_mime="image/png",
+                max_output_tokens=300, media_resolution=media_resolution,
             )
         else:
             gen_cfg: dict[str, Any] = {"maxOutputTokens": 300}

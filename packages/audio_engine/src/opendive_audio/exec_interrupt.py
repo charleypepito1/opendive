@@ -173,12 +173,14 @@ class ExecInterruptGate:
         apple_transcriber: Any = None, kws_hook: LocalKwsHook | None = None, vad: Any = None,
         vad_fn: Callable[[np.ndarray], float] | None = None, platform: str | None = None,
         sample_rate: int = SAMPLE_RATE, enabled: bool = True,
+        watch_phrase_matcher: Callable[[str], bool] | None = None,
     ) -> None:
         self.platform = sys.platform if platform is None else platform
         self.call_detector = call_detector or ExternalCallDetector(platform=self.platform)
         self.erle_guard = erle_guard or ErleEnergyGuard()
         self.apple_transcriber, self.kws_hook, self.vad, self._vad_fn = apple_transcriber, kws_hook, vad, vad_fn
         self.sample_rate, self.enabled = int(sample_rate), bool(enabled)
+        self.watch_phrase_matcher = watch_phrase_matcher
         self._rechunker = FrameRechunker(in_size=160, out_size=VAD_CHUNK_SAMPLES)
         self._last_vad_prob, self._last_emitted_partial = 0.0, ""
 
@@ -254,6 +256,12 @@ class ExecInterruptGate:
                 return None
             match = evaluate_discourse(partial, state=DaemonState.EXECUTING, trigger_source=TriggerSource.VOICE)
             if match.intent not in _EXECUTING_INTERRUPT_INTENTS:
+                if self.watch_phrase_matcher is not None and self.watch_phrase_matcher(partial):
+                    self._last_emitted_partial = partial
+                    return ExecInterruptSignal(
+                        intent=DiscourseIntent.NONE, phrase=partial, cleaned_text=partial,
+                        erle_db=erle_db, threshold_used=adjusted_threshold, backend="apple_speech",
+                    )
                 return None
             self._last_emitted_partial = partial
             return ExecInterruptSignal(
@@ -273,8 +281,12 @@ class ExecInterruptGate:
         else:
             match = evaluate_discourse(det.phrase, state=DaemonState.EXECUTING, trigger_source=TriggerSource.VOICE)
             if match.intent not in _EXECUTING_INTERRUPT_INTENTS:
-                return None
-            intent, cleaned = match.intent, match.cleaned_text
+                if self.watch_phrase_matcher is not None and self.watch_phrase_matcher(det.phrase):
+                    intent, cleaned = DiscourseIntent.NONE, det.phrase
+                else:
+                    return None
+            else:
+                intent, cleaned = match.intent, match.cleaned_text
         return ExecInterruptSignal(
             intent=intent, phrase=det.phrase, cleaned_text=cleaned,
             erle_db=erle_db, threshold_used=kws_threshold, backend="win_kws",

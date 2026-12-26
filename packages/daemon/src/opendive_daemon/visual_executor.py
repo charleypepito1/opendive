@@ -141,6 +141,14 @@ class VisualActionExecutor:
         with contextlib.suppress(Exception):
             return (self.adapter.get_active_window().app_name or "").strip() if self.adapter is not None else ""
         return ""
+
+    def _switched_away_app(self, *, step_idx: int, expected_app: str, prev_nav_action: bool, goal: str) -> str | None:
+        if "[CO-WORK MODE:" in goal or step_idx < 2 or not expected_app or prev_nav_action:
+            return None
+        cur_app = self._active_app_name()
+        if cur_app and cur_app.lower() != expected_app.lower() and "opendive" not in cur_app.lower():
+            return cur_app
+        return None
     def _capture_screen(self) -> tuple[_vt.CapturedWindow, Image.Image]:
         captured = capture_via_win_rpc(self.win_native_rpc, self.config) or self._capture_fn(None)
         img = _vh.mask_outside_window(captured.image, captured.window_bounds) if self.config.safety.scoped_app else captured.image
@@ -353,8 +361,8 @@ class VisualActionExecutor:
                     return veto
                 if (bf_msg := _v38.check_live_blindfold_and_purge(probe, config=self.config, adapter=self.adapter, keyframe_ring=self.keyframe_ring, desktop_gbuffer=self.desktop_gbuffer, visual_redactor=self.visual_redactor)[0]) is not None:
                     return AgentRunResult(status="blocked", message=bf_msg, tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
-                if step_idx >= 2 and expected_app and not prev_nav_action and (cur_app := self._active_app_name()) and cur_app.lower() != expected_app.lower() and "opendive" not in cur_app.lower():
-                    return AgentRunResult(status="ok", message=f"Paused - you switched to {cur_app}", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
+                if (switched_app := self._switched_away_app(step_idx=step_idx, expected_app=expected_app, prev_nav_action=prev_nav_action, goal=goal)) is not None:
+                    return AgentRunResult(status="ok", message=f"Paused - you switched to {switched_app}", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 prev_nav_action, step_pre_app, step_may_shift = False, "", False
                 t_step = time.perf_counter()
                 live_hud_app = self._active_app_name() or probe.active_app

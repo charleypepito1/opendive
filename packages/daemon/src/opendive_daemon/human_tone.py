@@ -226,6 +226,10 @@ def handle_micro_ack_event(player: MicroAckPlayer, event: Any) -> None:
         player.play("working")
     elif et == "confirm_request" and getattr(event, "risk", "") == "red":
         player.play("confirm")
+    elif et == "qa_answer" and getattr(event, "speaking_tts", False):
+        ans = str(getattr(event, "answer", "") or "").strip()
+        if ans:
+            player.speak_text_async(ans)
     elif et == "hold_state" and getattr(event, "held", False):
         player.stop()
 

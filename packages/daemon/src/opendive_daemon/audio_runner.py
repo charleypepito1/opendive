@@ -42,6 +42,8 @@ class AudioPipelineRunner:
         self.aec_bridge = aec_bridge or _oa.SplitAecBridge(daemon.config.audio, bypass_ns_for_stt=daemon.config.audio.bypass_ns_for_stt)
         self.clap_detector, self.speech_branch = clap_detector, speech_branch
         self.exec_interrupt_gate = exec_interrupt_gate
+        if self.exec_interrupt_gate is not None and getattr(self.exec_interrupt_gate, "watch_phrase_matcher", None) is None:
+            self.exec_interrupt_gate.watch_phrase_matcher = lambda txt: self.daemon.watch_rules.match(txt) is not None
         if self.speech_branch is not None and getattr(self.speech_branch, "on_partial", None) is None:
             self.speech_branch.on_partial = self._on_partial_transcript
         self.tts = tts or _oa.LazyKokoroTts(daemon.config.audio)

@@ -270,6 +270,50 @@ class MicroAckPlayer:
             return None
         return phrase
 
+    def speak_text(self, text: str, *, blindfold_active: bool = False) -> bool:
+        """Synthesize and speak a short spoken response (e.g. voice Q&A / clue) via Kokoro + AEC3."""
+        cleaned = " ".join((text or "").strip().split())
+        if not cleaned or blindfold_active:
+            return False
+        with self._lock:
+            if self._blindfold_active or self._mode == "off" or self._tts is None:
+                return False
+            tts = self._tts
+            duplex_fn = self._duplex_playback_fn
+        try:
+            pcm = tts.synthesize(cleaned[:400], speed=1.0, sample_rate=self._sample_rate)
+        except Exception:
+            return False
+        if pcm.size == 0:
+            return False
+        if duplex_fn is not None:
+            routed = False
+            with contextlib.suppress(Exception):
+                routed = bool(duplex_fn(self._to_16k_pcm(pcm)))
+            if routed:
+                return True
+        try:
+            self._play_fn(pcm, self._sample_rate)
+        except Exception:
+            return False
+        return True
+
+    def speak_text_async(self, text: str, *, blindfold_active: bool = False) -> None:
+        """Speak ``text`` on a non-blocking daemon thread so WS event dispatch never stalls."""
+        cleaned = " ".join((text or "").strip().split())
+        if not cleaned or blindfold_active:
+            return
+        with self._lock:
+            if self._blindfold_active or self._mode == "off" or self._tts is None:
+                return
+        threading.Thread(
+            target=self.speak_text,
+            args=(cleaned,),
+            kwargs={"blindfold_active": blindfold_active},
+            name="opendive-tts-speak",
+            daemon=True,
+        ).start()
+
     def stop(self) -> None:
         """Immediately halt any active micro-ack playback (barge-in, Esc, or abort)."""
         if self._duplex_stop_fn is not None:

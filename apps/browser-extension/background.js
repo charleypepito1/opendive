@@ -101,7 +101,7 @@ async function resolvePinnedTab(pin) {
   return { tab };
 }
 
-async function runInTab(func, args = [], rawPin = null) {
+async function runInTab(func, args = [], rawPin = null, explicitTabId = null) {
   if (rawPin != null) {
     const pin = normalizePin(rawPin);
     if (!pin) return { failure: { ok: false, errorCode: "tab_identity_changed", error: "invalid_pin", detail: "Pin requires integer tabId" } };
@@ -131,7 +131,8 @@ async function runInTab(func, args = [], rawPin = null) {
     }
     return { result: res, documentId: execRes?.documentId || pin.documentId || null, frameId: execRes?.frameId ?? pin.frameId ?? 0, pin: buildPin(tab, execRes, check.current), tab: tabMeta(tab) };
   }
-  const tab = await getActiveTab();
+  const tab = Number.isInteger(explicitTabId) ? await chrome.tabs.get(explicitTabId) : await getActiveTab();
+  assertTabAllowed(tab);
   const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func, args });
   return { result: res?.result, documentId: res?.documentId || null, frameId: res?.frameId ?? 0, tab: tabMeta(tab) };
 }
@@ -175,8 +176,20 @@ async function handleRpc(method, params = {}) {
     const url = String(params.url || "").trim();
     if (!/^https?:\/\//i.test(url)) throw new Error("Only http/https URLs allowed");
     assertTabAllowed({ url, title: "", incognito: false });
-    const tab = await chrome.tabs.create({ url, active: true });
-    if (tab.windowId) {
+    const wantActive = params.active !== false;
+    if (params.new_window && chrome.windows?.create) {
+      const winOpts = { url, focused: wantActive };
+      if (params.bounds && typeof params.bounds === "object") {
+        for (const k of ["left", "top", "width", "height"]) {
+          if (Number.isInteger(params.bounds[k])) winOpts[k] = params.bounds[k];
+        }
+      }
+      const win = await chrome.windows.create(winOpts);
+      const tab = Array.isArray(win?.tabs) && win.tabs.length ? win.tabs[0] : { id: null, windowId: win?.id ?? null, url, title: "" };
+      return { opened: true, id: tab.id, windowId: win?.id ?? tab.windowId ?? null, url, tab: tabMeta(tab) };
+    }
+    const tab = await chrome.tabs.create({ url, active: wantActive });
+    if (wantActive && tab.windowId) {
       const win = await chrome.windows.get(tab.windowId).catch(() => null);
       await chrome.windows.update(tab.windowId, win?.state === "minimized" ? { focused: true, state: "normal" } : { focused: true });
     }
@@ -198,23 +211,26 @@ async function handleRpc(method, params = {}) {
     const query = String(params.query || "").trim().toLowerCase();
     const ref = params.ref != null ? String(params.ref).trim() : "";
     const fp = params.pin?.elementFingerprint ?? params.pin?.element_fingerprint ?? null;
-    const run = await runInTab(domMap.clickInteractiveInPage, [query, fp, ref], params.pin ?? null);
+    const tid = Number.isInteger(params.tabId) ? params.tabId : (Number.isInteger(params.tab_id) ? params.tab_id : null);
+    const run = await runInTab(domMap.clickInteractiveInPage, [query, fp, ref], params.pin ?? null, tid);
     if (run.failure) return run.failure;
     return { ...(run.result || { clicked: false }), documentId: run.documentId, frameId: run.frameId, pin: run.pin || null, tab: run.tab };
   }
   if (method === "type_text" || method === "insert_text") {
-    const run = await runInTab(domPin.domTypeTextInPage, [params || {}], params.pin ?? null);
+    const tid = Number.isInteger(params.tabId) ? params.tabId : (Number.isInteger(params.tab_id) ? params.tab_id : null);
+    const run = await runInTab(domPin.domTypeTextInPage, [params || {}], params.pin ?? null, tid);
     if (run.failure) return run.failure;
     if (run.result?.code === "blindfold_blocked") throw new BlindfoldBlockedError(run.result.reason || "Password field blocked by blindfold", run.tab);
     return { ...(run.result || { ok: false, error: "type_text_failed" }), documentId: run.documentId, frameId: run.frameId, pin: run.pin || null, tab: run.tab };
   }
   if (method === "scroll_page") {
     const dir = String(params.direction || "down").toLowerCase(), amount = Number(params.amount || 600);
+    const tid = Number.isInteger(params.tabId) ? params.tabId : (Number.isInteger(params.tab_id) ? params.tab_id : null);
     const run = await runInTab((d, amt) => {
       const dy = d === "up" ? -Math.abs(amt) : Math.abs(amt);
       window.scrollBy({ top: dy, behavior: "smooth" });
       return { scrolled: true, dy };
-    }, [dir, amount], params.pin ?? null);
+    }, [dir, amount], params.pin ?? null, tid);
     if (run.failure) return run.failure;
     return { ...(run.result || { scrolled: false }), documentId: run.documentId, frameId: run.frameId, pin: run.pin || null, tab: run.tab };
   }
