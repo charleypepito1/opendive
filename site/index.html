@@ -8,11 +8,11 @@
   <meta name="description" content="OpenDive is an open-source, local-first voice assistant for macOS, Windows and Linux. Control apps and browser tabs without streaming your screen.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="OpenDive | Your computer, by voice.">
-  <meta property="og:description" content="Direct OS and browser control, a 378 MB local router and single-frame vision only when needed.">
-  <meta property="og:image" content="./assets/hero_banner.png">
+  <meta property="og:description" content="Open apps, search the web and review replies by voice on macOS, Windows and Linux.">
+  <meta property="og:image" content="https://charleypepito1.github.io/opendive/assets/hero_banner.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="OpenDive | Your computer, by voice.">
-  <meta name="twitter:image" content="./assets/hero_banner.png">
+  <meta name="twitter:image" content="https://charleypepito1.github.io/opendive/assets/hero_banner.png">
   <link rel="icon" href="./assets/opendive-icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
   <script defer src="./app.js"></script>
@@ -41,141 +41,111 @@
     <div class="wrap bar">
       <a class="brand" href="#top"><img src="./assets/opendive-icon.svg" width="36" height="36" alt="">OpenDive</a>
       <nav id="nav" aria-label="Main">
-        <a href="#download">Download</a><a href="#showcase">Showcase</a><a href="#how-it-works">How it works</a><a href="#privacy">Privacy</a><a href="#setup">Setup</a>
+        <a href="#film">Try the demo</a><a href="#how-it-works">How it works</a><a href="#privacy">Privacy</a><a href="#setup">Install</a>
       </nav>
       <div class="actions">
         <a class="button repo" href="https://github.com/charleypepito1/opendive" aria-label="GitHub"><svg><use href="#github"/></svg><span>GitHub</span></a>
-        <a class="button primary" href="#download"><svg><use href="#down"/></svg>Download</a>
-        <button class="menu" aria-label="Menu" aria-expanded="false" aria-controls="nav"><svg><path d="M3 8h18M3 16h18"/></svg></button>
+        <a class="button primary" href="#setup"><svg><use href="#down"/></svg>Download</a>
+        <button class="menu" aria-label="Menu" aria-expanded="false" aria-controls="nav"><svg viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg></button>
       </div>
     </div>
   </header>
   <main>
     <section class="hero">
+
       <div class="wrap intro">
-        <div class="headline">
-          <span class="badge"><i></i>Apache-2.0 <b>·</b> macOS, Windows &amp; Linux <b>·</b> Local-first</span>
-          <h1>Your computer,<br><em>by voice.</em></h1>
-          <p>Open apps, manage tabs, and draft replies without streaming your screen at 30 fps. OpenDive starts with the OS accessibility tree, live browser DOM, and a 378 MB local router. Vision uses one frame in RAM only when needed.</p>
-        </div>
-        <div class="art">
-          <canvas aria-hidden="true" width="1800" height="1300"></canvas>
-          <a class="hud" href="#how-it-works" aria-label="Explore the voice command Close all tabs except YouTube">
-            <span class="orb"><img src="./assets/opendive-icon.svg" alt=""></span>
-            <span class="utterance"><span class="meter" aria-hidden="true"></span>Close all tabs except YouTube<span class="caret"></span></span>
-            <svg><use href="#arrow"/></svg>
-          </a>
-        </div>
+        <h1>Your computer, <em>by voice.</em></h1>
+        <p>Open apps, search the web and draft replies while you work. <br>OpenDive is an open-source alternative to OpenAI Skydive.</p>
         <div id="download">
           <div class="cta">
             <a class="button primary" id="get" href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.dmg"><svg><use href="#mac"/></svg><span>Download for macOS</span></a>
-            <a class="button" href="#film"><svg><use href="#play"/></svg><span>See it in action</span></a>
+            <a class="button" href="#film"><svg><use href="#play"/></svg><span>Try the demo</span></a>
           </div>
-          <div class="platforms" role="group" aria-label="Download platform">
-            <button data-os="mac" aria-pressed="true"><svg><use href="#mac"/></svg>macOS</button>
-            <button data-os="windows" aria-pressed="false"><svg><use href="#windows"/></svg>Windows</button>
-            <button data-os="linux" aria-pressed="false"><svg><use href="#linux"/></svg>Linux</button>
+
+          <a class="other" href="#setup">macOS, Windows &amp; Linux <span>↓</span></a>
+        </div>
+      </div>
+      <div class="signal">
+        <canvas aria-hidden="true"></canvas>
+        <a class="pill" href="#film" aria-label="Try the reply demo">
+          <img src="./assets/opendive-icon.svg" alt="">
+          <span><span class="meter" aria-hidden="true"></span>Tell Alex I’m free at three<span class="cursor"></span></span>
+          <svg><use href="#mic"/></svg>
+        </a>
+      </div>
+    </section>
+
+    <section id="film" class="wrap section split">
+      <div>
+        <span class="label">Interactive demo</span>
+        <h2>Try a command.</h2>
+        <p>Pick a phrase to see a simulated result. Your edits stay in this browser.</p>
+        <div class="choices" aria-label="Example commands">
+          <button aria-pressed="true">“Tell Alex I’m free at three”</button>
+          <button aria-pressed="false">“Search YouTube for lo-fi beats”</button>
+          <button aria-pressed="false">“Close all tabs except YouTube”</button>
+        </div>
+      </div>
+      <div class="desk">
+        <div class="window" aria-live="polite">
+          <div id="reply">
+            <div class="title"><svg><use href="#shield"/></svg>Send message <small>Preview</small></div>
+            <label for="draft">To Alex · Discord</label>
+            <textarea id="draft" autocomplete="off" spellcheck="false" rows="3" maxlength="500">Hey Alex, I’m free at 3. Does that work for you?</textarea>
+            <div class="buttons"><button id="cancel">Cancel</button><button class="button" id="approve">Approve</button></div>
           </div>
-          <div class="files">
-            <a id="installer" href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.dmg">Apple Silicon .dmg</a>
-            <a id="archive" href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.app.tar.gz">.app.tar.gz</a>
-            <button data-copy="cli"><svg><use href="#terminal"/></svg>Copy CLI</button>
-            <a class="checksum" href="https://github.com/charleypepito1/opendive/releases/latest/download/SHA256SUMS.txt" title="Download SHA256SUMS.txt"><svg><use href="#shield"/></svg>SHA-256</a>
+          <div id="search" hidden>
+            <div class="title">YouTube <small>Preview</small></div>
+            <div class="query">lo-fi beats</div>
+            <p>OpenDive builds a search link locally. Your browser opens the results on YouTube.</p>
+            <a href="https://www.youtube.com/results?search_query=lo-fi+beats" target="_blank" rel="noopener">Open search on YouTube ↗</a>
           </div>
+          <div id="tabs" hidden>
+            <div class="title">Browser tabs <small>Preview</small></div>
+            <div class="tabstrip"><span>Inbox</span><strong>YouTube</strong><span>Docs</span></div>
+            <p>Keep YouTube open and close the other two tabs in this example.</p>
+            <button class="button" id="close-tabs">Close other tabs</button>
+          </div>
+          <div id="result" hidden><h3></h3><p></p><button class="button">Try again</button></div>
         </div>
       </div>
     </section>
 
-    <section class="wrap section" id="film">
-      <div class="section-head">
-        <div><p class="label">Product tour</p><h2>OpenDive in action.</h2></div>
-        <div class="paging">
-          <span id="counter">01 / 04</span>
-          <button class="previous" aria-label="Previous chapter"><svg><use href="#arrow"/></svg></button>
-          <button aria-label="Next chapter"><svg><use href="#arrow"/></svg></button>
-        </div>
-      </div>
-      <div class="cinema">
-        <div class="stage">
-          <video id="promo-video" data-src="./assets/promo.mp4" poster="./assets/hero_banner.png" preload="metadata" controls playsinline hidden aria-label="OpenDive product film"></video>
-          <div id="slides">
-            <img src="./assets/hero_banner.png" alt="OpenDive uses direct OS and browser control before vision">
-            <img hidden src="./assets/hud_orb_listening.png" alt="The companion captures a command to open Discord and answer Alex">
-            <img hidden src="./assets/hud_permission_card.png" alt="A Discord draft waiting for permission to send">
-            <img hidden src="./assets/setup_writing_voice.png" alt="Writing Voice settings with five examples">
-          </div>
-        </div>
-        <div class="chapters" role="group" aria-label="Storyboard preview">
-          <button aria-pressed="true"><small>01</small><span>Direct OS &amp; DOM<small>OpenDive reads the controls in your apps and tabs directly, so it can act without a screenshot.</small></span></button>
-          <button aria-pressed="false"><small>02</small><span>378 MB Local Router<small>A small model on your computer turns spoken intent into an action, even offline.</small></span></button>
-          <button aria-pressed="false"><small>03</small><span>Precision Rail RED Gate<small>Check the recipient and edit the message before you approve the send.</small></span></button>
-          <button aria-pressed="false"><small>04</small><span>15-Sample Writing Voice<small>Give OpenDive a few examples of your writing to shape the tone of future drafts.</small></span></button>
-        </div>
+    <video hidden id="promo-video" class="wrap" controls playsinline preload="none" poster="./assets/hero_banner.png" aria-label="OpenDive product film"></video>
+    <section class="wrap section split" id="how-it-works">
+      <div><span class="label">How it works</span><h2>From speech<br>to action.</h2>
+      <p>Use a hotkey, double clap or type a command. OpenDive chooses a way to carry it out based on what you ask.</p></div>
+      <div class="rows">
+        <article><h3>Shortcuts run locally</h3><p>Say “Open Discord” and OpenDive looks for the app on your computer. No language model is needed for that shortcut.</p></article>
+        <article><h3>Apps and browsers provide context</h3><p>OpenDive can read the controls your apps expose. An optional browser extension gives it access to tab titles, links and buttons.</p></article>
+        <article><h3>Vision fills in missing details</h3><p>If a control has no readable label, OpenDive can ask a vision model to inspect a screenshot.</p></article>
       </div>
     </section>
-
-    <section class="wrap section" id="how-it-works">
-      <p class="label">How it works</p>
-      <h2>Follow a voice command.</h2>
-      <p class="lead">Try a command to see where it resolves. Times illustrate routing on a sample setup and exclude your approval time.</p>
-      <div class="cascade">
-        <div class="commands" role="group" aria-label="Example voice commands">
-          <button aria-pressed="true"><svg><use href="#mic"/></svg>Close all tabs except YouTube</button>
-          <button aria-pressed="false"><svg><use href="#mic"/></svg>Open Discord</button>
-          <button aria-pressed="false"><svg><use href="#mic"/></svg>Reply I'm running 10 min late</button>
-          <button aria-pressed="false"><svg><use href="#mic"/></svg>Click the red thumbnail</button>
-        </div>
-        <div class="trace" aria-live="polite" aria-atomic="true">
-          <ol>
-            <li>Tier-0 Offline <code>&lt; 5 ms</code></li>
-            <li aria-current="step">Turbo Browser DOM <code>~12 ms</code></li>
-            <li>378 MB Local GGUF <code>~180 ms</code></li>
-            <li>Single-Frame RAM Vision <code>~1.8 s</code></li>
-          </ol>
-          <p id="resolution">The browser bridge matches tab titles and keeps YouTube open.</p>
-          <dl>
-            <div><dt>Latency</dt><dd>~12 ms</dd></div>
-            <div><dt>Screenshots sent</dt><dd>0</dd></div>
-            <div><dt>Cost</dt><dd>$0</dd></div>
-          </dl>
-        </div>
-      </div>
+    <section id="showcase" class="wrap section split">
+      <img src="./assets/setup_writing_voice.png" loading="lazy" alt="Writing Voice settings with examples of personal messages">
+      <div><span class="label">Writing Voice</span><h2>How would you say it?</h2><p>Give OpenDive up to 15 examples of your writing. It uses your greetings, phrasing and sign-offs to shape a draft you can review before sending.</p></div>
     </section>
-
-    <section class="wrap section" id="showcase">
-      <p class="label">Showcase</p>
-      <h2>On your desktop.</h2>
-      <div class="gallery">
-        <article>
-          <a class="screen" href="./assets/hud_orb_listening.png" aria-label="View full-size Companion Orb"><img loading="lazy" src="./assets/hud_orb_listening.png" alt="The compact listening HUD transcribing a Discord command"></a>
-          <h3>Companion Orb HUD</h3><p>Watch the transcript form as you speak, without losing sight of your work.</p>
-        </article>
-        <article>
-          <a class="screen" href="./assets/hud_permission_card.png" aria-label="View full-size Precision Rail"><img loading="lazy" src="./assets/hud_permission_card.png" alt="Precision Rail RED approval card with Edit, Cancel and Yes, do it controls"></a>
-          <h3>Precision Rail RED approval</h3><p>Edit, cancel or approve. After approval, OpenDive returns focus to the original app before it acts.</p>
-        </article>
-        <article>
-          <a class="screen" href="./assets/setup_writing_voice.png" aria-label="View full-size Writing Voice settings"><img loading="lazy" src="./assets/setup_writing_voice.png" alt="Writing Voice trainer and locally saved style preferences"></a>
-          <h3>Your writing voice</h3><p>Paste up to 15 messages or emails. Your examples stay in your local profile, so each user gets their own writing style.</p>
-        </article>
-      </div>
-    </section>
-
     <section class="wrap section" id="privacy">
-      <p class="label">Privacy &amp; safety</p><h2>You have the final say.</h2>
+      <span class="label">Privacy &amp; safety</span><h2>You have the final say.</h2>
       <div class="policies">
-        <article><svg><use href="#eye"/></svg><h3>Automatic blindfold</h3><p>OpenDive blocks screen and interface reads when it detects 1Password, Bitwarden, known banking domains or Incognito tabs.</p></article>
-        <article><svg><use href="#frame"/></svg><h3>One frame in RAM</h3><p>Vision captures a single frame and saves zero screenshots to disk by default. A cloud vision provider receives that frame if you choose one.</p></article>
-        <article><svg><use href="#shield"/></svg><h3>Code enforces RED</h3><p>Sending messages, deleting files and other sensitive actions require explicit approval. The model cannot waive that check.</p></article>
-        <article><svg><use href="#mouse"/></svg><h3>Physical override</h3><p>Move your mouse to interrupt pointer control. Press <kbd>Esc</kbd> twice to trigger the emergency stop.</p></article>
-        <article><svg><use href="#code"/></svg><h3>Apache-2.0</h3><p>OpenDive is open source. License checks keep GPL dependencies and noncommercial weights out of releases.</p></article>
-        <article><svg><use href="#monitor"/></svg><h3>Built for daily work</h3><p>Open apps, manage tabs and draft replies. Continuous 30 fps tasks like painting on a canvas are outside OpenDive's scope.</p></article>
+        <article><svg><use href="#shield"/></svg><h3>Review before sending</h3><p>OpenDive pauses for approval on sensitive actions like sending a message. Edit the draft or cancel the action.</p></article>
+        <article><svg><use href="#eye"/></svg><h3>Choose what runs locally</h3><p>Use local models or connect a cloud provider. Hosted models can receive task text and screenshots. <a href="https://github.com/charleypepito1/opendive/blob/main/docs/SECURITY.md">Privacy details ↗</a></p></article>
+        <article><svg><use href="#mouse"/></svg><h3>Take back control</h3><p>Move your mouse to interrupt pointer control. Press <kbd>Esc</kbd> twice for an emergency stop.</p></article>
       </div>
     </section>
-
     <section class="wrap section" id="setup">
-      <p class="label">Setup</p><h2>Get started with OpenDive.</h2>
-      <div class="platforms" role="group" aria-label="Setup platform"></div>
+      <span class="label">Installation</span><h2>Get OpenDive.</h2>
+      <div class="platforms" role="group" aria-label="Setup platform">
+        <button data-os="mac" aria-pressed="true"><svg><use href="#mac"/></svg>macOS</button>
+        <button data-os="windows" aria-pressed="false"><svg><use href="#windows"/></svg>Windows</button>
+        <button data-os="linux" aria-pressed="false"><svg><use href="#linux"/></svg>Linux</button>
+      </div>
+      <div class="files">
+        <a id="installer" href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.dmg">Apple Silicon .dmg</a>
+        <a id="archive" href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.app.tar.gz">.app.tar.gz</a>
+        <button data-copy="cli"><svg><use href="#terminal"/></svg>Copy CLI</button>
+        <a class="checksum" href="https://github.com/charleypepito1/opendive/releases/latest/download/SHA256SUMS.txt" title="Download SHA256SUMS.txt"><svg><use href="#shield"/></svg>SHA-256</a>
+      </div>
       <div class="guide">
         <ol class="steps">
           <li><h3>Download OpenDive</h3><p><a id="package" href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.dmg">Apple Silicon .dmg</a> or review and copy the terminal installer below.</p>
@@ -184,7 +154,7 @@
           <li><h3>Verify and install</h3><p id="install">Check the download, then open the DMG and drag OpenDive into Applications.</p></li>
           <li><h3>Grant permissions</h3><p id="permissions">Allow Microphone, Accessibility and Input Monitoring in Privacy &amp; Security. Allow Screen Recording for vision.</p></li>
           <li><h3>Connect your browser <small>Optional</small></h3><p>Unzip the <a href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-browser-extension.zip">Turbo Browser Bridge extension</a>. Turn on developer mode in your browser's extensions page and choose Load unpacked.</p></li>
-          <li><h3>Choose a brain</h3><p>Stay local for $0 with the built-in router or Ollama. For cloud tasks, bring your own key (BYOK) for Gemini Helium with eligible Google credits, OpenAI or Anthropic. Provider fees may apply.</p></li>
+          <li><h3>Choose your models</h3><p>Use local models or connect a hosted service with your own API key. Provider fees may apply. <a href="https://github.com/charleypepito1/opendive/blob/main/docs/getting-started.md#choose-your-models">Compare configurations</a>.</p></li>
         </ol>
         <aside>
           <h3><svg><use href="#shield"/></svg>Community builds &amp; signing</h3>
@@ -193,15 +163,6 @@
           <p id="verify-help">Run this in the download folder. Look for OK beside your installer. Other files may be listed as missing.</p>
           <div class="snippet"><code id="verify">shasum -a 256 -c SHA256SUMS.txt</code><button data-copy="verify" aria-label="Copy SHA-256 verification"><svg><use href="#copy"/></svg></button></div>
           <p>A matching checksum checks integrity only. Stop if it differs or you don't trust the source.</p>
-          <div id="gatekeeper">
-            <h4>macOS Gatekeeper</h4>
-            <p>If Gatekeeper blocks a verified build you trust, this removes quarantine from the installed app.</p>
-            <div class="snippet"><code id="quarantine">xattr -dr com.apple.quarantine /Applications/OpenDive.app</code><button data-copy="quarantine" aria-label="Copy Gatekeeper command"><svg><use href="#copy"/></svg></button></div>
-          </div>
-          <div id="smartscreen" hidden>
-            <h4>Windows SmartScreen</h4>
-            <p>Only for a verified build you trust, select <strong>More info → Run anyway</strong> if SmartScreen prompts you.</p>
-          </div>
         </aside>
       </div>
     </section>
@@ -209,7 +170,7 @@
   <footer class="wrap">
     <a class="brand" href="#top"><img width="32" height="32" src="./assets/opendive-icon.svg" alt="">OpenDive</a>
     <a href="https://github.com/charleypepito1/opendive/blob/main/LICENSE">Apache-2.0</a>
-    <nav aria-label="Project"><a href="https://github.com/charleypepito1/opendive">GitHub</a><a href="https://github.com/charleypepito1/opendive/releases/latest">Releases</a><a href="https://github.com/charleypepito1/opendive/blob/main/docs/SECURITY.md">Security</a><a href="https://github.com/charleypepito1/opendive/issues">Issues</a><a href="https://github.com/charleypepito1/opendive/discussions">Discussions</a></nav>
+    <nav aria-label="Project"><a href="https://github.com/charleypepito1/opendive">GitHub</a><a href="https://github.com/charleypepito1/opendive/releases/latest">Releases</a><a href="https://github.com/charleypepito1/opendive/blob/main/docs/SECURITY.md">Security</a><a href="https://github.com/charleypepito1/opendive/issues">Issues</a><a href="https://github.com/charleypepito1/opendive/blob/main/docs/getting-started.md">Guide</a></nav>
   </footer>
   <div id="notice" role="status"></div>
 </body>
