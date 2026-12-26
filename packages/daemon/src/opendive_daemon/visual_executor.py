@@ -555,7 +555,7 @@ class VisualActionExecutor:
                         step_pre_app, step_may_shift = self._active_app_name(), True
                     t_disp0 = time.perf_counter()
                     if step.action == "open_url" and self._action_runner is _va.execute_visual_action and self.browser_bridge is not None:
-                        ok, desc = await _va.execute_open_url_turbo(step.text or "", browser_bridge=self.browser_bridge, adapter=self.adapter, safety=self.config.safety, probe=probe)
+                        ok, desc = await _va.execute_open_url_turbo(step.text or "", browser_bridge=self.browser_bridge, adapter=self.adapter, safety=self.config.safety, probe=probe, steal_focus=(step_idx < 2 or "[CO-WORK MODE:" not in goal))
                     else:
                         run_kw: dict[str, Any] = {"logical_xy": logical_xy, "adapter": self.adapter, "abort_check": abort_check, **({"end_xy": end_xy} if step.action == "drag" else {})}
                         ok, desc = await asyncio.to_thread(self._action_runner, step, **run_kw)

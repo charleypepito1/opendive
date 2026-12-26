@@ -34,20 +34,21 @@ QaRegion = Literal["left", "right", "top", "bottom"]
 
 
 def crop_image_region(image: Any, region: QaRegion | None) -> Any:
-    """Crop a PIL Image in volatile RAM to a screen half with slight overlap so edges never clip."""
+    """Crop a PIL Image in volatile RAM to an exact non-overlapping screen half (zero neighbor bleed)."""
     if region is None or not hasattr(image, "size") or not hasattr(image, "crop"):
         return image
     w, h = int(image.size[0]), int(image.size[1])
     if w < 16 or h < 16:
         return image
+    mid_x, mid_y = w // 2, h // 2
     if region == "left":
-        return image.crop((0, 0, min(w, int(w * 0.52)), h))
+        return image.crop((0, 0, mid_x, h))
     if region == "right":
-        return image.crop((max(0, int(w * 0.48)), 0, w, h))
+        return image.crop((mid_x, 0, w, h))
     if region == "top":
-        return image.crop((0, 0, w, min(h, int(h * 0.52))))
+        return image.crop((0, 0, w, mid_y))
     if region == "bottom":
-        return image.crop((0, max(0, int(h * 0.48)), w, h))
+        return image.crop((0, mid_y, w, h))
     return image
 
 

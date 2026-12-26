@@ -22,6 +22,8 @@ _BATCH_SWEEP_RE = re.compile(
     r"(?:emails?|mails?|messages?|dms?|chats?|replies|notifications?|items?|tasks?|comments?|tickets?)"
     r"|(?:answer|reply\s+to|respond\s+to|check|clear|archive|process|handle|go\s+through|sort|organize)\s+"
     r"(?:all|every|each)\b"
+    r"|go\s+through\s+(?:today'?s\s+|my\s+|the\s+)?(?:new|unread|recent|pending)\b"
+    r"|draft\s+replies\b"
     r"|one\s+by\s+one"
     r"|each\s+(?:new\s+|unread\s+)?(?:email|mail|message|dm|chat|item)"
     r")"
