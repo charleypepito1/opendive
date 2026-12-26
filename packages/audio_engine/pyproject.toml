@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "opendive-audio"
 version = "0.1.0"
 description = "Full-duplex local CPU audio engine (AEC3, YAMNet clap FSM, Silero VAD, Smart Turn v3.2, Moonshine, Kokoro-82M) for OpenDive."
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.15"
 license = { text = "Apache-2.0" }
 dependencies = [
     "opendive-protocol",

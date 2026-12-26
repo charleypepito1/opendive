@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "opendive-daemon"
 version = "0.1.0"
 description = "OpenDive daemon, loopback WS server, CLI, doctor, and calibration wizards."
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.15"
 license = { text = "Apache-2.0" }
 dependencies = [
     "opendive-protocol",
