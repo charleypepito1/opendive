@@ -48,6 +48,7 @@ _COND_NEED_SAY_RE = re.compile(
 _COND_IF_SAY_DO_RE = re.compile(
     r"(?i)(?:,?\s*(?:and|et)\s+)?\b(?:if|when|whenever)\s+i\s+say\s+['\"]?(?P<trigger>[a-z][a-z0-9\s-]{0,24})['\"]?"
     r"\s*(?:,|\bthen\b|:|\s+then\s+)\s*(?P<action>[^.!?\n]{3,160})"
+    r"(?:[.!?]+\s*(?P<extra>(?:don'?t|do\s+not|never|without)\s+(?:give|tell|reveal|spoil|say|show)[^.!?\n]{0,80}))?[!?.\s]*"
 )
 
 # Split-screen side clauses: "on the left side open wordle which I'll do" / "on the right side of my screen my email ..."
@@ -61,6 +62,12 @@ _SIDE_MENTION_RE = re.compile(
     r"(?i)\bon\s+the\s+(?P<region>left|right)(?:\s+(?:side|half))?(?:\s+of\s+(?:my|the)\s+screen)?\s+"
     r"(?:(?:open|put|place|show|launch)\s+)?(?P<target>[a-z0-9][a-z0-9\s.'-]{1,40}?)(?=\s+(?:and|which|that|so|while|if)\b|[,.!?]|$)"
 )
+_TARGET_FIRST_RE = re.compile(
+    r"(?i)\b(?:open|put|place|show|launch|keep)\s+(?P<target>[a-z0-9][a-z0-9 '-]{0,39}?)"
+    r"\s+on\s+the\s+(?P<region>left|right)\b"
+)
+_MAIL_RE = re.compile(r"(?i)\b(?:e-?mail|mail|gmail|outlook|inbox)\b")
+_COMPOSE_RE = re.compile(r"(?i)\b(?:craft|compose|prepare|write)\s+(?:a\s+)?(?:answers?|repl(?:y|ies)|responses?)\b")
 _TRIGGER_WRAPPER_RE = re.compile(
     r"(?i)^(?:(?:hey|yo|ok|okay|please|can\s+you|could\s+you|give\s+me|i\s+need|need|get\s+me|show\s+me|tell\s+me)\s+)*"
     r"(?:a\s+|an\s+|one\s+|another\s+|the\s+)?(?P<core>[a-z0-9][a-z0-9\s-]{0,30}?)"
@@ -102,6 +109,8 @@ class CoWorkPlan:
     draft_only: bool = False
     watch_rules: tuple[WatchRule, ...] = ()
     execution_guidance: str = ""
+    sides: tuple[tuple[Literal["left", "right"], str], ...] = ()
+    pure_rule_registration: bool = False
 
     @property
     def active(self) -> bool:
@@ -152,37 +161,56 @@ class WatchRuleRegistry:
         if cleaned in self._rules:
             return self._rules[cleaned]
         # Allow polite wrappers like "give me a clue", "I need a clue", "clue please".
-        if len(cleaned.split()) <= 7 and (m := _TRIGGER_WRAPPER_RE.match(utterance.strip())) is not None:
+        if len(cleaned.split()) <= 7 and (m := _TRIGGER_WRAPPER_RE.match(cleaned)) is not None:
             core = _clean_phrase(m.group("core"))
             if core in self._rules:
                 return self._rules[core]
         return None
 
 
-def extract_cowork_and_triggers(utterance: str) -> CoWorkPlan:
+def extract_cowork_and_triggers(utterance: str, *, prior: CoWorkPlan | None = None) -> CoWorkPlan:
     """Extract conditional WatchRules, split-screen user/agent ownership, and draft-only intent."""
-    raw = " ".join(utterance.strip().split())
+    raw = " ".join(utterance.replace("\u2019", "'").strip().split())
     if not raw:
         return CoWorkPlan(immediate_goal="")
 
-    user_region: Literal["left", "right"] | None = None
-    agent_region: Literal["left", "right"] | None = None
-    user_target = ""
-    agent_target = ""
+    user_region: Literal["left", "right"] | None = prior.user_region if prior is not None else None
+    agent_region: Literal["left", "right"] | None = prior.agent_region if prior is not None else None
+    user_target = prior.user_target if prior is not None else ""
+    agent_target = prior.agent_target if prior is not None else ""
 
-    if (um := _USER_OWNED_SIDE_RE.search(raw)) is not None:
+    layout = re.sub(r"(?i)\b(left|right),\s+", r"\1 ", raw)
+    if (um := _USER_OWNED_SIDE_RE.search(layout)) is not None:
         reg_val = um.group("region").lower()
         user_region = "left" if reg_val == "left" else "right"
         agent_region = _opposite_region(user_region)
         user_target = " ".join(um.group("target").strip().split())
 
-    for sm in _SIDE_MENTION_RE.finditer(raw):
-        side = sm.group("region").lower()
-        target = " ".join(sm.group("target").strip().split())
-        if user_region is not None and side == agent_region and not agent_target:
-            agent_target = target
-        elif user_region is not None and side == user_region and not user_target:
-            user_target = target
+    sides: dict[Literal["left", "right"], str] = dict(prior.sides) if prior is not None else {}
+    for m in _SIDE_MENTION_RE.finditer(layout):
+        side_k: Literal["left", "right"] = "left" if m.group("region").lower() == "left" else "right"
+        sides[side_k] = m.group("target").strip()
+    for match in _TARGET_FIRST_RE.finditer(raw):
+        side_k = "left" if match.group("region").lower() == "left" else "right"
+        sides[side_k] = match.group("target").strip()
+
+    draft_only = bool(
+        (prior.draft_only if prior is not None else False)
+        or _DRAFT_ONLY_RE.search(raw)
+        or (len(sides) == 2 and _MAIL_RE.search(raw) and _COMPOSE_RE.search(raw))
+    )
+    # A pair of window positions alone doesn't grant the agent ownership of either side.
+    if not user_region and draft_only and len(sides) == 2 and _SPOILER_FREE_HINTS_RE.search(raw):
+        mail_sides = [side for side, target in sides.items() if _MAIL_RE.search(target)]
+        if len(mail_sides) == 1:
+            inferred_agent: Literal["left", "right"] = "left" if mail_sides[0] == "left" else "right"
+            agent_region = inferred_agent
+            user_region = _opposite_region(inferred_agent)
+            user_target = sides[user_region]
+    if agent_region:
+        agent_target = sides.get(agent_region, agent_target)
+    if user_region and not user_target:
+        user_target = sides.get(user_region, "")
 
     rules: list[WatchRule] = []
     immediate = raw
@@ -223,9 +251,12 @@ def extract_cowork_and_triggers(utterance: str) -> CoWorkPlan:
         for m in list(_COND_IF_SAY_DO_RE.finditer(raw)):
             trig = _clean_phrase(m.group("trigger"))
             action = " ".join(m.group("action").strip().split())
+            extra = " ".join((m.group("extra") or "").strip().split())
+            if extra:
+                action = f"{action}. {extra}"
             if not trig or not action:
                 continue
-            spoiler_free = bool(_SPOILER_FREE_HINTS_RE.search(action) or _SPOILER_FREE_HINTS_RE.search(trig))
+            spoiler_free = bool(_SPOILER_FREE_HINTS_RE.search(action) or _SPOILER_FREE_HINTS_RE.search(trig) or extra)
             reg: ScreenRegion | None = user_region
             if re.search(r"(?i)\bleft\b", action):
                 reg = "left"
@@ -248,7 +279,7 @@ def extract_cowork_and_triggers(utterance: str) -> CoWorkPlan:
             immediate = immediate.replace(m.group(0), " ")
 
     immediate = re.sub(r"\s+", " ", immediate).strip(" ,.;")
-    draft_only = bool(_DRAFT_ONLY_RE.search(raw))
+    pure_rule = bool(rules) and not immediate
 
     guidance_parts: list[str] = []
     if user_region and agent_region:
@@ -271,7 +302,7 @@ def extract_cowork_and_triggers(utterance: str) -> CoWorkPlan:
         )
 
     return CoWorkPlan(
-        immediate_goal=immediate or raw,
+        immediate_goal="" if pure_rule else (immediate or raw),
         user_region=user_region,
         agent_region=agent_region,
         user_target=user_target,
@@ -279,6 +310,8 @@ def extract_cowork_and_triggers(utterance: str) -> CoWorkPlan:
         draft_only=draft_only,
         watch_rules=tuple(rules),
         execution_guidance="\n".join(guidance_parts),
+        sides=tuple(sides.items()),
+        pure_rule_registration=pure_rule,
     )
 
 
@@ -301,10 +334,8 @@ def _detect_screen_size() -> tuple[float, float]:
         try:
             cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
             cg.CGMainDisplayID.restype = ctypes.c_uint32
-            cg.CGDisplayPixelsWide.argtypes = [ctypes.c_uint32]
-            cg.CGDisplayPixelsWide.restype = ctypes.c_size_t
-            cg.CGDisplayPixelsHigh.argtypes = [ctypes.c_uint32]
-            cg.CGDisplayPixelsHigh.restype = ctypes.c_size_t
+            for fn in (cg.CGDisplayPixelsWide, cg.CGDisplayPixelsHigh):
+                fn.argtypes, fn.restype = [ctypes.c_uint32], ctypes.c_size_t
             did = cg.CGMainDisplayID()
             w, h = int(cg.CGDisplayPixelsWide(did)), int(cg.CGDisplayPixelsHigh(did))
             if w > 0 and h > 0:
@@ -313,8 +344,8 @@ def _detect_screen_size() -> tuple[float, float]:
             pass
     elif sys.platform == "win32":
         try:
-            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-            w, h = int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
+            u32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            w, h = int(u32.GetSystemMetrics(0)), int(u32.GetSystemMetrics(1))
             if w > 0 and h > 0:
                 return (float(w), float(h))
         except Exception:
@@ -322,11 +353,7 @@ def _detect_screen_size() -> tuple[float, float]:
     return (1920.0, 1200.0)
 
 
-def extract_and_register_cowork(daemon: HeadlessDaemon, cleaned: str) -> tuple[str, CoWorkPlan | None]:
-    """Register any conditional WatchRules and arm zone-scoped MouseGuard for split-screen co-work."""
-    plan = extract_cowork_and_triggers(cleaned)
-    if not plan.active:
-        return (cleaned, None)
+def _apply_cowork_plan(daemon: HeadlessDaemon, plan: CoWorkPlan) -> None:
     for rule in plan.watch_rules:
         daemon.watch_rules.register(rule)
     if plan.watch_rules and daemon.speech_branch is not None:
@@ -335,16 +362,26 @@ def extract_and_register_cowork(daemon: HeadlessDaemon, cleaned: str) -> tuple[s
     if plan.user_region is not None and daemon.input_guard is not None:
         w, h = _detect_screen_size()
         daemon.input_guard.set_ignored_zone(compute_user_zone(plan.user_region, screen_width=w, screen_height=h))
+
+
+def extract_and_register_cowork(daemon: HeadlessDaemon, cleaned: str) -> tuple[str, CoWorkPlan | None]:
+    """Register any conditional WatchRules and arm zone-scoped MouseGuard for split-screen co-work."""
+    plan = extract_cowork_and_triggers(cleaned, prior=daemon.active_cowork)
+    if not plan.active:
+        if plan.sides:
+            daemon.active_cowork = plan
+        return (cleaned, None)
+    _apply_cowork_plan(daemon, plan)
     goal = plan.immediate_goal
     if plan.execution_guidance:
-        goal = f"{goal}\n{plan.execution_guidance}"
+        goal = f"{goal}\n{plan.execution_guidance}" if goal else plan.execution_guidance
     return (goal, plan)
 
 
 def handle_watch_rule_precheck(
     daemon: HeadlessDaemon, text: str, trigger_source: TriggerSource, *, stt_ms: float = 0.0
 ) -> DispatchOutcome | None:
-    """Intercept registered conditional triggers (e.g. 'clue') in < 1 ms without aborting background work."""
+    """Intercept registered conditional triggers (or pure rule registrations) in < 1 ms without aborting work."""
     raw = text.strip()
     if not raw or daemon.fsm.state in {DaemonState.DICTATING, DaemonState.AWAITING_CONFIRM, DaemonState.HELD}:
         return None
@@ -365,6 +402,18 @@ def handle_watch_rule_precheck(
 
     rule = daemon.watch_rules.match(raw)
     if rule is None:
+        # Handle standalone segmented conditional registrations (e.g. "And if I say clue, give me a hint.")
+        # without interrupting an active EXECUTING background task or sending the rule text to the planner.
+        seg_plan = extract_cowork_and_triggers(raw, prior=daemon.active_cowork)
+        if seg_plan.pure_rule_registration:
+            _apply_cowork_plan(daemon, seg_plan)
+            names = ", ".join(r.trigger_phrase for r in seg_plan.watch_rules)
+            reg_suffix = f" ({seg_plan.user_region})" if seg_plan.user_region else ""
+            msg = f"Registered voice trigger '{names}'{reg_suffix}"
+            if daemon.fsm.state == DaemonState.ARMED:
+                daemon._emit(daemon.fsm.complete("watch_rule_registered"))
+            daemon._emit(ev.ActionResultEvent(action_id=f"trig-{int(time.time() * 1000)}", status="ok", message=msg, tier=ExecutionTier.TIER0, latency_ms=max(0.0, stt_ms)))
+            return DispatchOutcome(status="executed", state=daemon.fsm.state, tier="watch_rule", message=msg)
         return None
 
     started = time.perf_counter()
@@ -373,40 +422,22 @@ def handle_watch_rule_precheck(
         return DispatchOutcome(status="rejected", state=daemon.fsm.state, tier="watch_rule", message="No agent loop configured")
 
     if rule.mode == "qa":
-        # Read-only sidecar Q&A: runs cleanly even while a background task is EXECUTING, without cancelling it.
         res = _dh.run_coro_sync(
             daemon.agent_loop.run_qa(
-                rule.instruction,
-                probe,
-                region=rule.target_region,
-                prefer_vision=rule.prefer_vision,
-                spoiler_free=rule.spoiler_free,
-                speaking_tts=True,
+                rule.instruction, probe, region=rule.target_region, prefer_vision=rule.prefer_vision,
+                spoiler_free=rule.spoiler_free, speaking_tts=True,
             )
         )
         total_ms = stt_ms + (time.perf_counter() - started) * 1000.0
         if daemon.fsm.state == DaemonState.ARMED:
             daemon._emit(daemon.fsm.complete("watch_rule_qa"))
         daemon.latency_logger.log(stage="watch_rule_qa", utterance=raw, tier="watch_rule", total_ms=total_ms, stt_ms=stt_ms)
-        return DispatchOutcome(
-            status="executed" if res.status == "ok" else "rejected",
-            state=daemon.fsm.state,
-            tier="watch_rule",
-            message=res.message,
-            total_ms=total_ms,
-        )
+        return DispatchOutcome(status="executed" if res.status == "ok" else "rejected", state=daemon.fsm.state, tier="watch_rule", message=res.message, total_ms=total_ms)
 
-    # Task-mode watch rule: dispatch its expanded instruction cleanly.
     return daemon.on_utterance(rule.instruction, trigger_source, stt_ms=stt_ms)
 
 
 __all__ = [
-    "CoWorkPlan",
-    "ScreenRegion",
-    "WatchRule",
-    "WatchRuleRegistry",
-    "compute_user_zone",
-    "extract_and_register_cowork",
-    "extract_cowork_and_triggers",
-    "handle_watch_rule_precheck",
+    "CoWorkPlan", "ScreenRegion", "WatchRule", "WatchRuleRegistry",
+    "compute_user_zone", "extract_and_register_cowork", "extract_cowork_and_triggers", "handle_watch_rule_precheck",
 ]

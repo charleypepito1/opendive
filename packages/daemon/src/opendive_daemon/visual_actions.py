@@ -171,27 +171,30 @@ def _focus_opened_browser(adapter: OSAdapter | None, pref: ResolvedBrowser | Non
 
 
 async def execute_open_url_turbo(
-    raw_url: str, *, browser_bridge: Any | None, adapter: OSAdapter | None, safety: Any, probe: Any
+    raw_url: str, *, browser_bridge: Any | None, adapter: OSAdapter | None, safety: Any, probe: Any, steal_focus: bool = True
 ) -> tuple[bool, str]:
-    """Open URL in the user's preferred/default browser and always focus that browser window."""
+    """Open URL in the user's preferred/default browser (respecting ``steal_focus=False`` for co-work)."""
     cleaned = (raw_url or "").strip()
     if not cleaned:
         return (False, "Missing URL")
     target_url = cleaned if cleaned.lower().startswith(("http://", "https://")) else f"https://{cleaned}"
     pref = resolve_effective_browser()
     if pref.source == "user_override" and sys.platform == "darwin" and pref.bundle_id:
+        cmd = ["open", "-g", "-b", pref.bundle_id, target_url] if not steal_focus else ["open", "-b", pref.bundle_id, target_url]
         proc = await asyncio.to_thread(
-            subprocess.run, ["open", "-b", pref.bundle_id, target_url], capture_output=True, text=True, check=False, timeout=4.0,
+            subprocess.run, cmd, capture_output=True, text=True, check=False, timeout=4.0,
         )
         if proc.returncode == 0:
-            await asyncio.to_thread(_focus_opened_browser, adapter, pref)
+            if steal_focus:
+                await asyncio.to_thread(_focus_opened_browser, adapter, pref)
             _ve_fn("log_diag", log_diag)("visual_open_url: ok=True via=preferred_browser")
             return (True, f"Opened {target_url} in {pref.name}")
     if browser_bridge is not None and getattr(browser_bridge, "is_connected", False):
         with contextlib.suppress(Exception):
-            res = await browser_bridge.call("open_url", {"url": target_url}, timeout_s=0.75, safety=safety, probe=probe)
+            res = await browser_bridge.call("open_url", {"url": target_url, "active": steal_focus}, timeout_s=0.75, safety=safety, probe=probe)
             if isinstance(res, dict) and res.get("ok") is not False:
-                await asyncio.to_thread(_focus_opened_browser, adapter, pref)
+                if steal_focus:
+                    await asyncio.to_thread(_focus_opened_browser, adapter, pref)
                 _ve_fn("log_diag", log_diag)("visual_open_url: ok=True via=browser_bridge")
                 return (True, f"Opened {target_url}")
     if adapter is None:

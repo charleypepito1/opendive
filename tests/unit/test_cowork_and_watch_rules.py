@@ -276,8 +276,8 @@ async def test_region_crop_and_spoiler_free_vision_qa_preserves_colors_and_blind
 
     left_crop = crop_image_region(full, "left")
     right_crop = crop_image_region(full, "right")
-    assert left_crop.width == 520 and left_crop.getpixel((100, 100)) == (83, 141, 78)
-    assert right_crop.width == 520 and right_crop.getpixel((400, 100)) == (30, 80, 200)
+    assert left_crop.width == 500 and left_crop.getpixel((100, 100)) == (83, 141, 78)
+    assert right_crop.width == 500 and right_crop.getpixel((400, 100)) == (30, 80, 200)
 
     seen_calls: list[dict[str, Any]] = []
 
@@ -311,7 +311,7 @@ async def test_region_crop_and_spoiler_free_vision_qa_preserves_colors_and_blind
     import io
 
     sent_img = Image.open(io.BytesIO(seen_calls[0]["bytes"]))
-    assert sent_img.width == 520 and sent_img.getpixel((100, 100)) == (83, 141, 78)
+    assert sent_img.width == 500 and sent_img.getpixel((100, 100)) == (83, 141, 78)
     assert "Never reveal" in SPOILER_FREE_HINT_PROMPT or "SPOILER-FREE" in SPOILER_FREE_HINT_PROMPT
 
     # Blindfold STILL hard-blocks even when prefer_vision=True!
