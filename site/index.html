@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#08080a">
+  <title>OpenDive | Control your computer by voice</title>
+  <meta name="description" content="OpenDive is an open-source, local-first voice assistant for macOS, Windows and Linux. Control apps and browser tabs without streaming your screen.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="OpenDive | Your computer, by voice.">
+  <meta property="og:description" content="Direct OS and browser control, a 378 MB local router and single-frame vision only when needed.">
+  <meta property="og:image" content="./assets/hero_banner.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="OpenDive | Your computer, by voice.">
+  <meta name="twitter:image" content="./assets/hero_banner.png">
+  <link rel="icon" href="./assets/opendive-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./app.js"></script>
+</head>
+<body id="top">
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.11.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.16.08 1.78 1.19 1.78 1.19 1.03 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.73-1.55-2.58-.3-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.19-3.12-.12-.29-.52-1.47.11-3.07 0 0 .98-.31 3.19 1.19a11.1 11.1 0 0 1 5.81 0c2.21-1.5 3.18-1.19 3.18-1.19.64 1.6.24 2.78.12 3.07.74.81 1.19 1.85 1.19 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.16v3.19c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></symbol>
+    <symbol id="mac" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M17.1.8c.16 1.38-.46 2.77-1.3 3.79-.89 1.05-2.27 1.86-3.63 1.75-.17-1.35.5-2.76 1.32-3.67A5.65 5.65 0 0 1 17.1.8ZM20.9 8.5a5.1 5.1 0 0 0-2.47 4.34c.03 3.34 2.94 4.46 2.98 4.48-.03.08-.47 1.59-1.53 3.15-.92 1.33-1.86 2.65-3.35 2.67-1.46.03-1.94-.86-3.62-.86s-2.21.84-3.59.89c-1.44.05-2.54-1.44-3.46-2.77C3.98 17.68 2.55 12.7 4.5 9.32c.96-1.68 2.7-2.74 4.58-2.78 1.42-.03 2.78.96 3.63.96.86 0 2.47-1.19 4.17-1.01.71.03 2.72.28 4.02 2.01Z"/></symbol>
+    <symbol id="windows" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M2 3.9 10.3 2.7v8.6H2zm9.6-1.4L22 1v10.3H11.6zM2 12.6h8.3v8.7L2 20.1zm9.6 0H22V23l-10.4-1.5Z"/></symbol>
+    <symbol id="linux" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" fill-rule="evenodd" d="M12 1c-4.3 0-4.6 3.5-4.6 6.3 0 2.3-4 5.6-3.7 9.2L1.9 20c-.4 1.2 1.9 1.2 3.4 1.8 1.8.7 3.2 1.8 4.2-.2h5c1.1 2 2.5.9 4.2.2 1.5-.6 3.8-.6 3.4-1.8l-1.8-3.5c.3-3.6-3.6-6.9-3.7-9.2C16.5 4.5 16.3 1 12 1Zm-2 4a1 1.55 0 1 1 0 3.1A1 1.55 0 1 1 10 5Zm4 0a1 1.55 0 1 1 0 3.1A1 1.55 0 1 1 14 5Zm-4.8 4 2.8-1.3L14.8 9 12 10.6Zm.3 1.7 2.5 1.5 2.5-1.5q3.1 5 2.2 5.5l-2.5 3.9H9.8l-2.5-3.9q-.9-.5 2.2-5.5Z"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4.6Q6 3 7.5 3.9l12 7.3q1.3.8 0 1.6l-12 7.3Q6 21 6 19.4Z"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 3.8 5v6c0 6 5.4 9.6 8.2 11 2.8-1.4 8.2-5 8.2-11V5Z"/><path d="m8.5 11.5 2.5 2.6 4.8-5"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9-1h7"/></symbol>
+    <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-3 0h6"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="m3 3 18 18M9 5.6c6-1.5 10 2.1 13 6.4l-3 3.5M6 7Q3 10 2 12q6 9 15 6m-8-8a4 4 0 0 0 5 5"/></symbol>
+    <symbol id="frame" viewBox="0 0 24 24"><path d="M3 8V3h5m8 0h5v5m0 8v5h-5M8 21H3v-5"/><circle cx="12" cy="12" r="4"/></symbol>
+    <symbol id="mouse" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 3l-4 18"/></symbol>
+    <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="#top"><img src="./assets/opendive-icon.svg" width="36" height="36" alt="">OpenDive</a>
+      <nav id="nav" aria-label="Main">
+        <a href="#download">Download</a><a href="#showcase">Showcase</a><a href="#how-it-works">How it works</a><a href="#privacy">Privacy</a><a href="#setup">Setup</a>
+      </nav>
+      <div class="actions">
+        <a class="button repo" href="https://github.com/charleypepito1/opendive" aria-label="GitHub"><svg><use href="#github"/></svg><span>GitHub</span></a>
+        <a class="button primary" href="#download"><svg><use href="#down"/></svg>Download</a>
+        <button class="menu" aria-label="Menu" aria-expanded="false" aria-controls="nav"><svg><path d="M3 8h18M3 16h18"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section class="hero">
+      <div class="wrap intro">
+        <div class="headline">
+          <span class="badge"><i></i>Apache-2.0 <b>·</b> macOS, Windows &amp; Linux <b>·</b> Local-first</span>
+          <h1>Your computer,<br><em>by voice.</em></h1>
+          <p>Open apps, manage tabs, and draft replies without streaming your screen at 30 fps. OpenDive starts with the OS accessibility tree, live browser DOM, and a 378 MB local router. Vision uses one frame in RAM only when needed.</p>
+        </div>
+        <div class="art">
+          <canvas aria-hidden="true" width="1800" height="1300"></canvas>
+          <a class="hud" href="#how-it-works" aria-label="Explore the voice command Close all tabs except YouTube">
+            <span class="orb"><img src="./assets/opendive-icon.svg" alt=""></span>
+            <span class="utterance"><span class="meter" aria-hidden="true"></span>Close all tabs except YouTube<span class="caret"></span></span>
+            <svg><use href="#arrow"/></svg>
+          </a>
+        </div>
+        <div id="download">
+          <div class="cta">
+            <a class="button primary" id="get" href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.dmg"><svg><use href="#mac"/></svg><span>Download for macOS</span></a>
+            <a class="button" href="#film"><svg><use href="#play"/></svg><span>See it in action</span></a>
+          </div>
+          <div class="platforms" role="group" aria-label="Download platform">
+            <button data-os="mac" aria-pressed="true"><svg><use href="#mac"/></svg>macOS</button>
+            <button data-os="windows" aria-pressed="false"><svg><use href="#windows"/></svg>Windows</button>
+            <button data-os="linux" aria-pressed="false"><svg><use href="#linux"/></svg>Linux</button>
+          </div>
+          <div class="files">
+            <a id="installer" href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.dmg">Apple Silicon .dmg</a>
+            <a id="archive" href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.app.tar.gz">.app.tar.gz</a>
+            <button data-copy="cli"><svg><use href="#terminal"/></svg>Copy CLI</button>
+            <a class="checksum" href="https://github.com/charleypepito1/opendive/releases/latest/download/SHA256SUMS.txt" title="Download SHA256SUMS.txt"><svg><use href="#shield"/></svg>SHA-256</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="film">
+      <div class="section-head">
+        <div><p class="label">Product tour</p><h2>OpenDive in action.</h2></div>
+        <div class="paging">
+          <span id="counter">01 / 04</span>
+          <button class="previous" aria-label="Previous chapter"><svg><use href="#arrow"/></svg></button>
+          <button aria-label="Next chapter"><svg><use href="#arrow"/></svg></button>
+        </div>
+      </div>
+      <div class="cinema">
+        <div class="stage">
+          <video id="promo-video" data-src="./assets/promo.mp4" poster="./assets/hero_banner.png" preload="metadata" controls playsinline hidden aria-label="OpenDive product film"></video>
+          <div id="slides">
+            <img src="./assets/hero_banner.png" alt="OpenDive uses direct OS and browser control before vision">
+            <img hidden src="./assets/hud_orb_listening.png" alt="The companion captures a command to open Discord and answer Alex">
+            <img hidden src="./assets/hud_permission_card.png" alt="A Discord draft waiting for permission to send">
+            <img hidden src="./assets/setup_writing_voice.png" alt="Writing Voice settings with five examples">
+          </div>
+        </div>
+        <div class="chapters" role="group" aria-label="Storyboard preview">
+          <button aria-pressed="true"><small>01</small><span>Direct OS &amp; DOM<small>OpenDive reads the controls in your apps and tabs directly, so it can act without a screenshot.</small></span></button>
+          <button aria-pressed="false"><small>02</small><span>378 MB Local Router<small>A small model on your computer turns spoken intent into an action, even offline.</small></span></button>
+          <button aria-pressed="false"><small>03</small><span>Precision Rail RED Gate<small>Check the recipient and edit the message before you approve the send.</small></span></button>
+          <button aria-pressed="false"><small>04</small><span>15-Sample Writing Voice<small>Give OpenDive a few examples of your writing to shape the tone of future drafts.</small></span></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="how-it-works">
+      <p class="label">How it works</p>
+      <h2>Follow a voice command.</h2>
+      <p class="lead">Try a command to see where it resolves. Times illustrate routing on a sample setup and exclude your approval time.</p>
+      <div class="cascade">
+        <div class="commands" role="group" aria-label="Example voice commands">
+          <button aria-pressed="true"><svg><use href="#mic"/></svg>Close all tabs except YouTube</button>
+          <button aria-pressed="false"><svg><use href="#mic"/></svg>Open Discord</button>
+          <button aria-pressed="false"><svg><use href="#mic"/></svg>Reply I'm running 10 min late</button>
+          <button aria-pressed="false"><svg><use href="#mic"/></svg>Click the red thumbnail</button>
+        </div>
+        <div class="trace" aria-live="polite" aria-atomic="true">
+          <ol>
+            <li>Tier-0 Offline <code>&lt; 5 ms</code></li>
+            <li aria-current="step">Turbo Browser DOM <code>~12 ms</code></li>
+            <li>378 MB Local GGUF <code>~180 ms</code></li>
+            <li>Single-Frame RAM Vision <code>~1.8 s</code></li>
+          </ol>
+          <p id="resolution">The browser bridge matches tab titles and keeps YouTube open.</p>
+          <dl>
+            <div><dt>Latency</dt><dd>~12 ms</dd></div>
+            <div><dt>Screenshots sent</dt><dd>0</dd></div>
+            <div><dt>Cost</dt><dd>$0</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap section" id="showcase">
+      <p class="label">Showcase</p>
+      <h2>On your desktop.</h2>
+      <div class="gallery">
+        <article>
+          <a class="screen" href="./assets/hud_orb_listening.png" aria-label="View full-size Companion Orb"><img loading="lazy" src="./assets/hud_orb_listening.png" alt="The compact listening HUD transcribing a Discord command"></a>
+          <h3>Companion Orb HUD</h3><p>Watch the transcript form as you speak, without losing sight of your work.</p>
+        </article>
+        <article>
+          <a class="screen" href="./assets/hud_permission_card.png" aria-label="View full-size Precision Rail"><img loading="lazy" src="./assets/hud_permission_card.png" alt="Precision Rail RED approval card with Edit, Cancel and Yes, do it controls"></a>
+          <h3>Precision Rail RED approval</h3><p>Edit, cancel or approve. After approval, OpenDive returns focus to the original app before it acts.</p>
+        </article>
+        <article>
+          <a class="screen" href="./assets/setup_writing_voice.png" aria-label="View full-size Writing Voice settings"><img loading="lazy" src="./assets/setup_writing_voice.png" alt="Writing Voice trainer and locally saved style preferences"></a>
+          <h3>Your writing voice</h3><p>Paste up to 15 messages or emails. Your examples stay in your local profile, so each user gets their own writing style.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="wrap section" id="privacy">
+      <p class="label">Privacy &amp; safety</p><h2>You have the final say.</h2>
+      <div class="policies">
+        <article><svg><use href="#eye"/></svg><h3>Automatic blindfold</h3><p>OpenDive blocks screen and interface reads when it detects 1Password, Bitwarden, known banking domains or Incognito tabs.</p></article>
+        <article><svg><use href="#frame"/></svg><h3>One frame in RAM</h3><p>Vision captures a single frame and saves zero screenshots to disk by default. A cloud vision provider receives that frame if you choose one.</p></article>
+        <article><svg><use href="#shield"/></svg><h3>Code enforces RED</h3><p>Sending messages, deleting files and other sensitive actions require explicit approval. The model cannot waive that check.</p></article>
+        <article><svg><use href="#mouse"/></svg><h3>Physical override</h3><p>Move your mouse to interrupt pointer control. Press <kbd>Esc</kbd> twice to trigger the emergency stop.</p></article>
+        <article><svg><use href="#code"/></svg><h3>Apache-2.0</h3><p>OpenDive is open source. License checks keep GPL dependencies and noncommercial weights out of releases.</p></article>
+        <article><svg><use href="#monitor"/></svg><h3>Built for daily work</h3><p>Open apps, manage tabs and draft replies. Continuous 30 fps tasks like painting on a canvas are outside OpenDive's scope.</p></article>
+      </div>
+    </section>
+
+    <section class="wrap section" id="setup">
+      <p class="label">Setup</p><h2>Get started with OpenDive.</h2>
+      <div class="platforms" role="group" aria-label="Setup platform"></div>
+      <div class="guide">
+        <ol class="steps">
+          <li><h3>Download OpenDive</h3><p><a id="package" href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.dmg">Apple Silicon .dmg</a> or review and copy the terminal installer below.</p>
+            <div class="snippet"><code id="cli">curl -fsSL https://raw.githubusercontent.com/charleypepito1/opendive/main/scripts/install.sh | bash</code><button data-copy="cli" aria-label="Copy installer"><svg><use href="#copy"/></svg></button></div>
+          </li>
+          <li><h3>Verify and install</h3><p id="install">Check the download, then open the DMG and drag OpenDive into Applications.</p></li>
+          <li><h3>Grant permissions</h3><p id="permissions">Allow Microphone, Accessibility and Input Monitoring in Privacy &amp; Security. Allow Screen Recording for vision.</p></li>
+          <li><h3>Connect your browser <small>Optional</small></h3><p>Unzip the <a href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-browser-extension.zip">Turbo Browser Bridge extension</a>. Turn on developer mode in your browser's extensions page and choose Load unpacked.</p></li>
+          <li><h3>Choose a brain</h3><p>Stay local for $0 with the built-in router or Ollama. For cloud tasks, bring your own key (BYOK) for Gemini Helium with eligible Google credits, OpenAI or Anthropic. Provider fees may apply.</p></li>
+        </ol>
+        <aside>
+          <h3><svg><use href="#shield"/></svg>Community builds &amp; signing</h3>
+          <p>Community releases are currently unsigned or self-signed. Get the installer and <a href="https://github.com/charleypepito1/opendive/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a> from the <a href="https://github.com/charleypepito1/opendive/releases/latest">same GitHub release</a>.</p>
+          <h4>Verify the download</h4>
+          <p id="verify-help">Run this in the download folder. Look for OK beside your installer. Other files may be listed as missing.</p>
+          <div class="snippet"><code id="verify">shasum -a 256 -c SHA256SUMS.txt</code><button data-copy="verify" aria-label="Copy SHA-256 verification"><svg><use href="#copy"/></svg></button></div>
+          <p>A matching checksum checks integrity only. Stop if it differs or you don't trust the source.</p>
+          <div id="gatekeeper">
+            <h4>macOS Gatekeeper</h4>
+            <p>If Gatekeeper blocks a verified build you trust, this removes quarantine from the installed app.</p>
+            <div class="snippet"><code id="quarantine">xattr -dr com.apple.quarantine /Applications/OpenDive.app</code><button data-copy="quarantine" aria-label="Copy Gatekeeper command"><svg><use href="#copy"/></svg></button></div>
+          </div>
+          <div id="smartscreen" hidden>
+            <h4>Windows SmartScreen</h4>
+            <p>Only for a verified build you trust, select <strong>More info → Run anyway</strong> if SmartScreen prompts you.</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="#top"><img width="32" height="32" src="./assets/opendive-icon.svg" alt="">OpenDive</a>
+    <a href="https://github.com/charleypepito1/opendive/blob/main/LICENSE">Apache-2.0</a>
+    <nav aria-label="Project"><a href="https://github.com/charleypepito1/opendive">GitHub</a><a href="https://github.com/charleypepito1/opendive/releases/latest">Releases</a><a href="https://github.com/charleypepito1/opendive/blob/main/docs/SECURITY.md">Security</a><a href="https://github.com/charleypepito1/opendive/issues">Issues</a><a href="https://github.com/charleypepito1/opendive/discussions">Discussions</a></nav>
+  </footer>
+  <div id="notice" role="status"></div>
+</body>
+</html>

@@ -18,22 +18,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::job_win::{configure_command_process_group, ProcessJobGuard};
 
-/// Default daemon executable name (override via `OPENDIVE_DAEMON_BIN`).
 pub const DEFAULT_DAEMON_BIN: &str = "opendive";
-
-/// Environment variable overriding the daemon executable path.
 pub const DAEMON_BIN_ENV: &str = "OPENDIVE_DAEMON_BIN";
-
-/// Environment variable passing the authenticated native RPC base URL to the daemon.
 pub const NATIVE_RPC_URL_ENV: &str = "OPENDIVE_NATIVE_RPC_URL";
-
-/// Environment variable passing the authenticated native RPC bearer token to the daemon.
 pub const NATIVE_RPC_TOKEN_ENV: &str = "OPENDIVE_NATIVE_RPC_TOKEN";
-
-/// Environment variable passing the compiled Apple Speech helper path to the daemon on macOS.
 pub const APPLE_SPEECH_BIN_ENV: &str = "OPENDIVE_APPLE_SPEECH_BIN";
-
-/// Maximum graceful wait after closing stdin before force-killing the sidecar.
 pub const SHUTDOWN_GRACE_MS: u64 = 500;
 
 /// Strict loopback WebSocket bootstrap handshake emitted on stdout line 1.
@@ -50,29 +39,20 @@ impl WsHandshake {
     /// Enforce strict loopback-only host and v1.0 protocol invariants.
     pub fn validate(&self) -> Result<(), String> {
         if self.host != "127.0.0.1" {
-            return Err(format!(
-                "refusing non-loopback daemon host '{}'; expected '127.0.0.1'",
-                self.host
-            ));
+            return Err(format!("refusing non-loopback daemon host '{}'; expected '127.0.0.1'", self.host));
         }
         if self.port == 0 {
             return Err("daemon handshake reported ephemeral port 0".to_string());
         }
         let expected_url = format!("ws://127.0.0.1:{}/events", self.port);
         if self.ws_url != expected_url {
-            return Err(format!(
-                "unexpected ws_url '{}'; expected '{}'",
-                self.ws_url, expected_url
-            ));
+            return Err(format!("unexpected ws_url '{}'; expected '{}'", self.ws_url, expected_url));
         }
         if self.token.trim().is_empty() {
             return Err("daemon handshake token must not be empty".to_string());
         }
         if self.protocol_version != "1.0" {
-            return Err(format!(
-                "unsupported daemon protocol_version '{}'; expected '1.0'",
-                self.protocol_version
-            ));
+            return Err(format!("unsupported daemon protocol_version '{}'; expected '1.0'", self.protocol_version));
         }
         Ok(())
     }
@@ -84,6 +64,19 @@ pub struct DaemonSidecar {
     stdin_pipe: Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
     job_guard: Mutex<Option<ProcessJobGuard>>,
+}
+
+fn find_bundled_daemon_near(exe_dir: &Path) -> Option<PathBuf> {
+    let bin = if cfg!(target_os = "windows") { "opendive.exe" } else { "opendive" };
+    [
+        exe_dir.join("daemon").join(bin),
+        exe_dir.join("../Resources/daemon").join(bin),
+        exe_dir.join("../lib/OpenDive/daemon").join(bin),
+        exe_dir.join("../lib/opendive/daemon").join(bin),
+        exe_dir.join("../share/opendive/daemon").join(bin),
+    ]
+    .into_iter()
+    .find(|cand| cand.is_file())
 }
 
 fn find_venv_daemon_under(root: &Path) -> Option<PathBuf> {
@@ -103,7 +96,7 @@ fn find_venv_daemon_under(root: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Resolve the `opendive` daemon CLI executable (`OPENDIVE_DAEMON_BIN`, local `.venv`, or `"opendive"`).
+/// Resolve the `opendive` daemon CLI executable (`OPENDIVE_DAEMON_BIN`, bundled daemon, local `.venv`, or `"opendive"`).
 pub fn resolve_daemon_bin() -> String {
     if let Ok(value) = env::var(DAEMON_BIN_ENV) {
         let trimmed = value.trim();
@@ -113,6 +106,9 @@ pub fn resolve_daemon_bin() -> String {
     }
     if let Ok(exe) = env::current_exe() {
         if let Some(parent) = exe.parent() {
+            if let Some(found) = find_bundled_daemon_near(parent) {
+                return found.to_string_lossy().into_owned();
+            }
             if let Some(found) = find_venv_daemon_under(parent) {
                 return found.to_string_lossy().into_owned();
             }
@@ -254,18 +250,13 @@ impl DaemonSidecar {
         };
 
         // Drain any subsequent stdout lines so the daemon never hits SIGPIPE.
-        thread::Builder::new()
-            .name("opendive-sidecar-stdout".to_string())
-            .spawn(move || {
-                let mut sink = String::new();
-                while let Ok(bytes) = reader.read_line(&mut sink) {
-                    if bytes == 0 {
-                        break;
-                    }
-                    sink.clear();
-                }
-            })
-            .ok();
+        let _ = thread::Builder::new().name("opendive-sidecar-stdout".into()).spawn(move || {
+            let mut sink = String::new();
+            while let Ok(bytes) = reader.read_line(&mut sink) {
+                if bytes == 0 { break; }
+                sink.clear();
+            }
+        });
 
         Ok(Self {
             handshake,
@@ -275,47 +266,29 @@ impl DaemonSidecar {
         })
     }
 
-    /// Return the validated loopback WebSocket handshake for the UI.
-    pub fn handshake(&self) -> WsHandshake {
-        self.handshake.clone()
-    }
+    pub fn handshake(&self) -> WsHandshake { self.handshake.clone() }
 
-    /// Close stdin first so `StdinEofWatcher` triggers clean teardown, waiting
-    /// up to `SHUTDOWN_GRACE_MS` (500 ms) before force-killing the child.
+    /// Close stdin first so `StdinEofWatcher` triggers clean teardown within `SHUTDOWN_GRACE_MS`.
     pub fn shutdown(&self) {
-        if let Ok(mut stdin_guard) = self.stdin_pipe.lock() {
-            drop(stdin_guard.take());
-        }
-
-        let Ok(mut child_guard) = self.child.lock() else {
-            return;
-        };
-        let Some(mut child) = child_guard.take() else {
-            return;
-        };
+        if let Ok(mut g) = self.stdin_pipe.lock() { drop(g.take()); }
+        let Ok(mut child_guard) = self.child.lock() else { return; };
+        let Some(mut child) = child_guard.take() else { return; };
 
         let deadline = Instant::now() + Duration::from_millis(SHUTDOWN_GRACE_MS);
         let mut exited_cleanly = false;
         while Instant::now() < deadline {
             match child.try_wait() {
-                Ok(Some(_)) => {
-                    exited_cleanly = true;
-                    break;
-                }
+                Ok(Some(_)) => { exited_cleanly = true; break; }
                 Ok(None) => thread::sleep(Duration::from_millis(20)),
                 Err(_) => break,
             }
         }
-
         if let Ok(mut guard_slot) = self.job_guard.lock() {
             if let Some(guard) = guard_slot.take() {
-                if !exited_cleanly {
-                    guard.kill_tree();
-                }
+                if !exited_cleanly { guard.kill_tree(); }
                 drop(guard);
             }
         }
-
         if !exited_cleanly {
             let _ = child.kill();
             let _ = child.wait();
@@ -324,9 +297,7 @@ impl DaemonSidecar {
 }
 
 impl Drop for DaemonSidecar {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
+    fn drop(&mut self) { self.shutdown(); }
 }
 
 /// Managed Tauri state holding the optional running daemon sidecar.
@@ -337,51 +308,32 @@ pub struct SidecarState {
 }
 
 impl SidecarState {
-    /// Store a successfully spawned `DaemonSidecar` in managed state.
     pub fn set_sidecar(&self, sidecar: DaemonSidecar) {
-        if let Ok(mut guard) = self.inner.lock() {
-            *guard = Some(sidecar);
-        }
-        if let Ok(mut err_guard) = self.startup_error.lock() {
-            *err_guard = None;
-        }
+        if let Ok(mut guard) = self.inner.lock() { *guard = Some(sidecar); }
+        if let Ok(mut err_guard) = self.startup_error.lock() { *err_guard = None; }
     }
 
-    /// Record a non-fatal startup error (e.g., when running UI in mock mode).
     pub fn set_error(&self, message: String) {
-        if let Ok(mut err_guard) = self.startup_error.lock() {
-            *err_guard = Some(message);
-        }
+        if let Ok(mut err_guard) = self.startup_error.lock() { *err_guard = Some(message); }
     }
 
-    /// Retrieve the validated WebSocket handshake for `get_ws_handshake`.
     pub fn handshake(&self) -> Result<WsHandshake, String> {
         if let Ok(guard) = self.inner.lock() {
-            if let Some(sidecar) = guard.as_ref() {
-                return Ok(sidecar.handshake());
-            }
+            if let Some(sidecar) = guard.as_ref() { return Ok(sidecar.handshake()); }
         }
         if let Ok(err_guard) = self.startup_error.lock() {
-            if let Some(message) = err_guard.as_ref() {
-                return Err(message.clone());
-            }
+            if let Some(message) = err_guard.as_ref() { return Err(message.clone()); }
         }
         Err("OpenDive daemon sidecar is not running".to_string())
     }
 
-    /// Gracefully tear down the sidecar via stdin EOF before application exit.
     pub fn shutdown(&self) {
         if let Ok(mut guard) = self.inner.lock() {
-            if let Some(sidecar) = guard.take() {
-                sidecar.shutdown();
-            }
+            if let Some(sidecar) = guard.take() { sidecar.shutdown(); }
         }
     }
 
-    /// Shut down the current sidecar and spawn a fresh one (e.g. after Setup finishes).
-    pub fn restart(&self) -> Result<WsHandshake, String> {
-        self.restart_with_env(None)
-    }
+    pub fn restart(&self) -> Result<WsHandshake, String> { self.restart_with_env(None) }
 
     /// Shut down the current sidecar and spawn a fresh one with optional native RPC credentials.
     pub fn restart_with_env(&self, native_rpc: Option<(&str, &str)>) -> Result<WsHandshake, String> {
@@ -444,5 +396,20 @@ mod tests {
         let mut bad = hs.clone();
         bad.host = "0.0.0.0".into();
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn bundled_daemon_discovery_finds_adjacent_and_resources_daemon() {
+        let tmp = env::temp_dir().join(format!("opendive-sidecar-test-{}", std::process::id()));
+        let mac_bin = tmp.join("OpenDive.app/Contents/MacOS");
+        let res_daemon = tmp.join("OpenDive.app/Contents/Resources/daemon");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&mac_bin).expect("mac dir");
+        std::fs::create_dir_all(&res_daemon).expect("res dir");
+        let exe = if cfg!(target_os = "windows") { "opendive.exe" } else { "opendive" };
+        let daemon_file = res_daemon.join(exe);
+        std::fs::write(&daemon_file, b"stub").expect("stub");
+        assert_eq!(find_bundled_daemon_near(&mac_bin).expect("bundled").file_name(), daemon_file.file_name());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

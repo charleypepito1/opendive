@@ -1,0 +1,156 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (defaults to current git tag or v1.1.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-platform:
+    name: Build Standalone Package (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS arm64
+            os: macos-latest
+            artifact_name: opendive-macos-arm64
+          - label: Windows x64
+            os: windows-latest
+            artifact_name: opendive-windows-x64
+          - label: Linux x64
+            os: ubuntu-latest
+            artifact_name: opendive-linux-x64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Linux Tauri & audio system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev \
+            libssl-dev \
+            libportaudio2 \
+            portaudio19-dev
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+
+      - name: Sync Python workspace
+        run: uv sync --frozen
+
+      - name: Build & verify standalone OpenDive installer
+        run: uv run python scripts/build_release.py --out-dir dist-release
+
+      - name: Upload platform release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            dist-release/*
+            !dist-release/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish-release:
+    name: Generate Checksums & Publish GitHub Release
+    needs: build-platform
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: merged-raw
+
+      - name: Merge assets and compute SHA256SUMS.txt
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          find merged-raw -type f -exec cp -f {} release-assets/ \;
+          (cd release-assets && sha256sum OpenDive-* > SHA256SUMS.txt)
+          ls -lh release-assets
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            TAG="${INPUT_TAG:-v1.1.0}"
+          fi
+          cat <<'EOF' > release_notes.md
+          ## OpenDive Standalone Desktop Release
+
+          Voice-first desktop computer use (Apache-2.0) that reads OS Accessibility trees, a loopback browser DOM bridge, and an optional tiny local router first - using single-frame RAM-only vision only when needed.
+
+          ### Downloads
+          - **macOS (Apple Silicon):** `OpenDive-macos-arm64.dmg` (drag to Applications) or `OpenDive-macos-arm64.app.tar.gz`
+          - **Windows (x64):** `OpenDive-windows-x64-setup.exe` (installer) or `OpenDive-windows-x64.zip` (portable)
+          - **Linux (x64):** `OpenDive-linux-x64.deb` (Debian/Ubuntu) or `OpenDive-linux-x64.tar.gz` (portable)
+          - **Turbo Browser Extension (optional):** `OpenDive-browser-extension.zip` (unzip & Load Unpacked in Brave/Chrome)
+          - **Checksums:** `SHA256SUMS.txt`
+
+          ### One-Line Verified Installers
+          ```bash
+          # macOS / Linux (verifies SHA-256 automatically)
+          curl -fsSL https://raw.githubusercontent.com/charleypepito1/opendive/main/scripts/install.sh | bash
+          ```
+          ```powershell
+          # Windows PowerShell (verifies SHA-256 automatically)
+          irm https://raw.githubusercontent.com/charleypepito1/opendive/main/scripts/install.ps1 | iex
+          ```
+
+          ### Code Signing & Verification Note
+          OpenDive community releases are currently **unsigned / ad-hoc signed** open-source builds (no paid Apple Developer ID / Authenticode EV certificate yet).
+          - **Verify checksums first:** `shasum -a 256 -c SHA256SUMS.txt` (macOS/Linux) or `Get-FileHash <file> -Algorithm SHA256` (Windows).
+          - **macOS Gatekeeper:** After dragging `OpenDive.app` to `/Applications`, clear quarantine once:
+            ```bash
+            xattr -dr com.apple.quarantine /Applications/OpenDive.app
+            ```
+          - **Windows SmartScreen:** Click **More info** -> **Run anyway**.
+
+          ### SHA-256 Checksums
+          ```text
+          EOF
+          cat release-assets/SHA256SUMS.txt >> release_notes.md
+          echo '```' >> release_notes.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --notes-file release_notes.md --latest
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "OpenDive $TAG" \
+              --notes-file release_notes.md \
+              --latest
+          fi

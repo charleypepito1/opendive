@@ -338,8 +338,10 @@ fn resolve_browser_extension_dir() -> Option<std::path::PathBuf> {
     if let Ok(exe) = env::current_exe() {
         for anc in exe.ancestors().take(6) {
             roots.push(anc.to_path_buf());
-            let res_ext = anc.join("Resources").join("browser-extension");
-            if res_ext.is_dir() { return Some(res_ext); }
+            for rel in ["browser-extension", "Resources/browser-extension", "lib/OpenDive/browser-extension", "lib/opendive/browser-extension", "share/opendive/browser-extension"] {
+                let bundled = anc.join(rel);
+                if bundled.is_dir() { return Some(bundled); }
+            }
         }
     }
     if let Ok(home) = env::var("HOME").or_else(|_| env::var("USERPROFILE")) {

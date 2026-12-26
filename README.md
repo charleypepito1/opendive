@@ -3,25 +3,33 @@
 </p>
 
 <p align="center">
-  <strong>Voice-first desktop computer use. Reads directly into your OS and browser first. Vision only when needed.</strong>
+  <strong>Open-source alternative to OpenAI Skydive for macOS, Windows, and Linux.</strong><br>
+  Voice-first desktop computer use that reads directly into your OS and browser first. Vision only when needed.
+</p>
+
+<p align="center">
+  <a href="https://charleypepito1.github.io/opendive/"><img src="https://img.shields.io/badge/Website-OpenDive-f59e0b?style=for-the-badge" alt="Website"></a>
+  <a href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.dmg"><img src="https://img.shields.io/badge/Download-macOS%20(.dmg)-18181b?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS"></a>
+  <a href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-windows-x64-setup.exe"><img src="https://img.shields.io/badge/Download-Windows%20(.exe)-18181b?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows"></a>
+  <a href="https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-linux-x64.deb"><img src="https://img.shields.io/badge/Download-Linux%20(.deb)-18181b?style=for-the-badge&logo=linux&logoColor=white" alt="Download for Linux"></a>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-e09f42.svg" alt="License: Apache-2.0"></a>
-  <a href="pyproject.toml"><img src="https://img.shields.io/badge/Python-3.12%2B-3776AB.svg" alt="Python 3.12+"></a>
-  <a href="#quickstart"><img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux-242428.svg" alt="Platforms"></a>
+  <a href="https://github.com/charleypepito1/opendive/releases/latest"><img src="https://img.shields.io/github/v/release/charleypepito1/opendive?color=e09f42&label=Release" alt="Latest Release"></a>
+  <a href="https://github.com/charleypepito1/opendive/actions/workflows/ci.yml"><img src="https://github.com/charleypepito1/opendive/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="docs/SECURITY.md"><img src="https://img.shields.io/badge/Safety-Code--Owned%20RED%20%2B%20Blindfold-2f6f46.svg" alt="Safety"></a>
 </p>
 
 <p align="center">
+  <a href="https://charleypepito1.github.io/opendive/">Website</a> &middot;
+  <a href="#download">Download</a> &middot;
   <a href="#why-opendive">Why OpenDive</a> &middot;
-  <a href="#quickstart">Quickstart</a> &middot;
   <a href="#how-it-works">How It Works</a> &middot;
   <a href="#safety-privacy-and-control">Safety &amp; Privacy</a> &middot;
   <a href="#per-user-writing-voice">Writing Voice</a> &middot;
-  <a href="#hardware-profiles">Profiles</a> &middot;
-  <a href="#documentation">Docs</a> &middot;
-  <a href="assets/promo/opendive_christmas_promo.mp4">Launch Video (99s)</a>
+  <a href="#build-from-source">Build from Source</a> &middot;
+  <a href="https://github.com/charleypepito1/opendive/releases/latest">All Releases</a>
 </p>
 
 ---
@@ -73,7 +81,47 @@ Most desktop computer-use assistants stream continuous screenshots or live video
 
 ---
 
-## Quickstart
+## Download
+
+Standalone desktop installers bundle the native Tauri v2 HUD, the self-contained OpenDive daemon, and the optional Turbo Browser Bridge extension - **no Python, `uv`, or Rust installation required**.
+
+| Platform | Recommended Installer | Portable Archive |
+|---|---|---|
+| **macOS (Apple Silicon)** | [OpenDive-macos-arm64.dmg](https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.dmg) | [OpenDive-macos-arm64.app.tar.gz](https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-macos-arm64.app.tar.gz) |
+| **Windows (64-bit)** | [OpenDive-windows-x64-setup.exe](https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-windows-x64-setup.exe) | [OpenDive-windows-x64.zip](https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-windows-x64.zip) |
+| **Linux (x64)** | [OpenDive-linux-x64.deb](https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-linux-x64.deb) | [OpenDive-linux-x64.tar.gz](https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-linux-x64.tar.gz) |
+| **Browser Extension (Optional)** | [OpenDive-browser-extension.zip](https://github.com/charleypepito1/opendive/releases/latest/download/OpenDive-browser-extension.zip) | [SHA256SUMS.txt](https://github.com/charleypepito1/opendive/releases/latest/download/SHA256SUMS.txt) |
+
+### One-Line SHA-256 Verified Installers
+
+```bash
+# macOS (Apple Silicon) & Linux (x64)
+curl -fsSL https://raw.githubusercontent.com/charleypepito1/opendive/main/scripts/install.sh | bash
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/charleypepito1/opendive/main/scripts/install.ps1 | iex
+```
+
+### Code Signing & Checksum Verification
+
+Community releases are currently **unsigned / ad-hoc signed** open-source builds (no paid Apple Developer ID or Authenticode EV certificate yet). Verify every download against [SHA256SUMS.txt](https://github.com/charleypepito1/opendive/releases/latest/download/SHA256SUMS.txt):
+
+```bash
+# Verify checksum (macOS / Linux)
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+
+# macOS Gatekeeper (after dragging OpenDive.app to /Applications)
+xattr -dr com.apple.quarantine /Applications/OpenDive.app
+```
+
+- **Windows SmartScreen:** Click **More info** -> **Run anyway**, or verify first with `Get-FileHash OpenDive-windows-x64-setup.exe -Algorithm SHA256`.
+- **macOS TCC permissions:** On first launch, Setup walks you through enabling **Accessibility**, **Screen Recording**, **Input Monitoring**, and **Microphone**.
+
+---
+
+## Build from Source
 
 ### Prerequisites
 

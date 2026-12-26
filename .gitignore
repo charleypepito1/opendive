@@ -27,6 +27,7 @@ scripts/tiny_router/data_v2/
 # Node / Tauri / Rust
 node_modules/
 dist/
+dist-release/
 target/
 apps/overlay-tauri/src-tauri/target/
 apps/overlay-tauri/src-tauri/gen/
