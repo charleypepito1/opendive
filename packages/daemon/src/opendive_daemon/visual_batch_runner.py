@@ -17,6 +17,7 @@ from opendive_daemon import v37_runtime_wiring as _v37
 from opendive_daemon import v38_overlay_feedback as _v38
 from opendive_daemon import verification as _ver
 from opendive_daemon import visual_actions as _va
+from opendive_daemon import workflow_compiler as _wc
 from opendive_daemon import writing_style as _ws
 from opendive_daemon.agent_backends import AgentRunResult
 from opendive_mcp import vision_tier3 as _vt
@@ -99,6 +100,7 @@ class VisualRunState:
     prev_step_was_major_click: bool = False
     prev_nav_action: bool = False
     typed_focus: list[tuple[float, float] | None] = field(default_factory=lambda: [None])
+    recorded_steps: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -318,6 +320,7 @@ async def execute_visual_batch(
             ex.whyline_log.record(task_id=st.resolved_task_id, epoch=st.epoch, step_index=step_idx, component="visual_executor", outcome=_ver.OutcomeCode.TOOL_ERROR, reason_code=_ver.WhylineReasonCode.UNKNOWN, evidence_fields={"action": step.action})
             out.terminal = AgentRunResult(status="error", message=desc, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=st.history)
             return out
+        _wc.record_visual_step_for_compiler(st.recorded_steps, step, logical_xy=logical_xy, cur_bounds=cur_bounds)
 
         step_changed, step_major = False, False
         step_sig = _nc.action_signature(step, logical_xy)

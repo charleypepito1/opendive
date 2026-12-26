@@ -18,6 +18,7 @@ from opendive_daemon import task_continuation as _tc
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v37_runtime_wiring as _v37
 from opendive_daemon import v38_overlay_feedback as _v38
+from opendive_daemon import workflow_compiler as _wc
 from opendive_daemon.agent_backends import (
     AgentRunResult,
     ObservationSnapshot,
@@ -100,6 +101,7 @@ class LiveAgentLoop:
         system1_planner: System1GroundedPlanner | None = None,
         tiny_router: TinyRouterRuntime | None = None,
         icon_cache: IconCacheStore | None = None,
+        workflow_store: _wc.WorkflowStore | None = None,
         brain: Any | None = None,
         on_event: Callable[[Any], None] | None = None, max_steps: int = 12,
     ) -> None:
@@ -127,6 +129,7 @@ class LiveAgentLoop:
         self.speculative_capture = SpeculativeCaptureBuffer(keyframe_ring=keyframe_ring, keyframe_watcher=keyframe_watcher, mog_grounder=mog_grounder)
         self.visual_redactor: VisualRedactor | None = visual_redactor if visual_redactor is not None else build_visual_redactor(self.config)
         self.icon_cache: IconCacheStore | None = icon_cache
+        self.workflow_store: _wc.WorkflowStore = workflow_store if workflow_store is not None else _wc.WorkflowStore()
         if tiny_router is not None:
             self.tiny_router: TinyRouterRuntime | None = tiny_router
         elif (
@@ -374,6 +377,18 @@ class LiveAgentLoop:
             notes.extend(tm.find_relevant(utterance, app_id=probe.active_app or ""))
         goal = utterance if not notes else f"{utterance}\nApp notes: {'; '.join(notes)}"
         is_vision_retry = utterance.lstrip().startswith("[RETRY:")
+        if not is_vision_retry and continuation is None and (wf_hit := self.workflow_store.match(utterance, app_id=probe.active_app, url=probe.active_url or "")) is not None:
+            wf, wf_params = wf_hit
+            replayed = await _wc.replay_compiled_workflow(
+                wf, wf_params, probe=probe, config=self.config, adapter=self._adapter,
+                browser_bridge=self.browser_bridge, emit=self._emit, abort_check=abort_check,
+                dry_run=(mode == ev.ExecutionMode.DRY_RUN),
+            )
+            if replayed is not None:
+                if replayed.status == "ok":
+                    self.workflow_store.record_replay_result(wf.workflow_id, ok=True)
+                return replayed
+            self.workflow_store.record_replay_result(wf.workflow_id, ok=False)
         batch_goal = bool(getattr(continuation, "batch_goal", False)) or _tc.is_batch_or_long_multi_step_goal(utterance)
         multi_step = batch_goal or (continuation is not None) or _fg.is_multi_step_goal(utterance) or _bp.is_complex_multi_action_goal(utterance)
 
@@ -423,7 +438,7 @@ class LiveAgentLoop:
                 whyline_log=self.whyline_log, win_native_rpc=self.win_native_rpc, speculative_capture=self.speculative_capture,
                 visual_redactor=self.visual_redactor, keyframe_ring=self.keyframe_ring, mog_grounder=self.mog_grounder,
                 desktop_gbuffer=self.desktop_gbuffer, escalation=v37_esc, browser_bridge=self.browser_bridge, brain=active_brain, icon_cache=self.icon_cache,
-                continuation=continuation,
+                workflow_store=self.workflow_store, continuation=continuation,
             )
 
         planner = self._ensure_planner()

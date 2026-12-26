@@ -77,10 +77,10 @@ class VisualActionExecutor:
         capture_fn: Callable[[ScreenRect | None], _vt.CapturedWindow] | None = None, action_runner: Callable[..., tuple[bool, str]] | None = None,
         win_native_rpc: WinNativeRpcClient | None = None, speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None,
         keyframe_ring: Any | None = None, mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None,
-        browser_bridge: Any | None = None, brain: Any | None = None, icon_cache: Any | None = None, stencil_capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None, max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE,
+        browser_bridge: Any | None = None, brain: Any | None = None, icon_cache: Any | None = None, workflow_store: Any | None = None, stencil_capture_fn: Callable[[], _vt.CapturedWindow | None] | None = None, max_recrop_retries: int = 1, roi_size: int = _vh.DEFAULT_ROI_SIZE,
         batch_delay_s: float = 0.05, step_delay_s: float = 0.08,
     ) -> None:
-        self.visual_planner, self.config, self.adapter, self.brain, self.icon_cache = visual_planner, config, adapter, brain, icon_cache
+        self.visual_planner, self.config, self.adapter, self.brain, self.icon_cache, self.workflow_store = visual_planner, config, adapter, brain, icon_cache, workflow_store
         self.change_gate, self.telemetry, self._emit = change_gate or _vh.ChangeGate(), telemetry or LatencyLogger(None), emit or (lambda _evt: None)
         self.outcome_ledger, self.whyline_log = outcome_ledger if outcome_ledger is not None else _ver.OutcomeLedger(), whyline_log if whyline_log is not None else _ver.WhylineLog()
         self.epoch_guard, self.gate_check, self.win_native_rpc, self.speculative_capture, self.visual_redactor = epoch_guard, gate_check, win_native_rpc, speculative_capture, visual_redactor
@@ -385,6 +385,11 @@ class VisualActionExecutor:
                     state_token=state_token, t_step=t_step, obs_ms=obs_ms, inf_ms=inf_ms,
                 )
                 if turn.terminal is not None:
+                    if turn.terminal.status == "ok" and self.workflow_store is not None and st.recorded_steps:
+                        self.workflow_store.compile_and_save(
+                            goal, st.recorded_steps, app_id=probe.active_app or "", url=probe.active_url or "",
+                            blindfold_active=bool(_v38.check_live_blindfold_and_purge(probe, config=self.config, adapter=self.adapter)[0]),
+                        )
                     return turn.terminal
                 if self.step_delay_s > 0 and step_idx < max_steps and not turn.pivot_blocked:
                     settle = max(self.step_delay_s, 0.25) if turn.post_url_settle else (max(self.step_delay_s, 0.32) if st.prev_nav_action else (max(self.step_delay_s, 0.18) if turn.post_click_settle else self.step_delay_s))
@@ -424,14 +429,14 @@ async def run_visual_task(
     outcome_ledger: _ver.OutcomeLedger | None = None, whyline_log: _ver.WhylineLog | None = None, epoch_guard: Callable[[], bool] | None = None,
     gate_check: Callable[[VisualPlanStep | None, int], Any] | None = None, win_native_rpc: WinNativeRpcClient | None = None,
     speculative_capture: SpeculativeCaptureBuffer | None = None, visual_redactor: Any | None = None, keyframe_ring: Any | None = None,
-    mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None, browser_bridge: Any | None = None, brain: Any | None = None, icon_cache: Any | None = None, task_id: str | None = None, epoch: int = 0,
+    mog_grounder: Any | None = None, desktop_gbuffer: Any | None = None, escalation: Any | None = None, browser_bridge: Any | None = None, brain: Any | None = None, icon_cache: Any | None = None, workflow_store: Any | None = None, task_id: str | None = None, epoch: int = 0,
     continuation: _tc.VisualContinuationState | None = None, wall_clock_limit_s: float = _tc.DEFAULT_WALL_CLOCK_LIMIT_S,
 ) -> AgentRunResult:
     """Run a universal screenshot+AX multi-step loop across any desktop or browser app."""
     return await VisualActionExecutor(
         visual_planner=visual_planner, config=config, adapter=adapter, change_gate=change_gate, telemetry=telemetry, emit=emit, outcome_ledger=outcome_ledger,
         whyline_log=whyline_log, epoch_guard=epoch_guard, gate_check=gate_check, win_native_rpc=win_native_rpc, speculative_capture=speculative_capture,
-        visual_redactor=visual_redactor, keyframe_ring=keyframe_ring, mog_grounder=mog_grounder, desktop_gbuffer=desktop_gbuffer, escalation=escalation, browser_bridge=browser_bridge, brain=brain, icon_cache=icon_cache,
+        visual_redactor=visual_redactor, keyframe_ring=keyframe_ring, mog_grounder=mog_grounder, desktop_gbuffer=desktop_gbuffer, escalation=escalation, browser_bridge=browser_bridge, brain=brain, icon_cache=icon_cache, workflow_store=workflow_store,
     ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch, continuation=continuation, wall_clock_limit_s=wall_clock_limit_s)
 
 
