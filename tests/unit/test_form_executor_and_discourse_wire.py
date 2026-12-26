@@ -25,6 +25,7 @@ from opendive_os import (
     VolumeCommand,
     WindowCommand,
 )
+from opendive_os.browser_prefs import ResolvedBrowser
 from opendive_protocol.actions import ContextProbe
 from opendive_protocol.command_form import CommandAction, CommandForm, ExecutionMethod
 from opendive_protocol.config import OpenDiveConfig
@@ -163,6 +164,11 @@ class _RecordingAgentLoop:
 @pytest.mark.asyncio
 async def test_agent_loop_command_form_deterministic_skips_vision(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fe, "surface_macos_browser", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        fe,
+        "resolve_effective_browser",
+        lambda *_a, **_kw: ResolvedBrowser(name="Brave Browser", bundle_id="com.brave.Browser", source="os_default"),
+    )
     adapter = _RecordingAdapter()
     bridge = _MockBrowserBridge(
         tabs=[

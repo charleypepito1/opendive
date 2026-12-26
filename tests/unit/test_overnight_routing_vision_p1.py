@@ -240,23 +240,38 @@ def test_f09_concurrent_local_discovery_and_bridge_context_fetch() -> None:
     class _ConcurrentBridge:
         is_connected = True
 
+        def __init__(self) -> None:
+            self.in_flight = 0
+            self.peak_in_flight = 0
+
         async def call(self, method: str, *_: Any, **__: Any) -> dict[str, Any]:
             assert method == "list_tabs"
-            await asyncio.sleep(0.06)
-            return {"tabs": [{"id": 1, "title": "YouTube", "url": "https://youtube.com"}]}
+            self.in_flight += 1
+            self.peak_in_flight = max(self.peak_in_flight, self.in_flight)
+            try:
+                await asyncio.sleep(0.12)
+                return {"tabs": [{"id": 1, "title": "YouTube", "url": "https://youtube.com"}]}
+            finally:
+                self.in_flight -= 1
 
         async def dom_snapshot(self, *_: Any, **__: Any) -> dict[str, Any]:
-            await asyncio.sleep(0.06)
-            return {"elements": [{"ref": 1, "text": "Home"}]}
+            self.in_flight += 1
+            self.peak_in_flight = max(self.peak_in_flight, self.in_flight)
+            try:
+                await asyncio.sleep(0.12)
+                return {"elements": [{"ref": 1, "text": "Home"}]}
+            finally:
+                self.in_flight -= 1
 
+    bridge = _ConcurrentBridge()
     t1 = time.perf_counter()
     form, _ = asyncio.run(
         try_resolve_command_form(
             "click Home", probe=ContextProbe(utterance="click Home", active_app="Brave Browser", active_url="https://youtube.com"),
-            browser_bridge=_ConcurrentBridge(), adapter=None, safety=SafetyConfig(), dry_run=True,  # type: ignore[arg-type]
+            browser_bridge=bridge, adapter=None, safety=SafetyConfig(), dry_run=True,  # type: ignore[arg-type]
         )
     )
-    assert form is not None and (time.perf_counter() - t1) < 0.11
+    assert form is not None and bridge.peak_in_flight == 2 and (time.perf_counter() - t1) < 0.23
 
 
 # --- F10: Vision parser resilience, Gemini MAX_TOKENS/401, override fallback, trailing done after recrop ---
