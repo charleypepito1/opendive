@@ -15,6 +15,40 @@ private struct CachedDisplay {
     let filter: SCContentFilter
     let width: Int
     let height: Int
+    let excludedOverlay: Bool
+}
+
+private func isOpenDiveApp(_ app: SCRunningApplication, parentPid: pid_t) -> Bool {
+    if parentPid > 1 && app.processID == parentPid { return true }
+    let bid = app.bundleIdentifier.lowercased()
+    let name = app.applicationName.lowercased()
+    return bid.contains("opendive") || name.contains("opendive")
+}
+
+private func buildSelfExcludingFilter(display: SCDisplay, content: SCShareableContent) -> (SCContentFilter, Bool) {
+    let parentPid = getppid()
+    var excludedByPid: [pid_t: SCRunningApplication] = [:]
+    for app in content.applications where isOpenDiveApp(app, parentPid: parentPid) {
+        excludedByPid[app.processID] = app
+    }
+    var excludedWins: [SCWindow] = []
+    for win in content.windows {
+        let titleLow = (win.title ?? "").lowercased()
+        let ownerMatch = win.owningApplication.map { isOpenDiveApp($0, parentPid: parentPid) } ?? false
+        if ownerMatch || titleLow.contains("opendive") {
+            excludedWins.append(win)
+            if let owner = win.owningApplication {
+                excludedByPid[owner.processID] = owner
+            }
+        }
+    }
+    if !excludedByPid.isEmpty {
+        return (SCContentFilter(display: display, excludingApplications: Array(excludedByPid.values), exceptingWindows: []), true)
+    }
+    if !excludedWins.isEmpty {
+        return (SCContentFilter(display: display, excludingWindows: excludedWins), true)
+    }
+    return (SCContentFilter(display: display, excludingWindows: []), false)
 }
 
 private enum CaptureErr: Error {
@@ -46,10 +80,12 @@ private func loadPrimaryDisplay() async throws -> CachedDisplay {
     do {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first else { throw CaptureErr.noDisplay }
+        let (filter, excludedOverlay) = buildSelfExcludingFilter(display: display, content: content)
         return CachedDisplay(
-            filter: SCContentFilter(display: display, excludingWindows: []),
+            filter: filter,
             width: max(1, display.width),
-            height: max(1, display.height)
+            height: max(1, display.height),
+            excludedOverlay: excludedOverlay
         )
     } catch let err as CaptureErr {
         throw err
@@ -142,7 +178,7 @@ struct OpenDiveMacCapture {
             let (maxDim, quality) = parseArgs(trimmed.split(separator: " "))
             do {
                 let disp: CachedDisplay
-                if let existing = cached {
+                if let existing = cached, existing.excludedOverlay {
                     disp = existing
                 } else {
                     disp = try await loadPrimaryDisplay()

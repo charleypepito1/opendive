@@ -37,8 +37,14 @@ def test_macos_ram_ocr_swift_invariants() -> None:
         "boundingBox(for:",
         "1.0 - Double(box.maxY)",
         "JSONEncoder",
+        "excludingApplications:",
+        "opendive",
     ):
         assert token in src, f"macos_ram_ocr.swift missing required token: {token}"
+
+    cap_src = (REPO_ROOT / "scripts" / "macos_ram_capture.swift").read_text(encoding="utf-8")
+    assert EM_DASH not in cap_src
+    assert "excludingApplications:" in cap_src and "isOpenDiveApp" in cap_src
 
     for forbidden in (
         "screencapture",

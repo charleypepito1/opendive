@@ -9,7 +9,26 @@ import Vision
 
 private struct WordBox: Encodable { let text: String; let x, y, width, height: Double }
 private struct OcrPayload: Encodable { let width, height: Int; let words: [WordBox] }
-private struct CachedDisplay { let filter: SCContentFilter; let width, height: Int }
+private struct CachedDisplay { let filter: SCContentFilter; let width, height: Int; let excludedOverlay: Bool }
+
+private func isOpenDiveApp(_ app: SCRunningApplication, parentPid: pid_t) -> Bool {
+    if parentPid > 1 && app.processID == parentPid { return true }
+    return app.bundleIdentifier.lowercased().contains("opendive") || app.applicationName.lowercased().contains("opendive")
+}
+
+private func buildSelfExcludingFilter(_ d: SCDisplay, _ content: SCShareableContent) -> (SCContentFilter, Bool) {
+    let ppid = getppid()
+    var apps: [pid_t: SCRunningApplication] = [:]
+    for app in content.applications where isOpenDiveApp(app, parentPid: ppid) { apps[app.processID] = app }
+    var wins: [SCWindow] = []
+    for win in content.windows {
+        let match = (win.owningApplication.map { isOpenDiveApp($0, parentPid: ppid) } ?? false) || (win.title ?? "").lowercased().contains("opendive")
+        if match { wins.append(win); if let owner = win.owningApplication { apps[owner.processID] = owner } }
+    }
+    if !apps.isEmpty { return (SCContentFilter(display: d, excludingApplications: Array(apps.values), exceptingWindows: []), true) }
+    if !wins.isEmpty { return (SCContentFilter(display: d, excludingWindows: wins), true) }
+    return (SCContentFilter(display: d, excludingWindows: []), false)
+}
 
 private func wordRanges(in text: String) -> [Range<String.Index>] {
     var ranges: [Range<String.Index>] = []
@@ -31,7 +50,8 @@ private func toTopLeftWord(_ text: String, _ box: CGRect, _ dw: Double, _ dh: Do
 private func loadDisplay() async throws -> CachedDisplay {
     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
     guard let d = content.displays.first else { throw NSError(domain: "od", code: 3, userInfo: [NSLocalizedDescriptionKey: "macos_no_display"]) }
-    return CachedDisplay(filter: SCContentFilter(display: d, excludingWindows: []), width: max(1, d.width), height: max(1, d.height))
+    let (filter, excludedOverlay) = buildSelfExcludingFilter(d, content)
+    return CachedDisplay(filter: filter, width: max(1, d.width), height: max(1, d.height), excludedOverlay: excludedOverlay)
 }
 
 private func runOcr(_ disp: CachedDisplay, maxWords: Int) async throws -> Data {
@@ -80,7 +100,7 @@ struct OpenDiveMacOcr {
             if !CGPreflightScreenCaptureAccess() { cached = nil; writeFrame(0, Data("macos_screen_recording_permission_off".utf8)); continue }
             let maxWords = min(2000, max(1, Int(trimmed) ?? 600))
             do {
-                let d = try await (cached != nil ? cached! : loadDisplay()); cached = d
+                let d = try await (cached != nil && cached!.excludedOverlay ? cached! : loadDisplay()); cached = d
                 do { writeFrame(1, try await runOcr(d, maxWords: maxWords)) }
                 catch { let r = try await loadDisplay(); cached = r; writeFrame(1, try await runOcr(r, maxWords: maxWords)) }
             } catch { cached = nil; writeFrame(0, Data("macos_vision_ocr_failed: \(error.localizedDescription)".utf8)) }
