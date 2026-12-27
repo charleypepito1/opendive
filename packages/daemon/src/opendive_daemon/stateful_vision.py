@@ -350,6 +350,38 @@ class WorldStateTracker:
             self.churn_governor.update(_frame_sig_32(curr_frame), screen_size=curr_frame.size)
 
 
+_SINGLE_MOVE_MARKERS: tuple[str, ...] = ("one move", "a move", "next move", "single move", "1 move")
+_GAME_OVER_MARKERS: tuple[str, ...] = (
+    "checkmate", "stalemate", "draw", "game over", "won", "lost", "victory", "defeat",
+    "resign", "time out", "timeout", "finished the game", "unable", "cannot", "can't", "user switched",
+)
+
+
+def check_premature_game_done(
+    goal: str,
+    done_text: str,
+    *,
+    step_idx: int,
+    max_steps: int,
+    consecutive_vetoes: int = 0,
+) -> str | None:
+    """Veto premature ``done`` mid-game on continuous games ('play chess') until game over."""
+    from opendive_daemon.fastpath_guards import is_interactive_game_goal
+
+    if step_idx >= max_steps or max_steps < 6 or consecutive_vetoes >= 2:
+        return None
+    low_goal = (goal or "").lower()
+    if not is_interactive_game_goal(low_goal) or any(m in low_goal for m in _SINGLE_MOVE_MARKERS):
+        return None
+    low_done = (done_text or "").lower()
+    if any(m in low_done for m in _GAME_OVER_MARKERS):
+        return None
+    return (
+        "[GAME STILL IN PROGRESS: Do NOT stop with action='done' after launching or making 1-2 moves! "
+        "Keep making the next move on the board until the game actually ends (checkmate/win/loss/draw/game over) or the user stops you.]"
+    )
+
+
 def compact_visual_history(lines: list[str], *, max_recent: int = 6) -> list[str]:
     """Keep leading state/plan headers plus the latest ``max_recent`` action lines so prompts stay fast."""
     if len(lines) <= max_recent + 2:
@@ -373,6 +405,7 @@ __all__ = [
     "ObservationMode",
     "WorldStateTracker",
     "build_gbuffer_delta_text",
+    "check_premature_game_done",
     "compact_visual_history",
     "compute_changed_roi_box",
     "prepare_roi_observation",

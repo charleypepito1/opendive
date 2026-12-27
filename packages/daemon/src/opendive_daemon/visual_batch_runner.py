@@ -36,6 +36,7 @@ _RECROP_CLICK_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "rig
 _NAV_ACTIONS: frozenset[str] = frozenset({"open_url", "focus_tab", "open_app", "focus_app", "window_manage"})
 _FOCUS_SHIFT_ACTIONS: frozenset[str] = frozenset({"click", "double_click", "right_click", "drag", "press", "type", "open_url", "focus_tab", "open_app", "focus_app", "window_manage"})
 _ENTER_KEYS: frozenset[str] = frozenset({"enter", "return"})
+_MEDIA_PRESS_KEYS: frozenset[str] = frozenset({"space", "k", "f", "m", "play_pause", "media_play_pause"})
 
 
 def sanitize_step_for_reply(step: VisualPlanStep, goal: str, active_app: str) -> VisualPlanStep:
@@ -60,7 +61,8 @@ def resolve_enter_focus_xy(
 def should_verify_step_action(step: VisualPlanStep, goal: str, has_trailing_done: bool) -> bool:
     if step.action in _POINTER_VERIFY_ACTIONS or step.action == "open_url":
         return True
-    return step.action == "press" and ((step.text or "").strip().lower() in _ENTER_KEYS or "[RETRY:" in goal or has_trailing_done)
+    key = (step.text or "").strip().lower()
+    return step.action == "press" and (key in _ENTER_KEYS or key in _MEDIA_PRESS_KEYS or "[RETRY:" in goal or has_trailing_done)
 
 
 def record_enter_hint_and_typed_focus(
@@ -69,6 +71,8 @@ def record_enter_hint_and_typed_focus(
 ) -> None:
     if not changed and ((step.action == "type" and step.submit) or (step.action == "press" and (step.text or "").strip().lower() in _ENTER_KEYS)):
         history.append("[ENTER DID NOT SUBMIT: re-click inside the search/URL input and press Enter, or click the visible Search/magnifying-glass/Go button directly!]")
+    elif not changed and step.action == "press" and (step.text or "").strip().lower() in _MEDIA_PRESS_KEYS:
+        history.append("[KEYPRESS HAD NO VISUAL EFFECT: the video player was probably not focused - click the visible Play/Pause/Fullscreen button directly instead of moving on!]")
     if step.action == "type":
         typed_focus[0] = logical_xy if logical_xy is not None else (last_batch_click_xy or typed_focus[0])
     elif step.action in {"click", "double_click"} and logical_xy is not None:
@@ -103,6 +107,7 @@ class VisualRunState:
     typed_focus: list[tuple[float, float] | None] = field(default_factory=lambda: [None])
     recorded_steps: list[dict[str, Any]] = field(default_factory=list)
     world_state: _sv.WorldStateTracker = field(default_factory=_sv.WorldStateTracker)
+    game_done_vetoes: int = 0
 
 
 @dataclass
@@ -263,6 +268,13 @@ async def execute_visual_batch(
                 break
             step = z_step
         if step.action == "done":
+            game_veto = _sv.check_premature_game_done(
+                st.goal, step.text or "", step_idx=step_idx, max_steps=st.max_steps, consecutive_vetoes=st.game_done_vetoes,
+            )
+            if game_veto is not None:
+                st.game_done_vetoes += 1
+                st.history.append(game_veto)
+                break
             ev_veto = (
                 st.plan_tracker.check_premature_batch_done(step_index=step_idx, max_steps=st.max_steps, prior_batch_actions=batch_prior_actions, reported_plan_step=step.plan_step)
                 or st.step_ledger.check_done_evidence(step_index=step_idx, max_steps=st.max_steps)
@@ -373,7 +385,8 @@ async def execute_visual_batch(
         has_trailing_done = (stream_queue is None) and (b_idx + 1 < len(batch)) and (batch[b_idx + 1].action == "done")
         if should_verify_step_action(step, st.goal, has_trailing_done):
             if ex.batch_delay_s > 0:
-                await asyncio.sleep(max(ex.batch_delay_s, 0.55) if (step.action == "open_url" or (has_trailing_done and step.action in _RECROP_CLICK_ACTIONS)) else (max(ex.batch_delay_s, 0.16) if has_trailing_done else ex.batch_delay_s))
+                is_media_press = step.action == "press" and (step.text or "").strip().lower() in _MEDIA_PRESS_KEYS
+                await asyncio.sleep(max(ex.batch_delay_s, 0.55) if (step.action == "open_url" or (has_trailing_done and step.action in _RECROP_CLICK_ACTIONS)) else (max(ex.batch_delay_s, 0.35) if is_media_press else (max(ex.batch_delay_s, 0.16) if has_trailing_done else ex.batch_delay_s)))
             before_click_img, before_click_bounds = cur_img, cur_bounds
             after_cap, after_img = ex._capture_screen()
             changed, major_jump, note = ex._verify_and_record(before_img=cur_img, after_cap=after_cap, after_img=after_img, logical_xy=logical_xy, task_id=st.resolved_task_id, epoch=st.epoch, step_idx=step_idx, recrop_attempt=recrop_used)
@@ -423,6 +436,7 @@ async def execute_visual_batch(
         out.acted_mutating = True
         out.acted_drag = out.acted_drag or (step.action == "drag")
         out.post_action_img = cur_img if should_verify_step_action(step, st.goal, has_trailing_done) else None
+        st.game_done_vetoes = 0
         st.prev_nav_action = st.prev_nav_action or (step.action in _NAV_ACTIONS)
         st.world_state.note_action_outcome(changed=step_changed or app_shifted, nav_shift=st.prev_nav_action, action_kind=step.action)
         b_idx += 1

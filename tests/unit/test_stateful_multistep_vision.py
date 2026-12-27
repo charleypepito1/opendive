@@ -321,3 +321,28 @@ async def test_executor_retries_once_on_transient_gemini_parse_error(monkeypatch
     res = await ex.run("play chess", ContextProbe(utterance="play chess", active_app="Brave Browser"), max_steps=3)
     assert res.status == "ok" and "Recovered after retry" in res.message
     assert attempts[0] == 2
+
+
+def test_premature_game_done_veto_and_media_press_verification() -> None:
+    from opendive_daemon.stateful_vision import check_premature_game_done
+    from opendive_daemon.visual_batch_runner import (
+        record_enter_hint_and_typed_focus,
+        should_verify_step_action,
+    )
+
+    # Mid-game "done" after 1 move on "play chess" MUST be vetoed.
+    veto = check_premature_game_done("play chess", "Made opening move e4", step_idx=3, max_steps=28, consecutive_vetoes=0)
+    assert veto is not None and "GAME STILL IN PROGRESS" in veto
+    # Explicit game-over or single-move request is allowed to finish.
+    assert check_premature_game_done("play chess", "Checkmate! White won the game.", step_idx=12, max_steps=28) is None
+    assert check_premature_game_done("play one move of chess", "Played e4", step_idx=2, max_steps=28) is None
+    assert check_premature_game_done("play chess", "Stopped", step_idx=12, max_steps=28, consecutive_vetoes=2) is None
+
+    # Media keypresses ('space', 'k', 'f') MUST be visually verified and diagnose no-op misses.
+    space_step = VisualPlanStep(action="press", text="space", label="unpause video")
+    k_step = VisualPlanStep(action="press", text="k", label="play video")
+    assert should_verify_step_action(space_step, "unpause the video and play chess", False) is True
+    assert should_verify_step_action(k_step, "unpause the video", False) is True
+    hist: list[str] = []
+    record_enter_hint_and_typed_focus(space_step, None, None, [None], False, hist)
+    assert any("KEYPRESS HAD NO VISUAL EFFECT" in h for h in hist)
