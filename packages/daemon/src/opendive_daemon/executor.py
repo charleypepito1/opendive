@@ -151,11 +151,12 @@ def _execute_step(step: PlannedStep, adapter: OSAdapter) -> AdapterResult:
             from opendive_router.tier0_fastpath import BUILTIN_WEB_SHORTCUTS
 
             tab_query = str(step.params.get("tab_query") or step.target).strip()
-            tab_res = focus_browser_tab(tab_query)
+            prefer_other = bool(step.params.get("prefer_other", False))
+            tab_res = focus_browser_tab(tab_query, prefer_other=True) if prefer_other else focus_browser_tab(tab_query)
             if tab_res.ok:
                 return tab_res
             shortcut = BUILTIN_WEB_SHORTCUTS.get(tab_query.lower())
-            if shortcut is not None:
+            if shortcut is not None and not prefer_other:
                 return adapter.open_url(shortcut[1])
             return tab_res
         app_name = str(step.params.get("app_name") or step.target)
@@ -211,6 +212,12 @@ def _execute_step(step: PlannedStep, adapter: OSAdapter) -> AdapterResult:
             region = str(region_raw) if isinstance(region_raw, str) and region_raw.strip() else None
             return slow_scroll(direction, steps=steps, region=region) if region else slow_scroll(direction, steps=steps)
         if raw_cmd in _BASE_SHORTCUTS:
+            if raw_cmd in {"next_tab", "prev_tab"} and sys.platform == "darwin" and type(adapter).__module__.startswith("opendive_os.") and type(adapter).__name__ != "FakeOSAdapter":
+                from opendive_os.tab_switcher import step_browser_tab
+
+                stepped = step_browser_tab("prev" if raw_cmd == "prev_tab" else "next")
+                if stepped.ok:
+                    return stepped
             from opendive_os.native_actions import press_hotkey
 
             return press_hotkey(resolve_platform_shortcut(raw_cmd))

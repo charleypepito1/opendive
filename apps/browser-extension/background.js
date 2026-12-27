@@ -164,8 +164,22 @@ async function handleRpc(method, params = {}) {
     return { ok: true, closed: idsToClose.length, kept: keep.title || "" };
   }
   if (method === "focus_tab") {
-    const q = String(params.query || "").trim().toLowerCase();
-    const hit = (await chrome.tabs.query({})).find((t) => (t.title || "").toLowerCase().includes(q) || (t.url || "").toLowerCase().includes(q));
+    const allTabs = await chrome.tabs.query({});
+    let hit = Number.isInteger(params.tabId) ? (allTabs.find((t) => t.id === params.tabId) || null) : null;
+    if (!hit && (params.direction === "next" || params.direction === "prev")) {
+      const curWinTabs = await chrome.tabs.query({ currentWindow: true });
+      const pool = curWinTabs.length >= 2 ? curWinTabs : allTabs;
+      if (pool.length >= 2) {
+        const curIdx = Math.max(0, pool.findIndex((t) => t.active));
+        hit = pool[(curIdx + (params.direction === "prev" ? -1 : 1) + pool.length) % pool.length];
+      }
+    }
+    if (!hit) {
+      const q = String(params.query || "").trim().toLowerCase();
+      const matches = allTabs.filter((t) => !q || (t.title || "").toLowerCase().includes(q) || (t.url || "").toLowerCase().includes(q));
+      const preferOther = Boolean(params.prefer_other) || (matches.length > 1 && matches.some((t) => t.active));
+      hit = (preferOther ? matches.find((t) => !t.active) : null) || matches[0] || null;
+    }
     if (!hit || !hit.id) return { focused: false, reason: "no_matching_tab" };
     assertTabAllowed(hit);
     await chrome.tabs.update(hit.id, { active: true });

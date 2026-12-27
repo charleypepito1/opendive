@@ -57,8 +57,17 @@ BROWSER_TAB_FOCUS_RE = re.compile(
     r"(?:the\s+|my\s+)?(.+?)\s+tab(?:\s+(?:on\s+(?:my\s+)?screen|in\s+\w+|that(?:'s| is)\s+open))?$",
     flags=re.IGNORECASE,
 )
+_BARE_OTHER_TAB_RE = re.compile(
+    r"^(?:the\s+)?(?:other|another)\s+(.+?)\s+tab(?:\s+(?:on\s+(?:my\s+)?screen|in\s+\w+|that(?:'s| is)\s+open))?$",
+    flags=re.IGNORECASE,
+)
+_OTHER_TAB_PREFIX_RE = re.compile(r"^(?:other|another)\s+(.+)$", re.IGNORECASE)
 _RELATIVE_TAB_PREFIX_RE = re.compile(
-    r"^(?:other|another|next|prev(?:ious)?|first|second|third|last|left|right)\s+",
+    r"^(?:next|prev(?:ious)?|first|second|third|last|left|right)\s+",
+    flags=re.IGNORECASE,
+)
+_TAB_CORRECTION_PREFIX_RE = re.compile(
+    r"^(?:no|nope|nah)(?:\s*,\s*|\s+)(?=(?:the\s+)?(?:other|another|next|prev(?:ious)?|switch|change|go\s+to|open)\b.*\btabs?\b)",
     flags=re.IGNORECASE,
 )
 
@@ -102,8 +111,25 @@ VIEWPORT_SHORTCUTS: dict[str, tuple[str, str]] = {
     "reopen tab": ("reopen_tab", "Reopen closed tab"),
     "reopen closed tab": ("reopen_tab", "Reopen closed tab"),
     "next tab": ("next_tab", "Switch to next tab"),
+    "switch tab": ("next_tab", "Switch to other tab"),
+    "switch tabs": ("next_tab", "Switch to other tab"),
+    "change tab": ("next_tab", "Switch to other tab"),
+    "other tab": ("next_tab", "Switch to other tab"),
+    "the other tab": ("next_tab", "Switch to other tab"),
+    "another tab": ("next_tab", "Switch to other tab"),
+    "switch to other tab": ("next_tab", "Switch to other tab"),
+    "switch to the other tab": ("next_tab", "Switch to other tab"),
+    "go to other tab": ("next_tab", "Switch to other tab"),
+    "go to the other tab": ("next_tab", "Switch to other tab"),
+    "open other tab": ("next_tab", "Switch to other tab"),
+    "open the other tab": ("next_tab", "Switch to other tab"),
+    "switch to next tab": ("next_tab", "Switch to next tab"),
+    "go to next tab": ("next_tab", "Switch to next tab"),
     "previous tab": ("prev_tab", "Switch to previous tab"),
     "prev tab": ("prev_tab", "Switch to previous tab"),
+    "switch to previous tab": ("prev_tab", "Switch to previous tab"),
+    "go to previous tab": ("prev_tab", "Switch to previous tab"),
+    "last tab": ("prev_tab", "Switch to previous tab"),
     "go back": ("browser_back", "Navigate back"),
     "back": ("browser_back", "Navigate back"),
     "go forward": ("browser_forward", "Navigate forward"),
@@ -341,8 +367,9 @@ def match_parametric(
         return None
     normalized = strip_bilingual_polite_prefix(POLITE_PREFIX_RE.sub("", cleaned).strip()) or cleaned
     normalized = strip_self_repairs(normalized) or normalized
+    normalized = _TAB_CORRECTION_PREFIX_RE.sub("", normalized).strip() or normalized
 
-    # 0. Exact viewport tab/zoom shortcuts FIRST ("open a new tab", "next tab", "close tab", "zoom in")
+    # 0. Exact viewport tab/zoom shortcuts FIRST ("open a new tab", "next tab", "switch tab", "other tab", "close tab")
     # so "open a new tab" never gets captured as a tab-search query ("a new").
     vp = VIEWPORT_SHORTCUTS.get(normalized.lower()) or BILINGUAL_VIEWPORT_SHORTCUTS.get(normalize_bilingual_text(normalized))
     if vp is not None:
@@ -352,18 +379,36 @@ def match_parametric(
             params={"command": cmd_key}, trigger_source=trigger_source,
         )
 
-    # 0a. Open/switch to an already-open browser tab on screen (e.g. "can you open the youtube tab").
+    # 0a. Open/switch to an already-open browser tab (e.g. "open the youtube tab", "the other youtube tab").
+    bare_other = _BARE_OTHER_TAB_RE.match(normalized)
+    if bare_other is not None and not any(m in normalized.lower() for m in (" and ", " then ")):
+        tq = bare_other.group(1).strip()
+        if tq:
+            return _tier15_plan(
+                utterance=utterance, kind=ActionKind.FOCUS_WINDOW, target=tq,
+                summary=f"Switch to other {tq} tab",
+                params={"command": "focus_tab", "tab_query": tq, "prefer_other": True},
+                trigger_source=trigger_source,
+            )
     tab_match = BROWSER_TAB_FOCUS_RE.match(normalized)
     if (
         tab_match is not None
         and not any(m in normalized.lower() for m in (" and ", " then "))
-        and (tab_query := tab_match.group(1).strip())
-        and not _RELATIVE_TAB_PREFIX_RE.match(tab_query)
+        and (raw_tab_query := tab_match.group(1).strip())
+        and not _RELATIVE_TAB_PREFIX_RE.match(raw_tab_query)
     ):
-        return _tier15_plan(
-            utterance=utterance, kind=ActionKind.FOCUS_WINDOW, target=tab_query, summary=f"Switch to {tab_query} tab",
-            params={"command": "focus_tab", "tab_query": tab_query}, trigger_source=trigger_source,
-        )
+        other_m = _OTHER_TAB_PREFIX_RE.match(raw_tab_query)
+        prefer_other = other_m is not None
+        tab_query = other_m.group(1).strip() if other_m is not None else raw_tab_query
+        if tab_query:
+            params_tab: dict[str, object] = {"command": "focus_tab", "tab_query": tab_query}
+            if prefer_other:
+                params_tab["prefer_other"] = True
+            return _tier15_plan(
+                utterance=utterance, kind=ActionKind.FOCUS_WINDOW, target=tab_query,
+                summary=f"Switch to {'other ' if prefer_other else ''}{tab_query} tab",
+                params=params_tab, trigger_source=trigger_source,
+            )
 
     # 0b. Instant viewport scroll ("can you scroll down", "scroll back up", "go back up", "scroll slowly down").
     scroll_match = SCROLL_RE.match(normalized)

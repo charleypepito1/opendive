@@ -316,7 +316,16 @@ def resolve_pending_question_reply(
         )
         return (None, taught_goal, True)
 
-    # 4. Standard clarification answer.
+    # 4. If user replied with a direct tab-switch fastpath ("switch tab", "the other tab"), run it directly.
+    from opendive_router.parametric_fastpath import match_parametric
+
+    direct_plan = match_parametric(cleaned, trigger_source=getattr(probe, "trigger_source", ev.TriggerSource.VOICE))
+    if direct_plan is not None and direct_plan.steps:
+        cmd = str(direct_plan.steps[0].params.get("command") or "")
+        if cmd in {"next_tab", "prev_tab", "focus_tab"}:
+            return (None, cleaned, False)
+
+    # 5. Standard clarification answer.
     return (None, f"{pq.original_goal} (Clarification - Assistant asked: {pq.question} | User answered: {cleaned})", True)
 
 

@@ -97,39 +97,60 @@ exit 1
 _MACOS_TAB_APPLESCRIPT = r"""
 on run argv
   set needle to item 1 of argv
+  set preferOther to "0"
+  if (count of argv) >= 2 then set preferOther to item 2 of argv
   set lowerNeedle to do shell script "printf %s " & quoted form of needle & " | tr '[:upper:]' '[:lower:]'"
-  set chromiumApps to {"Google Chrome", "Brave Browser", "Microsoft Edge", "Arc"}
+  set chromiumApps to {"Brave Browser", "Google Chrome", "Microsoft Edge", "Arc"}
   repeat with appName in chromiumApps
     if application appName is running then
       tell application appName
+        set fallbackW to missing value
+        set fallbackIdx to 0
+        set fallbackTitle to ""
         repeat with w in windows
+          set curIdx to active tab index of w
           set idx to 1
           repeat with t in tabs of w
             set ttl to (title of t as text) & " " & (URL of t as text)
             set low to do shell script "printf %s " & quoted form of ttl & " | tr '[:upper:]' '[:lower:]'"
             if low contains lowerNeedle then
-              set active tab index of w to idx
-              set index of w to 1
-              activate
-              return "TAB:" & (title of t as text)
+              if idx is not curIdx then
+                set active tab index of w to idx
+                set index of w to 1
+                activate
+                return "TAB:" & (title of t as text)
+              else if fallbackIdx is 0 then
+                set fallbackW to w
+                set fallbackIdx to idx
+                set fallbackTitle to (title of t as text)
+              end if
             end if
             set idx to idx + 1
           end repeat
         end repeat
+        if fallbackIdx > 0 and preferOther is not "1" then
+          set active tab index of fallbackW to fallbackIdx
+          set index of fallbackW to 1
+          activate
+          return "TAB:" & fallbackTitle
+        end if
       end tell
     end if
   end repeat
   if application "Safari" is running then
     tell application "Safari"
       repeat with w in windows
+        set curTab to current tab of w
         repeat with t in tabs of w
           set ttl to (name of t as text) & " " & (URL of t as text)
           set low to do shell script "printf %s " & quoted form of ttl & " | tr '[:upper:]' '[:lower:]'"
           if low contains lowerNeedle then
-            set current tab of w to t
-            set index of w to 1
-            activate
-            return "TAB:" & (name of t as text)
+            if (preferOther is not "1") or (t is not curTab) then
+              set current tab of w to t
+              set index of w to 1
+              activate
+              return "TAB:" & (name of t as text)
+            end if
           end if
         end repeat
       end repeat
@@ -139,8 +160,76 @@ on run argv
 end run
 """
 
+_MACOS_STEP_TAB_APPLESCRIPT = r"""
+on run argv
+  set dir to item 1 of argv
+  set chromiumApps to {"Brave Browser", "Google Chrome", "Microsoft Edge", "Arc"}
+  repeat with appName in chromiumApps
+    if application appName is running then
+      tell application appName
+        if (count of windows) > 0 then
+          set w to front window
+          set n to count of tabs of w
+          if n > 1 then
+            set cur to active tab index of w
+            if dir is "prev" then
+              set nxt to ((cur - 2 + n) mod n) + 1
+            else
+              set nxt to (cur mod n) + 1
+            end if
+            set active tab index of w to nxt
+            set index of w to 1
+            activate
+            return "TAB:" & (title of (tab nxt of w) as text)
+          end if
+        end if
+      end tell
+    end if
+  end repeat
+  if application "Safari" is running then
+    tell application "Safari"
+      if (count of windows) > 0 then
+        set w to front window
+        set n to count of tabs of w
+        if n > 1 then
+          set cur to index of current tab of w
+          if dir is "prev" then
+            set nxt to ((cur - 2 + n) mod n) + 1
+          else
+            set nxt to (cur mod n) + 1
+          end if
+          set current tab of w to tab nxt of w
+          set index of w to 1
+          activate
+          return "TAB:" & (name of (tab nxt of w) as text)
+        end if
+      end if
+    end tell
+  end if
+  return ""
+end run
+"""
 
-def focus_browser_tab(query: str, *, timeout_s: float = 5.0) -> AdapterResult:
+
+def step_browser_tab(direction: str = "next", *, timeout_s: float = 3.0) -> AdapterResult:
+    """Switch to the next or previous tab in the active browser window (native macOS AppleScript / Windows hotkey)."""
+    step_dir = "prev" if direction.strip().lower().startswith("prev") else "next"
+    if sys.platform == "darwin":
+        try:
+            proc = subprocess.run(
+                ["osascript", "-e", _MACOS_STEP_TAB_APPLESCRIPT, step_dir],
+                capture_output=True, text=True, timeout=timeout_s, check=False,
+            )
+            out = proc.stdout.strip()
+            if proc.returncode == 0 and out.startswith("TAB:"):
+                return AdapterResult(ok=True, code="ok", message=f"Switched to {out[4:].strip()}")
+        except (OSError, subprocess.SubprocessError) as exc:
+            return AdapterResult(ok=False, code="tab_step_error", message=f"Tab step failed: {exc}")
+        return AdapterResult(ok=False, code="tab_step_unavailable", message="No multi-tab browser window found")
+    return send_viewport_shortcut("prev_tab" if step_dir == "prev" else "next_tab")
+
+
+def focus_browser_tab(query: str, *, prefer_other: bool = False, timeout_s: float = 5.0) -> AdapterResult:
     """Find and focus an already-open browser tab (or window) matching ``query`` across the screen."""
     cleaned = query.strip()
     if not cleaned:
@@ -176,7 +265,7 @@ def focus_browser_tab(query: str, *, timeout_s: float = 5.0) -> AdapterResult:
     if sys.platform == "darwin":
         try:
             proc = subprocess.run(
-                ["osascript", "-e", _MACOS_TAB_APPLESCRIPT, cleaned],
+                ["osascript", "-e", _MACOS_TAB_APPLESCRIPT, cleaned, "1" if prefer_other else "0"],
                 capture_output=True,
                 text=True,
                 timeout=timeout_s,
@@ -516,6 +605,7 @@ __all__ = [
     "resolve_default_browser_bundle_id",
     "scroll_viewport",
     "send_viewport_shortcut",
+    "step_browser_tab",
     "surface_macos_app",
     "surface_macos_browser",
 ]

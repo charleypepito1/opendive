@@ -169,10 +169,13 @@ async def _exec_browser_action(
         if not url:
             return None
         if bridge_ok:
+            from opendive_daemon.tab_actions import open_or_focus_site_via_bridge
+
             assert browser_bridge is not None
-            await browser_bridge.call("open_url", {"url": url}, safety=safety, probe=probe)
-            await _maybe_surface_browser(form.must_be_visible)
-            return (True, f"Opened {url} via Turbo Browser")
+            return await open_or_focus_site_via_bridge(
+                browser_bridge, url=url, utterance=form.utterance,
+                safety=safety, probe=probe, must_be_visible=form.must_be_visible,
+            )
         return ((r := await asyncio.to_thread(adapter.open_url, url)).ok, r.message) if adapter is not None else None
 
     if form.action == CommandAction.CLOSE_OTHER_TABS:
@@ -187,21 +190,35 @@ async def _exec_browser_action(
         return (True, f"Closed {res.get('closed', 0)} other tab(s), kept {res.get('kept') or form.target or 'active tab'}")
 
     if form.action == CommandAction.FOCUS_TAB:
+        from opendive_daemon.tab_actions import switch_tab_via_bridge
+        from opendive_os.tab_switcher import step_browser_tab
+
         if form.target in _TAB_HOTKEY_CMDS:
             _emit_form_cue(emit, style="focus", label=form.target, target_id="form-focus")
+            if bridge_ok and form.target in {"next_tab", "prev_tab"}:
+                switched = await switch_tab_via_bridge(
+                    browser_bridge, command=form.target, safety=safety, probe=probe, must_be_visible=form.must_be_visible,
+                )
+                if switched is not None:
+                    return switched
+            if form.target in {"next_tab", "prev_tab"} and sys.platform == "darwin":
+                stepped = await asyncio.to_thread(step_browser_tab, "prev" if form.target == "prev_tab" else "next")
+                if stepped.ok:
+                    return (True, stepped.message)
             hk = await asyncio.to_thread(press_hotkey, resolve_platform_shortcut(form.target))
             return (hk.ok, hk.message)
         query = str(form.params.get("tab_query") or form.target).strip()
+        prefer_other = bool(form.params.get("prefer_other", False))
         if not query:
             return None
         _emit_form_cue(emit, style="focus", label=query, target_id="form-focus")
         if bridge_ok:
-            assert browser_bridge is not None
-            res = await browser_bridge.call("focus_tab", {"query": query}, safety=safety, probe=probe)
-            if res.get("focused"):
-                await _maybe_surface_browser(form.must_be_visible)
-                return (True, f"Focused tab '{res.get('title') or query}'")
-        tab_res = await asyncio.to_thread(focus_browser_tab, query)
+            switched = await switch_tab_via_bridge(
+                browser_bridge, query=query, prefer_other=prefer_other, safety=safety, probe=probe, must_be_visible=form.must_be_visible,
+            )
+            if switched is not None:
+                return switched
+        tab_res = await asyncio.to_thread(focus_browser_tab, query, prefer_other=True) if prefer_other else await asyncio.to_thread(focus_browser_tab, query)
         return (True, tab_res.message) if tab_res.ok else None
 
     if form.action == CommandAction.CLICK_DOM:
@@ -423,27 +440,43 @@ async def run_command_form_stage(
 def try_execute_fastpath_via_bridge(
     daemon: HeadlessDaemon, plan: ActionPlan, probe: ContextProbe | None
 ) -> AdapterResult | None:
-    """Prefer the connected MV3 browser bridge for fast-path OPEN_URL / WEB_SEARCH plans."""
-    if daemon.dry_run or len(plan.steps) != 1 or plan.steps[0].kind not in {ActionKind.OPEN_URL, ActionKind.WEB_SEARCH}:
+    """Prefer the connected MV3 browser bridge for fast-path OPEN_URL, WEB_SEARCH, and tab switching."""
+    if daemon.dry_run or len(plan.steps) != 1:
         return None
     bridge = getattr(daemon.agent_loop, "browser_bridge", None) if daemon.agent_loop is not None else None
     if bridge is None or not bridge.is_connected:
         return None
-    url = str(plan.steps[0].params.get("url") or plan.steps[0].target).strip()
-    if not url.lower().startswith(("http://", "https://")):
-        return None
+    step = plan.steps[0]
     from opendive_daemon.dispatch_helpers import run_coro_sync
+    from opendive_daemon.tab_actions import open_or_focus_site_via_bridge, switch_tab_via_bridge
 
     try:
-        pref = resolve_effective_browser()
-        run_coro_sync(bridge.call("open_url", {"url": url}, safety=daemon.config.safety, probe=probe))
-        if sys.platform == "darwin":
-            surface_macos_browser(pref.bundle_id or None)
-        return AdapterResult(ok=True, code="ok", message=f"Opened {url} via Turbo Browser", data={"url": url})
+        if step.kind in {ActionKind.OPEN_URL, ActionKind.WEB_SEARCH}:
+            url = str(step.params.get("url") or step.target).strip()
+            if not url.lower().startswith(("http://", "https://")):
+                return None
+            res = run_coro_sync(open_or_focus_site_via_bridge(bridge, url=url, utterance=plan.utterance, safety=daemon.config.safety, probe=probe))
+            if res is not None:
+                return AdapterResult(ok=res[0], code="ok" if res[0] else "open_url_error", message=res[1], data={"url": url})
+            return None
+        if step.kind == ActionKind.WINDOW_MANAGE and str(step.params.get("command") or step.target) in {"next_tab", "prev_tab"}:
+            cmd = str(step.params.get("command") or step.target)
+            res = run_coro_sync(switch_tab_via_bridge(bridge, command=cmd, safety=daemon.config.safety, probe=probe))
+            if res is not None:
+                return AdapterResult(ok=res[0], code="ok" if res[0] else "tab_switch_error", message=res[1])
+            return None
+        if step.kind == ActionKind.FOCUS_WINDOW and str(step.params.get("command") or "") == "focus_tab":
+            q = str(step.params.get("tab_query") or step.target).strip()
+            prefer_other = bool(step.params.get("prefer_other", False))
+            res = run_coro_sync(switch_tab_via_bridge(bridge, query=q, prefer_other=prefer_other, safety=daemon.config.safety, probe=probe))
+            if res is not None:
+                return AdapterResult(ok=res[0], code="ok" if res[0] else "tab_not_found", message=res[1])
+            return None
     except BlindfoldBlockedError as exc:
         return AdapterResult(ok=False, code="blindfold_blocked", message=str(exc))
     except Exception:
         return None
+    return None
 
 
 __all__ = ["execute_command_form", "handle_discourse_precheck", "run_command_form_stage", "try_execute_fastpath_via_bridge", "try_resolve_command_form"]
