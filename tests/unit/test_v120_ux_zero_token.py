@@ -190,11 +190,93 @@ async def test_circle_to_ask_crops_emits_callout_and_respects_blindfold() -> Non
     assert ".overlay-root:not(.circle-ask-active)" in css and ".overlay-root.circle-ask-active" in css
     assert '[data-target-id="circle-ask-callout"]' in css and "white-space: normal" in css
 
-    # Verify JS uses important inline pointer-events override, restores on cancel, and sets inline lasso fill.
+    # Verify JS uses important inline pointer-events override, restores on cancel, supports typed questions, and keeps quick default.
     js = (root / "apps" / "overlay-tauri" / "ui" / "js" / "overlay_circle_ask.js").read_text(encoding="utf-8")
     assert 'setProperty("pointer-events", "auto", "important")' in js
     assert 'removeProperty("pointer-events")' in js
     assert "setPointerCapture" in js
+    assert "od-circle-input" in js and "DEFAULT_QUESTION" in js
+
+    # Execute overlay_circle_ask.js in Node VM to verify both quick default and custom typed question before lasso submit.
+    import subprocess
+
+    node_probe = r"""
+const assert = require("node:assert/strict"), vm = require("node:vm"), fs = require("node:fs");
+function makeEl(tag) {
+  const listeners = new Map(), classes = new Set(), styles = new Map();
+  const node = {
+    tag, className: "", value: "", dataset: {}, children: [], parent: null,
+    classList: { add: c => classes.add(c), remove: c => classes.delete(c), has: c => classes.has(c) },
+    style: { setProperty: (k, v, p) => styles.set(k, [v, p || ""]), removeProperty: k => styles.delete(k), get: k => styles.get(k) },
+    setAttribute(k, v) { this["attr:" + k] = String(v); },
+    appendChild(c) { c.parent = this; this.children.push(c); return c; },
+    remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); },
+    addEventListener(ev, fn) { (listeners.get(ev) || listeners.set(ev, []).get(ev)).push(fn); },
+    dispatch(ev, e = {}) { for (const fn of listeners.get(ev) || []) fn({ preventDefault() {}, stopPropagation() {}, ...e }); },
+    closest(sel) { let cur = this; while (cur) { if (sel === ".od-circle-bar" && cur.className.includes("od-circle-bar")) return cur; cur = cur.parent; } return null; },
+    focus() { this.focused = true; }, blur() { this.focused = false; },
+    querySelector: () => svg,
+  };
+  return node;
+}
+const svg = makeEl("svg"), root = makeEl("div"), docEl = makeEl("html");
+const globalListeners = new Map(), clickthrough = [], sent = [];
+const win = {
+  document: { documentElement: docEl, createElement: makeEl, createElementNS: (_, t) => makeEl(t) },
+  __TAURI__: { core: { invoke: (cmd, a) => { if (cmd === "set_overlay_clickthrough") clickthrough.push(a.ignore); } } },
+  addEventListener(ev, fn) { (globalListeners.get(ev) || globalListeners.set(ev, []).get(ev)).push(fn); },
+};
+const ctx = vm.createContext({ ...win, window: win, globalThis: win, document: win.document });
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
+const api = win.OpenDiveCircleAsk.create(root, ev => sent.push(ev));
+
+// 1) Quick default: start() with no arg + immediate drag -> submits "What does this do?"
+api.start();
+assert.equal(api.isActive(), true);
+assert.deepEqual(root.style.get("pointer-events"), ["auto", "important"]);
+root.dispatch("pointerdown", { clientX: 100, clientY: 120, button: 0, target: root });
+root.dispatch("pointermove", { clientX: 260, clientY: 220 });
+root.dispatch("pointerup", {});
+assert.equal(api.isActive(), false);
+assert.equal(sent.length, 1);
+assert.equal(sent[0].question, "What does this do?");
+assert.equal(JSON.stringify(sent[0].bounds), JSON.stringify({ x: 100, y: 120, width: 160, height: 100 }));
+
+// 2) Optional typed question before lasso submit + click inside bar must NOT start a drag
+api.start();
+const bar = root.children.find(c => c.className.includes("od-circle-bar"));
+const input = bar.children.find(c => c.className === "od-circle-input");
+assert.ok(input && input.focused, "question input should auto-focus on start");
+root.dispatch("pointerdown", { clientX: 400, clientY: 50, button: 0, target: input });
+root.dispatch("pointerup", {});
+assert.equal(sent.length, 1, "clicking inside question bar must not submit a lasso");
+input.value = "I have Priority. Can my 55 \u00d7 40 \u00d7 23 cm bag fly in the cabin?";
+root.dispatch("pointerdown", { clientX: 80, clientY: 200, button: 0, target: root });
+root.dispatch("pointermove", { clientX: 620, clientY: 420 });
+root.dispatch("pointerup", {});
+assert.equal(sent.length, 2);
+assert.equal(sent[1].question, "I have Priority. Can my 55 \u00d7 40 \u00d7 23 cm bag fly in the cabin?");
+assert.equal(JSON.stringify(sent[1].bounds), JSON.stringify({ x: 80, y: 200, width: 540, height: 220 }));
+assert.equal(clickthrough[clickthrough.length - 1], true);
+"""
+    res = subprocess.run(
+        ["node", "-e", node_probe, str(root / "apps" / "overlay-tauri" / "ui" / "js" / "overlay_circle_ask.js")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"overlay_circle_ask.js Node probe failed: {res.stderr}"
+
+    # Verify circle_to_ask supports custom questions over selected text/policy passages, not just buttons.
+    from opendive_daemon.circle_to_ask import _build_circle_prompts
+
+    sys_custom, usr_custom = _build_circle_prompts("I have Priority. Can my 55 x 40 x 23 cm bag fly in the cabin?")
+    assert "selected text" in sys_custom.lower() and "arithmetic" in sys_custom.lower()
+    assert "numbers, dimensions, and rules" in usr_custom.lower()
+    assert "ONLY on the UI button" not in usr_custom
+    # Large text selection crop uses rounded frame and keeps full readable dimensions.
+    text_crop = crop_circled_region(raw_png, ev.ScreenRect(x=10, y=10, width=220, height=160), screen_size=(320.0, 200.0))
+    assert Image.open(io.BytesIO(text_crop)).size[0] >= 220
 
     # Verify macOS OverlayCanvasPanel can become key on click-through disable, dispatches on main thread,
     # registers both Option+D and Ctrl+Option+D, and exposes a Tray fallback item.
