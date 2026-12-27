@@ -23,10 +23,11 @@ from opendive_daemon import v38_overlay_feedback as _v38
 from opendive_daemon import verification as _ver
 from opendive_daemon import visual_actions as _va
 from opendive_daemon import visual_batch_runner as _vbr
+from opendive_daemon import visual_stream_turn as _vst
 from opendive_daemon import writing_style as _ws
 from opendive_daemon.agent_backends import AgentRunResult, ObservationSnapshot
 from opendive_daemon.diag_log import log_diag
-from opendive_daemon.human_tone import format_friendly_error, format_seeing_status
+from opendive_daemon.human_tone import format_seeing_status
 from opendive_daemon.speculative_capture import SpeculativeCaptureBuffer, capture_via_win_rpc
 from opendive_daemon.telemetry import LatencyLogger
 from opendive_mcp import vision_helpers as _vh
@@ -87,9 +88,11 @@ class VisualActionExecutor:
         self.keyframe_ring, self.mog_grounder, self.desktop_gbuffer, self.escalation, self.browser_bridge, self._stencil_capture_fn = keyframe_ring, mog_grounder, desktop_gbuffer, escalation, browser_bridge, stencil_capture_fn
         self.last_mog_marks: tuple[Any, ...] = ()
         self.last_temporal_frames: list[Any] = []
+        self.last_stream_stats: dict[str, float] = {}
         self._run_model_requests = 0
         self._capture_fn, self._action_runner = capture_fn or capture_active_window_ram, action_runner or _va.execute_visual_action
         self.max_recrop_retries, self.roi_size, self.batch_delay_s, self.step_delay_s = max(0, int(max_recrop_retries)), max(16, int(roi_size)), max(0.0, float(batch_delay_s)), max(0.0, float(step_delay_s))
+        self._supports_stream = callable(getattr(visual_planner, "plan_visual_steps_stream", None))
         self._supports_content_bounds = self._supports_temporal_frames = self._supports_media_resolution = self._supports_prefer_escalation = False
         with contextlib.suppress(TypeError, ValueError):
             fn = getattr(visual_planner, "plan_visual_step", None)
@@ -162,8 +165,10 @@ class VisualActionExecutor:
         is_stale = "epoch" in reason_str or "stale" in reason_str
         return self._record_gate_veto(status="aborted", message=f"Aborted by actuator gate: {reason_str}", outcome=_ver.OutcomeCode.TARGET_STALE if is_stale else _ver.OutcomeCode.NO_PERMISSION, reason=_ver.WhylineReasonCode.EPOCH_STALE if is_stale else _ver.WhylineReasonCode.UNKNOWN, detail=reason_str, evidence={"gate_reason": reason_str}, task_id=task_id, epoch=epoch, step_idx=step_idx, history=history)
 
-    def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", ""), prefer_escalation: bool = False) -> Any:
-        self._run_model_requests += 1
+    def _build_plan_kwargs(
+        self, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform,
+        goal: str, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", ""), prefer_escalation: bool = False,
+    ) -> dict[str, Any]:
         ax_ctx = _gl.format_gbuffer_for_vlm(self.adapter, self.desktop_gbuffer, self.escalation, transform=transform)
         pref_browser = _va.resolve_effective_browser().name
         header_lines = [f"Default Browser: {pref_browser}"] if pref_browser else []
@@ -182,7 +187,17 @@ class VisualActionExecutor:
             kw["prefer_escalation"] = True
         if temporal_frames and len(temporal_frames) >= 2:
             kw["temporal_frames" if self._supports_temporal_frames else "history"] = temporal_frames if self._supports_temporal_frames else [f"[Temporal context: {len(temporal_frames)} keyframes]", *kw["history"]]
+        return kw
+
+    def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", ""), prefer_escalation: bool = False) -> Any:
+        self._run_model_requests += 1
+        kw = self._build_plan_kwargs(frame_bytes=frame_bytes, history=history, active_app=active_app, image_mime=image_mime, transform=transform, goal=goal, temporal_frames=temporal_frames, media_resolution=media_resolution, browser_tab=browser_tab, prefer_escalation=prefer_escalation)
         return self.visual_planner.plan_visual_step(goal, **kw)
+
+    def _plan_step_stream(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", ""), prefer_escalation: bool = False) -> Any:
+        self._run_model_requests += 1
+        kw = self._build_plan_kwargs(frame_bytes=frame_bytes, history=history, active_app=active_app, image_mime=image_mime, transform=transform, goal=goal, temporal_frames=temporal_frames, media_resolution=media_resolution, browser_tab=browser_tab, prefer_escalation=prefer_escalation)
+        return self.visual_planner.plan_visual_steps_stream(goal, **kw)
 
     async def _request_native_recrop(self, *, goal: str, probe: ContextProbe, base_img: Image.Image, norm_x: float, norm_y: float, transform: _vt.LetterboxTransform, history: list[str], reason_note: str, window_bounds: ScreenRect | None = None) -> tuple[VisualPlanStep, _vt.LetterboxTransform]:
         rx, ry, aligned_tx = _v38.realign_recrop_transform(base_img, norm_x, norm_y, transform, window_bounds=window_bounds, canvas_size=self.config.vision.letterbox_size)
@@ -366,24 +381,19 @@ class VisualActionExecutor:
                         visual_redactor_ready=bool(self.visual_redactor is not None and getattr(self.visual_redactor, "ready", False)),
                     ),
                 )
-                obs_ms, t_inf0 = (time.perf_counter() - t_step) * 1000.0, time.perf_counter()
-                try:
-                    rendered_hist = plan_tracker.inject_into_history(step_ledger.render_history(history), working_memory=working_memory)
-                    outcome = await self._plan_step(goal, frame_bytes=frame_bytes, history=rendered_hist, active_app=live_app, image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None, media_resolution=media_res, browser_tab=live_tab, prefer_escalation=(consecutive_pivots > 0 or brain_state.veto_pending_action))
-                except Exception as exc:
-                    return AgentRunResult(status="error", message=format_friendly_error(scrub_secrets(f"Visual planner failed: {exc}")), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
-                inf_ms = (time.perf_counter() - t_inf0) * 1000.0
-                batch = outcome.steps if outcome.steps else (outcome.step,)
-                if batch[0].plan or batch[0].plan_step is not None:
-                    plan_tracker.adopt_llm_plan(batch[0].plan, batch[0].plan_step)
-                log_diag(f"visual_step: step={step_idx} obs_ms={obs_ms:.0f} inf_ms={inf_ms:.0f} kb={len(frame_bytes)//1024} provider={outcome.provider} act={batch[0].action}")
-
-                turn = await _vbr.execute_visual_batch(
-                    self, st, batch=batch, step_idx=step_idx, base_img=base_img,
+                obs_ms = (time.perf_counter() - t_step) * 1000.0
+                rendered_hist = plan_tracker.inject_into_history(step_ledger.render_history(history), working_memory=working_memory)
+                turn_or_err = await _vst.run_streaming_or_batch_turn(
+                    self, st, step_idx=step_idx, base_img=base_img,
                     captured_bounds=captured.window_bounds, transform=transform,
                     frame_bytes=frame_bytes, image_mime=image_mime, rendered_hist=rendered_hist,
-                    state_token=state_token, t_step=t_step, obs_ms=obs_ms, inf_ms=inf_ms,
+                    live_app=live_app, live_tab=live_tab, t_frames=t_frames, media_res=media_res,
+                    prefer_escalation=(consecutive_pivots > 0 or brain_state.veto_pending_action),
+                    state_token=state_token, t_step=t_step, obs_ms=obs_ms,
                 )
+                if isinstance(turn_or_err, AgentRunResult):
+                    return turn_or_err
+                turn = turn_or_err
                 if turn.terminal is not None:
                     if turn.terminal.status == "ok" and self.workflow_store is not None and st.recorded_steps:
                         self.workflow_store.compile_and_save(
@@ -440,4 +450,4 @@ async def run_visual_task(
     ).run(goal, probe, mode=mode, max_steps=max_steps, observe_fn=observe_fn, abort_check=abort_check, human_approved=human_approved, task_id=task_id, epoch=epoch, continuation=continuation, wall_clock_limit_s=wall_clock_limit_s)
 
 
-__all__ = ["VisualActionExecutor", "click_point", "drag_points", "focus_browser_tab", "move_pointer", "press_hotkey", "run_visual_task", "scroll_with_focus_restore", "slow_scroll"]
+__all__ = ["VisualActionExecutor", "click_point", "drag_points", "focus_browser_tab", "log_diag", "move_pointer", "press_hotkey", "run_visual_task", "scroll_with_focus_restore", "slow_scroll"]

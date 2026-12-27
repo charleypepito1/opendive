@@ -171,6 +171,26 @@ async def _resolve_step_xy(
         return (step, active_transform, None, recrop_used, None, False)
 
 
+async def _next_batch_step(
+    batch: tuple[VisualPlanStep, ...],
+    b_idx: int,
+    stream_queue: asyncio.Queue[Any] | None,
+) -> tuple[VisualPlanStep | None, bool, float | None]:
+    """Pull next step from pre-planned ``batch`` or live SSE ``stream_queue``."""
+    if stream_queue is None:
+        if b_idx >= len(batch):
+            return (None, False, None)
+        has_next = b_idx + 1 < len(batch)
+        return (batch[b_idx], has_next, None)
+    item = await stream_queue.get()
+    if item is None:
+        return (None, False, None)
+    if isinstance(item, Exception):
+        raise item
+    # StreamedStepChunk: step arrives incrementally; peek non-blocking to see if more steps are already queued.
+    return (item.step, not stream_queue.empty(), float(item.elapsed_ms))
+
+
 async def execute_visual_batch(
     ex: VisualActionExecutor,
     st: VisualRunState,
@@ -187,15 +207,21 @@ async def execute_visual_batch(
     t_step: float,
     obs_ms: float,
     inf_ms: float,
+    stream_queue: asyncio.Queue[Any] | None = None,
 ) -> BatchTurnOutcome:
-    """Execute one planned step batch with safety gates, verification, recrop, and ledger updates."""
+    """Execute one planned step batch (or live SSE stream) with full safety gates, verification, and recrop."""
     out = BatchTurnOutcome()
     recrop_used, zoom_used = 0, 0
     cur_img, cur_bounds = base_img, captured_bounds
     batch_prior_actions: list[str] = []
     last_batch_click_xy: tuple[float, float] | None = None
+    b_idx = 0
 
-    for b_idx, raw_step in enumerate(batch):
+    while True:
+        raw_step, has_more, chunk_ms = await _next_batch_step(batch, b_idx, stream_queue)
+        if raw_step is None:
+            break
+        cur_inf_ms = chunk_ms if chunk_ms is not None else inf_ms
         step, active_transform = raw_step, transform
         if step.plan or step.plan_step is not None:
             st.plan_tracker.adopt_llm_plan(step.plan, step.plan_step)
@@ -211,6 +237,7 @@ async def execute_visual_batch(
             st.history.append(desc)
             st.step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action="remember", label=step.label or "memo", outcome=desc, changed=True)
             batch_prior_actions.append("remember")
+            b_idx += 1
             continue
         if step.action == "research":
             await _br.execute_research_action(brain=ex.brain, query=step.text or step.label or st.goal, state=st.brain_state, working_memory=st.working_memory, history=st.history, step_ledger=st.step_ledger, obs_id=state_token.state_id, step_index=step_idx, emit=ex._emit, max_steps=st.max_steps)
@@ -259,6 +286,7 @@ async def execute_visual_batch(
             st.history.append("Waited 0.5s for UI")
             if (wait_app := ex._active_app_name()) and "opendive" not in wait_app.lower():
                 st.expected_app = wait_app
+            b_idx += 1
             continue
         if step.action == "scroll" and st.prev_step_was_major_click and max(st.verified_major_clicks.values(), default=0) >= 2:
             out.terminal = AgentRunResult(status="ok", message=f"Completed: {st.last_verified_label}", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=st.history)
@@ -312,7 +340,7 @@ async def execute_visual_batch(
             run_kw: dict[str, Any] = {"logical_xy": logical_xy, "adapter": ex.adapter, "abort_check": st.abort_check, **({"end_xy": end_xy} if step.action == "drag" else {})}
             ok, desc = await asyncio.to_thread(ex._action_runner, step, **run_kw)
         disp_ms = (time.perf_counter() - t_disp0) * 1000.0
-        ex.telemetry.log(stage="visual_step", utterance=st.goal, tier=ExecutionTier.TIER3A.value, total_ms=(time.perf_counter() - t_step) * 1000.0, observation_ms=obs_ms if b_idx == 0 else 0.0, inference_ms=inf_ms if b_idx == 0 else 0.0, dispatch_ms=disp_ms, exec_ms=disp_ms)
+        ex.telemetry.log(stage="visual_step", utterance=st.goal, tier=ExecutionTier.TIER3A.value, total_ms=(time.perf_counter() - t_step) * 1000.0, observation_ms=obs_ms if b_idx == 0 else 0.0, inference_ms=cur_inf_ms if b_idx == 0 else 0.0, dispatch_ms=disp_ms, exec_ms=disp_ms)
         st.history.append(desc)
         st.human_approved = False
         if not ok:
@@ -324,7 +352,7 @@ async def execute_visual_batch(
 
         step_changed, step_major = False, False
         step_sig = _nc.action_signature(step, logical_xy)
-        has_trailing_done = b_idx + 1 < len(batch) and batch[b_idx + 1].action == "done"
+        has_trailing_done = (stream_queue is None) and (b_idx + 1 < len(batch)) and (batch[b_idx + 1].action == "done")
         if should_verify_step_action(step, st.goal, has_trailing_done):
             if ex.batch_delay_s > 0:
                 await asyncio.sleep(max(ex.batch_delay_s, 0.55) if (step.action == "open_url" or (has_trailing_done and step.action in _RECROP_CLICK_ACTIONS)) else (max(ex.batch_delay_s, 0.16) if has_trailing_done else ex.batch_delay_s))
@@ -360,7 +388,7 @@ async def execute_visual_batch(
                     st.history.append("[VERIFY: click caused only a small local change, not a page/video transition - inspect screen before done]")
                 st.step_ledger.record(step_index=step_idx, obs_id=state_token.state_id, action=step.action, label=step.label or step.text or "", outcome=st.history[-1], changed=step_changed, major_jump=step_major, sig=step_sig)
                 break
-        elif b_idx + 1 < len(batch) and ex.batch_delay_s > 0:
+        elif has_more and ex.batch_delay_s > 0:
             await asyncio.sleep(max(ex.batch_delay_s, 0.35) if step.action in {"focus_app", "open_app"} else ex.batch_delay_s)
         app_shifted = bool(out.step_may_shift and out.step_pre_app and (now_app := ex._active_app_name()) and now_app.lower() != out.step_pre_app.lower())
         if step_changed or app_shifted:
@@ -375,4 +403,5 @@ async def execute_visual_batch(
             last_batch_click_xy = logical_xy
         out.post_url_settle = out.post_url_settle or (step.action == "open_url")
         st.prev_nav_action = st.prev_nav_action or (step.action in _NAV_ACTIONS)
+        b_idx += 1
     return out

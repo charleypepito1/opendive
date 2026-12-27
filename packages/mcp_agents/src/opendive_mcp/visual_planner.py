@@ -21,6 +21,7 @@ from pydantic import Field
 
 from opendive_mcp import byom as _byom
 from opendive_mcp import fast_vision as _fv
+from opendive_mcp import streaming_actions as _sa
 from opendive_mcp import temporal_vision as _tv
 from opendive_mcp import visual_parse as _vp_parse
 from opendive_mcp.ax_pruner import wrap_untrusted_ui_state
@@ -353,13 +354,11 @@ class VisualPlannerClient:
                     break
         raise last_err or RuntimeError("Gemini native vision planner failed")
 
-    async def plan_visual_step(
-        self, goal: str, *, screenshot_png: bytes, ax_text: str = "", history: Sequence[str] = (),
-        active_app: str = "", image_mime: str = "image/png", content_bounds: tuple[float, float, float, float] | None = None,
+    def _build_user_prompt(
+        self, goal: str, *, ax_text: str = "", history: Sequence[str] = (),
+        active_app: str = "", content_bounds: tuple[float, float, float, float] | None = None,
         platform_name: str | None = None, som_markers: Mapping[int, SomMarker] | None = None,
-        media_resolution: str = "medium", compact_dialog: bool = False,
-        temporal_frames: Sequence[Any] | None = None, prefer_escalation: bool = False,
-    ) -> VisualPlanOutcome:
+    ) -> str:
         hist_block = ("Completed steps so far:\n" + "\n".join(f"- {h}" for h in history) + "\n\n") if history else ""
         ax_block = f"Accessibility elements (untrusted):\n{wrap_untrusted_ui_state(ax_text)}\n" if ax_text.strip() else ""
         plat = (platform_name or sys.platform).lower()
@@ -373,10 +372,73 @@ class VisualPlannerClient:
                 "aim at exact vertical center of targets, never below).\n"
             )
         som_line = 'Set-of-Mark amber tags are drawn on screen. Prefer {"m": <id>} to click a tagged element, or {"xy": [x, y]} / full JSON action.\n' if som_markers else ""
-        user_prompt = (
+        return (
             f"User goal: {goal.strip()}\nActive app: {active_app or 'unknown'}\nOS: {os_label}\n"
             f"{bounds_line}{som_line}\n{hist_block}{ax_block}"
             "Return the next JSON action (or short JSON array of up to 4 compound actions)."
+        )
+
+    async def plan_visual_steps_stream(
+        self, goal: str, *, screenshot_png: bytes, ax_text: str = "", history: Sequence[str] = (),
+        active_app: str = "", image_mime: str = "image/png", content_bounds: tuple[float, float, float, float] | None = None,
+        platform_name: str | None = None, som_markers: Mapping[int, SomMarker] | None = None,
+        media_resolution: str = "medium", compact_dialog: bool = False,
+        temporal_frames: Sequence[Any] | None = None, prefer_escalation: bool = False,
+    ) -> Any:
+        """Yield validated ``StreamedStepChunk[VisualPlanStep]`` items over SSE as each JSON object closes."""
+        user_prompt = self._build_user_prompt(
+            goal, ax_text=ax_text, history=history, active_app=active_app,
+            content_bounds=content_bounds, platform_name=platform_name, som_markers=som_markers,
+        )
+        ep, t0 = self.endpoint, time.perf_counter()
+        has_temporal = temporal_frames is not None and len(temporal_frames) >= 2
+        if ep.wire_format == "gemini_native":
+            async for chunk in _sa.stream_gemini_native_steps(
+                self._get_http_client(), endpoint=ep, system_prompt=VISUAL_PLANNER_SYSTEM_PROMPT,
+                user_prompt=user_prompt, screenshot_bytes=screenshot_png, image_mime=image_mime,
+                step_model=VisualPlanStep, som_markers=som_markers, media_resolution=media_resolution,
+                compact_dialog=compact_dialog, temporal_frames=temporal_frames if has_temporal else None,
+                prefer_escalation=prefer_escalation, t0=t0,
+            ):
+                yield chunk
+            return
+        if ep.wire_format == "openai":
+            b64 = base64.b64encode(screenshot_png).decode("ascii")
+            headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {ep.api_key}"} if ep.api_key else {})}
+            user_content: list[dict[str, Any]] = (
+                _tv.build_openai_chat_multiframe_content(temporal_frames, user_prompt, now_image_bytes=screenshot_png, now_image_mime=image_mime)
+                if (has_temporal and temporal_frames is not None)
+                else [{"type": "text", "text": user_prompt}, {"type": "image_url", "image_url": {"url": f"data:{image_mime};base64,{b64}"}}]
+            )
+            payload: dict[str, Any] = {
+                "model": ep.model, "max_tokens": 450, "temperature": 0.0,
+                "messages": [{"role": "system", "content": VISUAL_PLANNER_SYSTEM_PROMPT}, {"role": "user", "content": user_content}],
+            }
+            async for chunk in _sa.stream_openai_compat_steps(
+                self._get_http_client(), endpoint=ep, payload=payload, headers=headers,
+                step_model=VisualPlanStep, som_markers=som_markers, t0=t0,
+            ):
+                yield chunk
+            return
+        outcome = await self.plan_visual_step(
+            goal, screenshot_png=screenshot_png, ax_text=ax_text, history=history, active_app=active_app,
+            image_mime=image_mime, content_bounds=content_bounds, platform_name=platform_name,
+            som_markers=som_markers, media_resolution=media_resolution, compact_dialog=compact_dialog,
+            temporal_frames=temporal_frames, prefer_escalation=prefer_escalation,
+        )
+        for idx, step in enumerate(outcome.steps):
+            yield _sa.StreamedStepChunk(step=step, index=idx, provider=outcome.provider, model=outcome.model, elapsed_ms=outcome.latency_ms)
+
+    async def plan_visual_step(
+        self, goal: str, *, screenshot_png: bytes, ax_text: str = "", history: Sequence[str] = (),
+        active_app: str = "", image_mime: str = "image/png", content_bounds: tuple[float, float, float, float] | None = None,
+        platform_name: str | None = None, som_markers: Mapping[int, SomMarker] | None = None,
+        media_resolution: str = "medium", compact_dialog: bool = False,
+        temporal_frames: Sequence[Any] | None = None, prefer_escalation: bool = False,
+    ) -> VisualPlanOutcome:
+        user_prompt = self._build_user_prompt(
+            goal, ax_text=ax_text, history=history, active_app=active_app,
+            content_bounds=content_bounds, platform_name=platform_name, som_markers=som_markers,
         )
 
         ep, t0 = self.endpoint, time.perf_counter()
