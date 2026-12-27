@@ -144,9 +144,11 @@ def build_parser() -> argparse.ArgumentParser:
     setup_p.add_argument("--cache-dir", type=Path, default=None, help="Override model cache directory.")
 
     from opendive_daemon.skills_cli import register_skills_subparser
+    from opendive_daemon.workflow_bundles import register_workflows_subparser
     from opendive_daemon.writing_style import register_style_subparser
 
     register_skills_subparser(subparsers)
+    register_workflows_subparser(subparsers)
     register_style_subparser(subparsers)
     return parser
 
@@ -416,6 +418,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         from opendive_daemon.skills_cli import run_skills_cli
 
         return run_skills_cli(args)
+
+    if args.command == "workflows":
+        from opendive_daemon.workflow_bundles import run_workflows_cli
+
+        return run_workflows_cli(args)
 
     if args.command == "style":
         from opendive_daemon.writing_style import run_style_cli

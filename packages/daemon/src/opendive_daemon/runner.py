@@ -400,6 +400,27 @@ async def run_ws_server_loop(
                 broadcast_runtime_settings()
             elif event.action in {"arm", "toggle"} and daemon.fsm.state == ev.DaemonState.IDLE:
                 daemon.capture_trigger_context(ev.TriggerSource.HOTKEY)
+        elif isinstance(event, ev.CircleAskEvent):
+            from opendive_daemon.circle_to_ask import handle_circle_ask
+            from opendive_daemon.session_triggers import _detect_screen_size
+            from opendive_protocol.actions import ContextProbe
+
+            win = daemon.adapter.get_active_window() if daemon.adapter is not None else None
+            probe = ContextProbe(
+                utterance=event.question,
+                active_app=win.app_name if win is not None else "",
+                active_window_title=win.window_title if win is not None else "",
+                active_url=win.url if win is not None else "",
+            )
+            qa_engine = getattr(daemon.agent_loop, "qa_engine", None) if daemon.agent_loop is not None else None
+            await handle_circle_ask(
+                event,
+                probe=probe,
+                safety_cfg=config.safety,
+                qa_engine=qa_engine,
+                screen_size=_detect_screen_size(),
+                emit=_on_daemon_event,
+            )
         elif isinstance(event, HudFocusChangedEvent):
             # Bug 13a: Focusing the HUD or clicking "Type a command" MUST NOT arm the microphone.
             log_diag(f"hud_focus_changed: focused={event.focused}")

@@ -17,7 +17,7 @@ export const CLIENT_EVENT_TYPES = Object.freeze([
   "typed_command", "confirm_decision", "abort_request", "hud_focus_changed",
   "set_mode", "voice_trigger", "resume_hold", "revise_plan",
   "update_runtime_settings", "macro_decision", "skill_decision",
-  "browser_state_trigger",
+  "browser_state_trigger", "circle_ask",
 ]);
 
 const DEFAULT_RECONNECT_BASE_MS = 250;
@@ -83,6 +83,20 @@ export function createMacroDecisionEvent(suggestionId, decision) {
 /** @param {string} skillId @param {"save" | "dismiss" | "undo"} decision */
 export function createSkillDecisionEvent(skillId, decision) {
   return { type: "skill_decision", skill_id: String(skillId), decision };
+}
+
+/** @param {{ x: number, y: number, width: number, height: number }} bounds @param {string} [question] */
+export function createCircleAskEvent(bounds, question = "What does this do?") {
+  return {
+    type: "circle_ask",
+    bounds: {
+      x: Math.round(Number(bounds?.x ?? 0)),
+      y: Math.round(Number(bounds?.y ?? 0)),
+      width: Math.max(1, Math.round(Number(bounds?.width ?? 24))),
+      height: Math.max(1, Math.round(Number(bounds?.height ?? 24))),
+    },
+    question: String(question || "What does this do?"),
+  };
 }
 
 /** @param {Record<string, unknown>} [payload] */

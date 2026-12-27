@@ -10,6 +10,7 @@
             "hotkey",
             "double_esc",
             "mouse_override",
+            "corner_abort",
             "double_clap"
           ],
           "title": "Reason",
@@ -238,6 +239,32 @@
         "type"
       ],
       "title": "BrowserStateTriggerEvent",
+      "type": "object"
+    },
+    "CircleAskEvent": {
+      "additionalProperties": false,
+      "description": "Circle-to-Ask region query submitted from the overlay canvas.",
+      "properties": {
+        "bounds": {
+          "$ref": "#/$defs/ScreenRect"
+        },
+        "question": {
+          "default": "What does this do?",
+          "title": "Question",
+          "type": "string"
+        },
+        "type": {
+          "const": "circle_ask",
+          "default": "circle_ask",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "bounds"
+      ],
+      "title": "CircleAskEvent",
       "type": "object"
     },
     "ConfirmDecisionEvent": {
@@ -1725,6 +1752,7 @@
           "audio_level": "#/$defs/AudioLevelEvent",
           "blindfold_status": "#/$defs/BlindfoldStatusEvent",
           "browser_state_trigger": "#/$defs/BrowserStateTriggerEvent",
+          "circle_ask": "#/$defs/CircleAskEvent",
           "confirm_decision": "#/$defs/ConfirmDecisionEvent",
           "confirm_request": "#/$defs/ConfirmRequestEvent",
           "hold_state": "#/$defs/HoldStateEvent",
@@ -1851,6 +1879,9 @@
         },
         {
           "$ref": "#/$defs/BrowserStateTriggerEvent"
+        },
+        {
+          "$ref": "#/$defs/CircleAskEvent"
         }
       ],
       "title": "Event"

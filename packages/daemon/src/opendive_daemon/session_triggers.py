@@ -362,6 +362,8 @@ def _apply_cowork_plan(daemon: HeadlessDaemon, plan: CoWorkPlan) -> None:
     if plan.user_region is not None and daemon.input_guard is not None:
         w, h = _detect_screen_size()
         daemon.input_guard.set_ignored_zone(compute_user_zone(plan.user_region, screen_width=w, screen_height=h))
+        if getattr(daemon.config.safety, "corner_only_abort_in_cowork", True):
+            daemon.input_guard.set_corner_only_mode(True)
 
 
 def extract_and_register_cowork(daemon: HeadlessDaemon, cleaned: str) -> tuple[str, CoWorkPlan | None]:
@@ -391,6 +393,7 @@ def handle_watch_rule_precheck(
         daemon.active_cowork = None
         if daemon.input_guard is not None:
             daemon.input_guard.set_ignored_zone(None)
+            daemon.input_guard.set_corner_only_mode(False)
         msg = f"Cleared {removed} session trigger(s)" if removed else "No active session triggers"
         daemon._emit(ev.ActionResultEvent(action_id=f"trig-{int(time.time() * 1000)}", status="ok", message=msg, tier=ExecutionTier.TIER0, latency_ms=max(0.0, stt_ms)))
         return DispatchOutcome(status="executed", state=daemon.fsm.state, tier="watch_rule", message=msg)

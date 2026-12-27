@@ -254,6 +254,18 @@ class WorkflowStore:
         with self._lock:
             return list(self._workflows.values())
 
+    def save_workflow(self, wf: CompiledWorkflow) -> None:
+        with self._lock:
+            self._workflows[wf.workflow_id] = wf
+            self._save_locked()
+
+    def delete_workflow(self, workflow_id: str) -> bool:
+        with self._lock:
+            removed = self._workflows.pop(workflow_id, None) is not None
+            if removed:
+                self._save_locked()
+            return removed
+
     def compile_and_save(
         self, utterance: str, recorded_steps: Sequence[Mapping[str, Any]], *,
         app_id: str = "", url: str = "", blindfold_active: bool = False,

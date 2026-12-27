@@ -409,9 +409,26 @@ class AudioPipelineRunner:
     def _dispatch_utterance(self, utt: Any) -> None:
         gen = self._mic_session_gen
         try:
+            pcm = getattr(utt, "audio_pcm", None)
+            if self.daemon.config.audio.speaker_lock_enabled and pcm is not None:
+                from opendive_audio.speaker_lock import SpeakerLockStore
+
+                store = getattr(self, "_speaker_lock", None)
+                if store is None:
+                    store = SpeakerLockStore(min_similarity=self.daemon.config.audio.speaker_lock_min_similarity)
+                    self._speaker_lock = store
+                if utt.trigger_source != TriggerSource.HOTKEY:
+                    ver = store.verify(pcm)
+                    if not ver.accepted:
+                        log_diag(f"speaker_lock_rejected: sim={ver.similarity} reason={ver.reason}")
+                        return
             outcome = self.daemon.on_utterance(utt.text, utt.trigger_source, stt_ms=utt.stt_ms)
             log_diag(f"dispatch_done: status={outcome.status} tier={outcome.tier} msg={outcome.message!r}")
             if outcome.status in {"executed", "dictated"}:
+                if self.daemon.config.audio.speaker_lock_enabled and self.daemon.config.audio.speaker_lock_auto_enroll and pcm is not None:
+                    store = getattr(self, "_speaker_lock", None)
+                    if store is not None:
+                        store.enroll_sample(pcm)
                 self.play_earcon("confirm")
             elif outcome.status == "rejected":
                 self.play_earcon("unclear")

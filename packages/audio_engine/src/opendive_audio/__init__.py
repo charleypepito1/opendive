@@ -59,6 +59,12 @@ from opendive_audio.smart_turn import (
     extract_whisper_log_mel,
     truncate_and_right_align,
 )
+from opendive_audio.speaker_lock import (
+    SpeakerLockStore,
+    SpeakerVerifyResult,
+    default_voiceprint_path,
+    extract_voiceprint,
+)
 from opendive_audio.speech_branch import (
     FrameRechunker,
     SileroVadOnnx,
@@ -105,6 +111,8 @@ __all__ = [
     "OptionalWakeWordDetector",
     "SileroVadOnnx",
     "SmartTurnV3",
+    "SpeakerLockStore",
+    "SpeakerVerifyResult",
     "SpeechBranch",
     "SplitAecBridge",
     "SplitAudioFrame",
@@ -122,8 +130,10 @@ __all__ = [
     "default_moonshine_model_dir",
     "default_silero_vad_path",
     "default_smart_turn_path",
+    "default_voiceprint_path",
     "earcon_cache_bytes",
     "encode_wav_bytes",
+    "extract_voiceprint",
     "extract_whisper_log_mel",
     "find_apple_speech_binary",
     "find_whisper_cli_and_model",

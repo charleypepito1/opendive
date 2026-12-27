@@ -87,6 +87,9 @@ class AudioConfig(StrictProtocolModel):
     stt_language: str | None = None
     mic_privacy_mode: MicPrivacyMode = "mic_only_on_trigger"
     exec_interrupt_enabled: bool = True
+    speaker_lock_enabled: bool = False
+    speaker_lock_min_similarity: float = Field(default=0.72, ge=0.3, le=0.98)
+    speaker_lock_auto_enroll: bool = True
 
 
 class ClapConfig(StrictProtocolModel):
@@ -150,6 +153,9 @@ class SafetyConfig(StrictProtocolModel):
     allow_unpaid_training_providers: bool = False
     yellow_veto_ms: int = Field(default=2000, ge=500, le=10000)
     mouse_override_px: int = Field(default=40, ge=10)
+    corner_abort_enabled: bool = True
+    corner_abort_px: int = Field(default=12, ge=2, le=64)
+    corner_only_abort_in_cowork: bool = True
     save_debug_artifacts: bool = False
     execution_mode: ExecutionMode = ExecutionMode.BACKGROUND
     allow_drive_mode: bool = False

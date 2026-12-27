@@ -14,6 +14,7 @@
   <script src="./js/overlay_animations.js"></script>
   <script src="./js/overlay_agent_cursor.js"></script>
   <script src="./js/overlay_canvas.js"></script>
+  <script src="./js/overlay_circle_ask.js"></script>
   <script type="module">
     import { OpenDiveWsClient } from "./js/ws_client.js";
 
@@ -25,7 +26,11 @@
       },
     });
     const overlay = createOverlay(document.getElementById("overlay-root"));
-    window.__OPENDIVE_OVERLAY__ = { client, ...overlay };
+    const circleAsk = window.OpenDiveCircleAsk?.create(
+      document.getElementById("overlay-root"),
+      event => client.send?.(event),
+    );
+    window.__OPENDIVE_OVERLAY__ = { client, ...overlay, circleAsk };
     window.__TAURI__?.event?.listen("sidecar-restarted", () => {
       client.reconnectNow();
     });

@@ -48,7 +48,7 @@ CLIENT_EVENT_TYPES: tuple[type[Any], ...] = (
     ev.TypedCommandEvent, ev.ConfirmDecisionEvent, ev.AbortRequestEvent, ev.HudFocusChangedEvent,
     ev.SetModeEvent, ev.VoiceTriggerEvent, ev.ResumeHoldEvent, ev.RevisePlanEvent,
     ev.UpdateRuntimeSettingsEvent, ev.MacroDecisionEvent, ev.SkillDecisionEvent,
-    ev.BrowserStateTriggerEvent,
+    ev.BrowserStateTriggerEvent, ev.CircleAskEvent,
 )
 
 ClientEventCallback = Callable[[ClientEvent], Awaitable[None] | None]

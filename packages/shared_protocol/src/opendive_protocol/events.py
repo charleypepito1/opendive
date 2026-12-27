@@ -348,7 +348,7 @@ class ConfirmDecisionEvent(StrictProtocolModel):
 class AbortRequestEvent(StrictProtocolModel):
     """Immediate task cancellation triggered by a kill switch."""
     type: Literal["abort_request"] = "abort_request"
-    reason: Literal["user_click", "hotkey", "double_esc", "mouse_override", "double_clap"]
+    reason: Literal["user_click", "hotkey", "double_esc", "mouse_override", "corner_abort", "double_clap"]
 
 
 class HudFocusChangedEvent(StrictProtocolModel):
@@ -411,17 +411,21 @@ class MacroDecisionEvent(StrictProtocolModel):
 
 class SkillDecisionEvent(StrictProtocolModel):
     """User decision to save, dismiss, or undo a learned skill proposal/receipt."""
-
     type: Literal["skill_decision"] = "skill_decision"
     skill_id: str
     decision: Literal["save", "dismiss", "undo"]
 
+class CircleAskEvent(StrictProtocolModel):
+    """Circle-to-Ask region query submitted from the overlay canvas."""
+    type: Literal["circle_ask"] = "circle_ask"
+    bounds: ScreenRect
+    question: str = "What does this do?"
 
 ClientEvent = Annotated[
     TypedCommandEvent | ConfirmDecisionEvent | AbortRequestEvent | HudFocusChangedEvent
     | SetModeEvent | VoiceTriggerEvent | ResumeHoldEvent | RevisePlanEvent
     | UpdateRuntimeSettingsEvent | MacroDecisionEvent | SkillDecisionEvent
-    | BrowserStateTriggerEvent,
+    | BrowserStateTriggerEvent | CircleAskEvent,
     Field(discriminator="type"),
 ]
 
@@ -434,7 +438,7 @@ WsEvent = Annotated[
     | TypedCommandEvent | ConfirmDecisionEvent | AbortRequestEvent | HudFocusChangedEvent
     | SetModeEvent | VoiceTriggerEvent | ResumeHoldEvent | RevisePlanEvent
     | UpdateRuntimeSettingsEvent | MacroDecisionEvent | SkillDecisionEvent
-    | BrowserStateTriggerEvent,
+    | BrowserStateTriggerEvent | CircleAskEvent,
     Field(discriminator="type"),
 ]
 

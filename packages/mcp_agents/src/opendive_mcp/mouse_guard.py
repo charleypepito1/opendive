@@ -35,11 +35,12 @@ CG_EVENT_SOURCE_STATE_PRIVATE: int = -1  # macOS kCGEventSourceStatePrivate
 CG_EVENT_TAP_OPTION_LISTEN_ONLY: int = 1  # macOS kCGEventTapOptionListenOnly
 
 DEFAULT_MOUSE_OVERRIDE_PX: int = 40
+DEFAULT_CORNER_ABORT_PX: int = 12
 DEFAULT_DOUBLE_ESC_WINDOW_MS: int = 400
 DEFAULT_ANCHOR_STALE_MS: float = 350.0
 DEFAULT_ESC_KEYCODES: frozenset[int] = frozenset({53, 27})  # macOS kVK_Escape=53, Win VK_ESCAPE=27
 
-AbortReason = Literal["mouse_override", "double_esc"]
+AbortReason = Literal["mouse_override", "double_esc", "corner_abort"]
 AbortCallback = Callable[[AbortReason], None]
 
 _CORE_GRAPHICS_PATH = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
@@ -111,6 +112,9 @@ class PhysicalOverrideGuard:
         double_esc_window_ms: float = DEFAULT_DOUBLE_ESC_WINDOW_MS,
         synthetic_tag: int = OPENDIVE_SYNTHETIC_EVENT_TAG,
         esc_keycodes: Collection[int] = DEFAULT_ESC_KEYCODES,
+        corner_abort_enabled: bool = True,
+        corner_abort_px: float = DEFAULT_CORNER_ABORT_PX,
+        corner_only_mode: bool = False,
     ) -> None:
         if mouse_override_px <= 0:
             raise ValueError("mouse_override_px must be positive")
@@ -121,6 +125,9 @@ class PhysicalOverrideGuard:
         self._double_esc_window_ms = float(double_esc_window_ms)
         self._synthetic_tag = int(synthetic_tag)
         self._esc_keycodes = frozenset(esc_keycodes)
+        self._corner_abort_enabled = bool(corner_abort_enabled)
+        self._corner_abort_px = max(2.0, float(corner_abort_px))
+        self._corner_only_mode = bool(corner_only_mode)
         self._lock = threading.RLock()
         self._active = False
         self._triggered = False
@@ -146,6 +153,8 @@ class PhysicalOverrideGuard:
             on_abort=on_abort,
             mouse_override_px=safety.mouse_override_px,
             double_esc_window_ms=double_esc_window_ms,
+            corner_abort_enabled=safety.corner_abort_enabled,
+            corner_abort_px=safety.corner_abort_px,
         )
 
     @property
@@ -245,10 +254,22 @@ class PhysicalOverrideGuard:
                 x0, y0, x1, y1 = (float(zone[0]), float(zone[1]), float(zone[2]), float(zone[3]))
                 self._ignored_zone = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
 
+    def set_corner_only_mode(self, enabled: bool) -> None:
+        """Allow free mouse motion (e.g. co-work Wordle) while keeping top-left (0,0) corner fling + 2xEsc armed."""
+        with self._lock:
+            self._corner_only_mode = bool(enabled)
+            self._anchor_xy = None
+            self._last_physical_ms = None
+
+    @property
+    def corner_only_mode(self) -> bool:
+        with self._lock:
+            return self._corner_only_mode
+
     def handle_mouse_event(self, sample: MouseEventSample) -> bool:
-        """Process one pointer sample; return True iff ``mouse_override`` abort fired."""
+        """Process one pointer sample; return True iff ``corner_abort`` or ``mouse_override`` fired."""
         t0 = time.perf_counter()
-        should_abort = False
+        fire_reason: AbortReason | None = None
         with self._lock:
             if not self._active or self._triggered:
                 return False
@@ -257,37 +278,53 @@ class PhysicalOverrideGuard:
                 self._anchor_xy = (sample.x, sample.y)
                 self._last_physical_ms = None
                 return False
-            if self._ignored_zone is not None:
+            # Top-left corner fling (0, 0) ALWAYS aborts immediately, even in co-work / free-mouse mode.
+            if (
+                self._corner_abort_enabled
+                and 0.0 <= sample.x <= self._corner_abort_px
+                and 0.0 <= sample.y <= self._corner_abort_px
+            ):
+                self._triggered = True
+                self._active = False
+                self._abort_reason = "corner_abort"
+                self._anchor_xy = None
+                self._last_physical_ms = None
+                self._last_esc_ms = None
+                fire_reason = "corner_abort"
+            elif self._corner_only_mode:
+                return False
+            elif self._ignored_zone is not None:
                 zx0, zy0, zx1, zy1 = self._ignored_zone
                 if zx0 <= sample.x <= zx1 and zy0 <= sample.y <= zy1:
                     self._anchor_xy = None
                     self._last_physical_ms = None
                     return False
-            # Grace window after clicking Approve/Resume so releasing the mouse does not self-abort.
-            if self._mouse_grace_until_ms > 0.0 and (time.monotonic() * 1000.0) < self._mouse_grace_until_ms:
-                self._anchor_xy = (sample.x, sample.y)
+            if fire_reason is None:
+                # Grace window after clicking Approve/Resume so releasing the mouse does not self-abort.
+                if self._mouse_grace_until_ms > 0.0 and (time.monotonic() * 1000.0) < self._mouse_grace_until_ms:
+                    self._anchor_xy = (sample.x, sample.y)
+                    self._last_physical_ms = sample.timestamp_ms
+                    return False
+                if self._anchor_xy is None or (
+                    self._last_physical_ms is not None
+                    and (sample.timestamp_ms - self._last_physical_ms) > DEFAULT_ANCHOR_STALE_MS
+                ):
+                    self._anchor_xy = (sample.x, sample.y)
+                    self._last_physical_ms = sample.timestamp_ms
+                    return False
                 self._last_physical_ms = sample.timestamp_ms
-                return False
-            if self._anchor_xy is None or (
-                self._last_physical_ms is not None
-                and (sample.timestamp_ms - self._last_physical_ms) > DEFAULT_ANCHOR_STALE_MS
-            ):
-                self._anchor_xy = (sample.x, sample.y)
-                self._last_physical_ms = sample.timestamp_ms
-                return False
-            self._last_physical_ms = sample.timestamp_ms
-            distance = math.hypot(sample.x - self._anchor_xy[0], sample.y - self._anchor_xy[1])
-            if distance > self._mouse_override_px:
-                self._triggered = True
-                self._active = False
-                self._abort_reason = "mouse_override"
-                self._anchor_xy = None
-                self._last_physical_ms = None
-                self._last_esc_ms = None
-                should_abort = True
+                distance = math.hypot(sample.x - self._anchor_xy[0], sample.y - self._anchor_xy[1])
+                if distance > self._mouse_override_px:
+                    self._triggered = True
+                    self._active = False
+                    self._abort_reason = "mouse_override"
+                    self._anchor_xy = None
+                    self._last_physical_ms = None
+                    self._last_esc_ms = None
+                    fire_reason = "mouse_override"
 
-        if should_abort:
-            self._on_abort("mouse_override")
+        if fire_reason is not None:
+            self._on_abort(fire_reason)
             with self._lock:
                 self._last_trigger_latency_ms = (time.perf_counter() - t0) * 1000.0
             return True

@@ -80,6 +80,7 @@ EXPECTED_CLIENT_EVENTS: frozenset[str] = frozenset(
         "macro_decision",
         "skill_decision",
         "browser_state_trigger",
+        "circle_ask",
     }
 )
 
@@ -140,7 +141,7 @@ def test_all_schema_server_and_client_events_are_handled_in_ui_js() -> None:
 
 
 @pytest.mark.parametrize(
-    "js_name", ["ws_client.js", "plan_card.js", "a2ui_cards.js", "v34_surfaces.js", "hud_pill.js", "overlay_canvas.js", "setup.js"]
+    "js_name", ["ws_client.js", "plan_card.js", "a2ui_cards.js", "v34_surfaces.js", "hud_pill.js", "overlay_canvas.js", "overlay_circle_ask.js", "setup.js"]
 )
 def test_js_files_pass_node_syntax_check(js_name: str) -> None:
     js_path = JS_DIR / js_name
@@ -177,6 +178,7 @@ def test_js_client_envelopes_validate_against_frozen_schema() -> None:
         "  ws.buildWsEnvelope(15, ws.createMacroDecisionEvent('mac-1', 'save'), 1734000000015),"
         "  ws.buildWsEnvelope(16, ws.createSkillDecisionEvent('sk_discord_01', 'save'), 1734000000016),"
         "  ws.buildWsEnvelope(17, ws.createBrowserStateTriggerEvent({ reason: 'nav_completed', tab_id: 7, etld_plus_1: 'youtube.com' }), 1734000000017),"
+        "  ws.buildWsEnvelope(18, ws.createCircleAskEvent({ x: 100, y: 60, width: 48, height: 32 }, 'What does this button do?'), 1734000000018),"
         "];"
         "console.log(JSON.stringify(frames));"
     )
@@ -188,7 +190,7 @@ def test_js_client_envelopes_validate_against_frozen_schema() -> None:
     )
     assert result.returncode == 0, f"Node envelope emission failed: {result.stderr}"
     frames = json.loads(result.stdout)
-    assert isinstance(frames, list) and len(frames) == 17
+    assert isinstance(frames, list) and len(frames) == 18
 
     emitted_types: set[str] = set()
     for frame in frames:
