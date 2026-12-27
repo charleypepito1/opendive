@@ -246,7 +246,7 @@
       badge.textContent = "CIRCLE TO ASK";
       const label = document.createElement("span");
       label.className = "od-circle-pill-text";
-      label.textContent = "Circle, drag, or click anything · auto-listens after select";
+      label.textContent = "Drag, circle, or click anything (tap or hold keys) · Esc";
       const escBtn = document.createElement("button");
       escBtn.type = "button";
       escBtn.className = "od-circle-esc";
@@ -285,7 +285,8 @@
     root.addEventListener("pointerdown", (e) => {
       if (!active) return;
       if (e.target && typeof e.target.closest === "function" && (e.target.closest(".od-circle-bar") || e.target.closest(".od-circle-pill"))) return;
-      if (e.button === 2) { e.preventDefault(); cancel(true); return; }
+      // On macOS, Ctrl+LeftClick (while holding Ctrl+Shift+D) synthesizes button=2/contextmenu; allow dragging while Ctrl is held.
+      if (e.button === 2 && !e.ctrlKey) { e.preventDefault(); cancel(true); return; }
       e.preventDefault();
       try { root.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
       const hit = hitHandle(e.clientX, e.clientY);
@@ -303,7 +304,8 @@
     root.addEventListener("contextmenu", (e) => {
       if (!active) return;
       if (e.target && typeof e.target.closest === "function" && e.target.closest(".od-circle-bar")) return;
-      e.preventDefault(); cancel(true);
+      e.preventDefault();
+      if (!e.ctrlKey && !interaction) cancel(true);
     });
 
     root.addEventListener("pointermove", (e) => {

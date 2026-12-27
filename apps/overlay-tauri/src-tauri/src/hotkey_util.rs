@@ -4,7 +4,7 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -19,6 +19,7 @@ pub const CIRCLE_ASK_EVENT: &str = "circle-ask-trigger";
 const CIRCLE_TRIGGER_DEBOUNCE_MS: u64 = 250;
 static START_EPOCH: OnceLock<Instant> = OnceLock::new();
 static LAST_CIRCLE_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
+static CIRCLE_HOTKEY_HELD: AtomicBool = AtomicBool::new(false);
 
 fn monotonic_ms() -> u64 {
     let start = START_EPOCH.get_or_init(Instant::now);
@@ -297,14 +298,28 @@ pub(crate) fn register_circle_ask_hotkey(app: &AppHandle) -> Result<(), String> 
     // (immune to Option-only letter blocks and Secure Event Input) with zero browser/OS conflicts.
     let primary = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyD);
     let primary_res = app.global_shortcut().on_shortcut(primary, |handle, _sc, ev| {
-        if matches!(ev.state, ShortcutState::Pressed) {
-            trigger_circle_ask_from(handle, "carbon_ctrl_shift_d");
+        match ev.state {
+            ShortcutState::Pressed => {
+                if !CIRCLE_HOTKEY_HELD.swap(true, Ordering::SeqCst) {
+                    trigger_circle_ask_from(handle, "carbon_ctrl_shift_d");
+                }
+            }
+            ShortcutState::Released => {
+                CIRCLE_HOTKEY_HELD.store(false, Ordering::SeqCst);
+            }
         }
     });
     let secondary = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD);
     let secondary_res = app.global_shortcut().on_shortcut(secondary, |handle, _sc, ev| {
-        if matches!(ev.state, ShortcutState::Pressed) {
-            trigger_circle_ask_from(handle, "carbon_ctrl_option_d");
+        match ev.state {
+            ShortcutState::Pressed => {
+                if !CIRCLE_HOTKEY_HELD.swap(true, Ordering::SeqCst) {
+                    trigger_circle_ask_from(handle, "carbon_ctrl_option_d");
+                }
+            }
+            ShortcutState::Released => {
+                CIRCLE_HOTKEY_HELD.store(false, Ordering::SeqCst);
+            }
         }
     });
 

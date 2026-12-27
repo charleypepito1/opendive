@@ -294,6 +294,21 @@ input3.dispatch("keydown", { key: "Enter" });
 assert.equal(sent[sent.length - 1].question, "What does this do?");
 assert.equal(JSON.stringify(sent[sent.length - 1].bounds), JSON.stringify({ x: 260, y: 260, width: 140, height: 120 }));
 assert.equal(clickthrough[clickthrough.length - 1], true);
+
+// 4) Hold-and-circle on macOS: Ctrl+LeftClick triggers contextmenu with ctrlKey=true and must NOT cancel drag
+api.start();
+root.dispatch("pointerdown", { clientX: 150, clientY: 160, button: 0, ctrlKey: true, target: root });
+root.dispatch("contextmenu", { clientX: 150, clientY: 160, button: 2, ctrlKey: true, target: root });
+assert.equal(api.isActive(), true, "Ctrl+click while holding Ctrl+Shift+D must never cancel selection");
+root.dispatch("pointermove", { clientX: 310, clientY: 260, ctrlKey: true });
+root.dispatch("pointerup", { ctrlKey: true });
+assert.equal(api.isActive(), true);
+assert.equal(api.isListening(), true);
+assert.equal(JSON.stringify(sent[sent.length - 1].bounds), JSON.stringify({ x: 150, y: 160, width: 160, height: 100 }));
+// Genuine right-click without Ctrl cancels cleanly.
+root.dispatch("contextmenu", { clientX: 50, clientY: 50, button: 2, ctrlKey: false, target: root });
+assert.equal(api.isActive(), false);
+assert.equal(sent[sent.length - 1].mode, "cancel");
 """
     res = subprocess.run(
         ["node", "-e", node_probe, str(root / "apps" / "overlay-tauri" / "ui" / "js" / "overlay_circle_ask.js")],
