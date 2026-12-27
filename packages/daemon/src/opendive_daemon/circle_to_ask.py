@@ -9,6 +9,7 @@ padding and an in-memory amber highlight ring, queries ``ScreenQaEngine``, and e
 from __future__ import annotations
 
 import io
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -20,8 +21,45 @@ from opendive_protocol.actions import ContextProbe
 from opendive_protocol.config import OpenDiveConfig, SafetyConfig
 
 _CONTEXT_PAD_PX = 72
-_CALLOUT_MAX_CHARS = 240
-_CALLOUT_TTL_MS = 10000
+_CALLOUT_MAX_CHARS = 360
+_CALLOUT_TTL_MS = 14000
+_DEFAULT_CIRCLE_QUESTION = "What does this do?"
+_TEXT_REGION_MIN_DIM_PX = 140
+
+
+def _is_default_circle_question(question: str) -> bool:
+    norm = " ".join((question or "").strip().lower().split()).rstrip("?.!")
+    return norm in {"", "what does this do", "what is this", "explain this"}
+
+
+def _build_circle_prompts(question: str) -> tuple[str, str]:
+    """Return ``(system_prompt, user_prompt)`` supporting buttons, icons, and selected text/policies."""
+    clean_q = (question or _DEFAULT_CIRCLE_QUESTION).strip() or _DEFAULT_CIRCLE_QUESTION
+    if _is_default_circle_question(clean_q):
+        system_prompt = (
+            "Inspect the amber-highlighted region of the screenshot (which may be a UI button, icon, "
+            "text passage, table, or image). Read any visible text carefully and explain what it is or "
+            "does in 1-2 short, direct sentences."
+        )
+        user_prompt = (
+            f"{clean_q}\n"
+            "[CIRCLE-TO-ASK: Focus on the UI control, text passage, or content framed in amber in this crop. "
+            "Read any visible text or numbers carefully and answer directly in 1-2 short sentences.]"
+        )
+        return system_prompt, user_prompt
+    system_prompt = (
+        "Answer the user's specific question about the amber-highlighted region of their screen "
+        "(selected text, policy, table, chart, or UI). Read exact numbers, dimensions, units, and "
+        "conditions from the visible text, perform any comparison or arithmetic carefully, and state "
+        "the direct yes/no verdict and exact difference or reason in 1-2 concise plain-text sentences (no markdown)."
+    )
+    user_prompt = (
+        f"{clean_q}\n"
+        "[CIRCLE-TO-ASK: Read the exact text, numbers, dimensions, and rules inside the amber-framed "
+        "region (using nearby context if needed). Check each condition carefully, compute any numeric "
+        "difference, and give a direct verdict in 1-2 short sentences.]"
+    )
+    return system_prompt, user_prompt
 
 
 def crop_circled_region(
@@ -53,7 +91,11 @@ def crop_circled_region(
     cropped = img.crop((cx0, cy0, cx1, cy1)).copy()
     draw = ImageDraw.Draw(cropped)
     ring_box = (bx0 - cx0, by0 - cy0, bx1 - cx0, by1 - cy0)
-    draw.ellipse(ring_box, outline=(255, 177, 52), width=3)
+    # Use a rounded frame for larger text/document selections so corner words are never crossed out.
+    if max(bx1 - bx0, by1 - by0) > _TEXT_REGION_MIN_DIM_PX:
+        draw.rounded_rectangle(ring_box, radius=10, outline=(224, 163, 59), width=3)
+    else:
+        draw.ellipse(ring_box, outline=(224, 163, 59), width=3)
 
     buf = io.BytesIO()
     cropped.save(buf, format="PNG")
@@ -62,6 +104,8 @@ def crop_circled_region(
 
 def _truncate_callout(text: str) -> str:
     clean = " ".join((text or "").split())
+    clean = re.sub(r"\*\*(.+?)\*\*", r"\1", clean)
+    clean = re.sub(r"`([^`]+)`", r"\1", clean)
     if len(clean) <= _CALLOUT_MAX_CHARS:
         return clean
     return clean[: _CALLOUT_MAX_CHARS - 3].rstrip() + "..."
@@ -95,12 +139,8 @@ async def handle_circle_ask(
             emit(blocked_ans)
         return blocked_ans
 
-    question = (event.question or "What does this do?").strip() or "What does this do?"
-    prompt = (
-        f"{question}\n"
-        "[CIRCLE-TO-ASK: Focus ONLY on the UI button/icon highlighted by the amber circle in this crop. "
-        "Explain what it does in 1-2 short, direct sentences.]"
-    )
+    question = (event.question or _DEFAULT_CIRCLE_QUESTION).strip() or _DEFAULT_CIRCLE_QUESTION
+    system_prompt, prompt = _build_circle_prompts(question)
 
     def _capture_full_png() -> bytes:
         raw = capture_screen_png() if capture_screen_png is not None else None
@@ -129,7 +169,7 @@ async def handle_circle_ask(
 
                 async def _live_vision(q: str, png_bytes: bytes) -> str:
                     return await call_text_or_vision_qa(
-                        system_prompt="Explain the UI button highlighted by the amber circle in 1-2 short, direct sentences.",
+                        system_prompt=system_prompt,
                         user_prompt=q,
                         url=url,
                         model=model,
@@ -164,7 +204,7 @@ async def handle_circle_ask(
                 capture_provider=_circled_capture,
                 text_llm=engine.text_llm,
                 vision_llm=engine.vision_llm,
-                system_prompt=engine.system_prompt,
+                system_prompt=system_prompt,
             )
             ans = await scoped_engine.answer(prompt, probe, prefer_vision=True)
         else:

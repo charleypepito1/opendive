@@ -35,7 +35,8 @@
       client.reconnectNow();
     });
     window.__TAURI__?.event?.listen("circle-ask-trigger", () => {
-      circleAsk?.start();
+      if (circleAsk?.isActive?.()) circleAsk.cancel();
+      else circleAsk?.start();
     });
     window.__TAURI__?.event?.listen("hud-escape", () => {
       circleAsk?.cancel();

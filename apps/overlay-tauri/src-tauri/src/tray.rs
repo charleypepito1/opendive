@@ -15,6 +15,7 @@ use crate::sidecar::SidecarState;
 pub const TRAY_ID: &str = "opendive-tray";
 
 const MENU_SHOW_HUD: &str = "show-hud";
+const MENU_CIRCLE_ASK: &str = "circle-ask";
 const MENU_HIDE_HUD: &str = "hide-hud";
 const MENU_ABORT_TASK: &str = "abort-task";
 const MENU_OPEN_SETUP: &str = "open-setup";
@@ -27,6 +28,8 @@ const MENU_QUIT: &str = "quit";
 pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let show_label = format!("Show / Focus HUD ({})", crate::GLOBAL_HOTKEY_LABEL);
     let show_item = MenuItem::with_id(app, MENU_SHOW_HUD, &show_label, true, None::<&str>)?;
+    let circle_label = if cfg!(target_os = "macos") { "Circle-to-Ask (Option+D)" } else { "Circle-to-Ask (Alt+D)" };
+    let circle_item = MenuItem::with_id(app, MENU_CIRCLE_ASK, circle_label, true, None::<&str>)?;
     let hide_item = MenuItem::with_id(app, MENU_HIDE_HUD, "Hide HUD", true, None::<&str>)?;
     let abort_item = MenuItem::with_id(
         app,
@@ -65,6 +68,7 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         app,
         &[
             &show_item,
+            &circle_item,
             &hide_item,
             &abort_item,
             &setup_item,
@@ -79,6 +83,7 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         app,
         &[
             &show_item,
+            &circle_item,
             &hide_item,
             &abort_item,
             &setup_item,
@@ -120,6 +125,9 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
         MENU_SHOW_HUD => {
             let _ = show_hud_panel(app, true);
             let _ = app.emit_to(HUD_PILL_LABEL, "tray-show-hud", ());
+        }
+        MENU_CIRCLE_ASK => {
+            crate::hotkey_util::trigger_circle_ask(app);
         }
         MENU_HIDE_HUD => {
             let _ = hide_hud_panel(app);
