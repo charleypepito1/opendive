@@ -22,6 +22,7 @@ from opendive_daemon import self_ui_and_teach as _st
 from opendive_daemon import session_triggers as _st_tr
 from opendive_daemon import task_queue as _tq
 from opendive_daemon import v36_runtime_wiring as _v36
+from opendive_daemon import vision_pause as _vp
 from opendive_daemon import writing_style as _ws
 from opendive_daemon.agent_loop import LiveAgentLoop
 from opendive_daemon.control_plane import ControlPlane, PlanRevisionResult, RevisionSlot
@@ -54,6 +55,7 @@ class PendingQuestion:
     options: tuple[str, ...] = ()
     asked_at: float = 0.0
     mode: str = "clarify"
+    pause: _vp.VisionPause | None = None
 
 
 class HeadlessDaemon:
@@ -449,6 +451,12 @@ class HeadlessDaemon:
                 self._emit(ev.StatusUpdateEvent(phase="thinking", detail=f"Queue 1/{queued_n + 1} · {cleaned[:52]}"))
 
         probe = self._build_probe(cleaned, effective_source)
+        if self._pending_question is not None and self._pending_question.pause is not None:
+            resumed = _vp.answer(self, self._pending_question, cleaned, probe, started=started, stt_ms=stt_ms)
+            if resumed is not None:
+                if resumed.status == "executed" and self._pending_question is None and len(self.task_queue):
+                    return self._drain_task_queue(resumed)
+                return resumed
         t_route = time.perf_counter()
         if not skip_fastpath and getattr(self._pending_question, "mode", None) != "teach":
             if (pref_out := _opv.try_dispatch_overlay_pref(self, cleaned, stt_ms=stt_ms, t_route=t_route, started=started)) is not None:
@@ -482,7 +490,7 @@ class HeadlessDaemon:
             self.repeat_tracker.record(orig_cleaned, app_id=probe.active_app, tier=out.tier, message=out.message, prepared_turn=self._last_prepared_turn)
         if self.learning_runtime is not None and self._last_prepared_turn is not None:
             _v36.record_turn_outcome_v36(self.learning_runtime, self._last_prepared_turn, _v36.build_turn_outcome_from_dispatch(out, probe, self._last_prepared_turn, config=self.config), self._emit)
-        if not self._draining_queue and out.status == "executed" and self.fsm.state == DaemonState.IDLE and len(self.task_queue) > 0:
+        if not self._draining_queue and out.status == "executed" and self.fsm.state == DaemonState.IDLE and self._pending_question is None and len(self.task_queue) > 0:
             return self._drain_task_queue(out)
         self.task_queue.reset_if_empty()
         return out
@@ -495,7 +503,7 @@ class HeadlessDaemon:
         self._draining_queue = True
         final_out = last_out
         try:
-            while self.fsm.state == DaemonState.IDLE and (nxt := self.task_queue.pop_next()) is not None:
+            while self._pending_question is None and self.fsm.state == DaemonState.IDLE and (nxt := self.task_queue.pop_next()) is not None:
                 item, idx, total = nxt
                 self._emit(ev.StatusUpdateEvent(phase="thinking", detail=f"Queue {idx}/{total} · {item.text[:52]}"))
                 final_out = self.on_utterance(item.text, item.trigger_source)
@@ -510,7 +518,7 @@ class HeadlessDaemon:
         return _v36.handle_override_v36(self.learning_runtime, reason, chord, self._last_prepared_turn, self._emit, blindfold_active=blindfold_active)
     def confirm_red(self, action_id: str, *, approved: bool, epoch: int | None = None, now_ms: int | None = None) -> DispatchOutcome:
         out = _hd.handle_confirm_red(self, action_id, approved=approved, epoch=epoch, now_ms=now_ms)
-        if approved and out.status == "executed" and self.fsm.state == DaemonState.IDLE and len(self.task_queue) > 0 and not self._draining_queue:
+        if approved and out.status == "executed" and self.fsm.state == DaemonState.IDLE and self._pending_question is None and len(self.task_queue) > 0 and not self._draining_queue:
             return self._drain_task_queue(out)
         return out
 

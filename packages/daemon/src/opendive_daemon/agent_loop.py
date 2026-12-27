@@ -427,7 +427,7 @@ class LiveAgentLoop:
 
         if use_vision and v_planner is not None:
             base_steps = max(self.max_steps, _tc.DEFAULT_BATCH_MAX_STEPS) if batch_goal else (max(self.max_steps, 28) if multi_step else max(self.max_steps, 14))
-            eff_max_steps = max(base_steps, int(getattr(continuation, "max_steps", 0) or 0))
+            eff_max_steps = int(getattr(continuation, "max_steps", 0) or base_steps)
             active_brain = self._brain
             if active_brain is None and os.environ.get("OPENDIVE_MULTI_AGENT_BRAIN", "").strip() == "1" and not self._visual_planner_explicit and not self._planner_explicit:
                 active_brain = self._brain = _br.maybe_build_brain(self.config)

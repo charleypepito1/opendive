@@ -339,3 +339,62 @@ def test_pending_question_followup_expiry_and_cancel() -> None:
     )
     daemon.on_abort("esc_twice")
     assert daemon._pending_question is None
+
+
+@pytest.mark.parametrize("reply", ["Keep going", "yes", "Stop", "no"])
+def test_visual_limit_requires_explicit_continuation(reply: str) -> None:
+    from opendive_daemon.task_continuation import VisualContinuationState
+
+    goal = "play this chess game until it ends"
+    snapshot = VisualContinuationState(goal=goal, steps_taken=14, max_steps=14, model_requests_used=18,
+                                       max_model_requests=24, history=("played e4",), working_memory_notes=("white",))
+    calls: list[dict[str, Any]] = []
+
+    class Agent(_StubAgentLoop):
+        async def run_task(self, utterance: str, probe: ContextProbe, **kw: Any) -> AgentRunResult:
+            calls.append(kw)
+            return await super().run_task(utterance, probe, **kw)
+
+    agent = Agent([
+        AgentRunResult(status="max_steps_exhausted", message="limit", tier=ExecutionTier.TIER3A, continuation=snapshot),
+        AgentRunResult(status="ok", message="finished", tier=ExecutionTier.TIER3A),
+    ])
+    events: list[Any] = []
+    daemon = HeadlessDaemon(config=OpenDiveConfig(), agent_loop=agent, on_event=events.append)  # type: ignore[arg-type]
+    daemon.on_utterance(goal, trigger_source=TriggerSource.HOTKEY)
+    assert agent.received_goals == [goal]
+    assert any(isinstance(e, QaAnswerEvent) and e.citations == ["Keep going", "Stop"] for e in events)
+    daemon.on_utterance(reply, trigger_source=TriggerSource.TYPED)
+    assert daemon._pending_question is None
+    if reply in {"Stop", "no"}:
+        assert len(calls) == 1
+    else:
+        assert agent.received_goals == [goal, goal]
+        resumed = calls[1]["continuation"]
+        assert resumed.history == snapshot.history and resumed.working_memory_notes == snapshot.working_memory_notes
+        assert resumed.steps_taken == resumed.model_requests_used == 0
+        assert resumed.max_model_requests == 24 and not calls[1]["human_approved"]
+
+
+@pytest.mark.parametrize("reason", ["expired", "app", "queue"])
+def test_vision_pause_never_resumes_on_stale_context_or_queued_input(reason: str) -> None:
+    from dataclasses import replace
+
+    from opendive_daemon.task_continuation import VisualContinuationState
+
+    goal = "play this chess game until it ends"
+    snapshot = VisualContinuationState(goal=goal, steps_taken=14, max_steps=14)
+    agent = _StubAgentLoop([AgentRunResult(status="max_steps_exhausted", message="limit",
+                            tier=ExecutionTier.TIER3A, continuation=snapshot)])
+    daemon = HeadlessDaemon(config=OpenDiveConfig(), agent_loop=agent)  # type: ignore[arg-type]
+    daemon.enqueue_tasks(["Keep going"])
+    daemon.on_utterance(goal, trigger_source=TriggerSource.HOTKEY)
+    pending = daemon._pending_question
+    assert pending and pending.pause and len(daemon.task_queue) == 1
+    if reason == "expired":
+        daemon._pending_question = replace(pending, asked_at=time.monotonic() - 91)
+    elif reason == "app":
+        daemon._pending_question = replace(pending, pause=replace(pending.pause, app="Other"))
+    result = daemon.on_utterance("Stop" if reason == "queue" else "Keep going", trigger_source=TriggerSource.TYPED)
+    assert result.status == "aborted"
+    assert agent.received_goals == [goal] and daemon._pending_question is None and not len(daemon.task_queue)

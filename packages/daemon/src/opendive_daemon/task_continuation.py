@@ -39,7 +39,7 @@ _SUBMIT_RE = re.compile(r"(?i)\b(?:submit|confirm|apply|save\s+changes)\b")
 
 @dataclass(frozen=True, slots=True)
 class VisualContinuationState:
-    """Snapshot of a multi-step visual run paused for RED human approval."""
+    """Snapshot of a multi-step visual run paused for user input."""
 
     goal: str
     plan_steps: tuple[str, ...] = ()

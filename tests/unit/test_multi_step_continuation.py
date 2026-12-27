@@ -286,3 +286,4 @@ def test_visual_executor_noca_request_budget_stops_honestly() -> None:
     )
     assert res.status == "max_steps_exhausted"
     assert "request budget" in res.message.lower()
+    assert res.continuation is not None and res.continuation.model_requests_used == 5
