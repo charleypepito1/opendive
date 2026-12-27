@@ -137,7 +137,7 @@ def _extract_gemini_sse_text(payload_str: str) -> str:
         body = json.loads(payload_str)
     except json.JSONDecodeError:
         return ""
-    return _fv.parse_gemini_native_text(body)
+    return _fv.parse_gemini_native_text(body, strip=False)
 
 
 def _extract_openai_sse_text(payload_str: str) -> str:
@@ -184,17 +184,18 @@ async def stream_gemini_native_steps[StepT](
         active_url = _fv.gemini_native_url(active_model)
     sse_url = gemini_sse_url(active_url)
 
+    max_tokens = 2048 if _fv.is_gemini_next_gen_model(active_model) else 1024
     if temporal_frames is not None and len(temporal_frames) >= 2:
         payload = _tv.build_multiframe_request(
             temporal_frames, user_prompt, model=active_model, provider="gemini",
-            system_prompt=system_prompt, max_output_tokens=1024,
+            system_prompt=system_prompt, max_output_tokens=max_tokens,
             high_res_now=(media_resolution.lower() == "high"),
             now_som_overlay_fn=lambda _raw: screenshot_bytes,
         )
     else:
         payload = _fv.build_gemini_vision_payload(
             active_model, system_prompt, user_prompt, screenshot_bytes,
-            image_mime=image_mime, max_output_tokens=1024,
+            image_mime=image_mime, max_output_tokens=max_tokens,
             media_resolution=media_resolution, compact_dialog=compact_dialog, json_mode=True,
         )
 

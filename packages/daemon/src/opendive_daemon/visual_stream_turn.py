@@ -14,6 +14,7 @@ from opendive_daemon import visual_batch_runner as _vbr
 from opendive_daemon.agent_backends import AgentRunResult
 from opendive_daemon.diag_log import log_diag as _default_log_diag
 from opendive_daemon.human_tone import format_friendly_error
+from opendive_mcp import fast_vision as _fv
 from opendive_mcp import vision_tier3 as _vt
 from opendive_protocol.events import ExecutionTier, ScreenRect
 from opendive_router.structured_router import scrub_secrets
@@ -26,6 +27,18 @@ def _ve_log_diag(msg: str) -> None:
     ve = sys.modules.get("opendive_daemon.visual_executor")
     fn = getattr(ve, "log_diag", _default_log_diag) if ve is not None else _default_log_diag
     fn(msg)
+
+
+def _should_use_sse_stream(ex: VisualActionExecutor) -> bool:
+    """Use SSE early-step streaming except on Gemini thinking models where direct POST is faster & atomic."""
+    if not ex._supports_stream:
+        return False
+    ep = getattr(ex.visual_planner, "endpoint", None)
+    if ep is not None and getattr(ep, "wire_format", "") == "gemini_native":
+        model = str(getattr(ep, "model", "") or "")
+        if _fv.is_gemini_next_gen_model(model):
+            return False
+    return True
 
 
 async def run_streaming_or_batch_turn(
@@ -50,7 +63,7 @@ async def run_streaming_or_batch_turn(
 ) -> _vbr.BatchTurnOutcome | AgentRunResult:
     """Stream SSE steps directly into early execution when supported; fall back cleanly to batch POST."""
     t_inf0 = time.perf_counter()
-    if ex._supports_stream:
+    if _should_use_sse_stream(ex):
         queue: asyncio.Queue[Any] = asyncio.Queue()
         stats: dict[str, Any] = {"steps": 0, "ttfa_ms": 0.0, "provider": "", "first_act": ""}
 

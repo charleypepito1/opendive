@@ -346,7 +346,8 @@ class VisualActionExecutor:
                     return AgentRunResult(status="ok", message=f"Paused - you switched to {switched_app}", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 st.prev_nav_action = False
                 t_step = time.perf_counter()
-                live_hud_app = self._active_app_name() or probe.active_app
+                raw_hud = self._active_app_name()
+                live_hud_app = raw_hud if (raw_hud and "opendive" not in raw_hud.lower()) else (st.expected_app or probe.active_app)
                 hud_detail = plan_tracker.format_hud_detail(step_idx) or format_seeing_status(live_hud_app, utterance=goal, step_index=step_idx)
                 self._emit(_ev.StatusUpdateEvent(phase="seeing", detail=hud_detail, step_index=step_idx, total_steps=max_steps))
                 prefetched = (await self.speculative_capture.consume_fresh_async() if hasattr(self.speculative_capture, "consume_fresh_async") else self.speculative_capture.consume_fresh()) if (total_turns == 1 and self.speculative_capture is not None) else None
@@ -371,7 +372,8 @@ class VisualActionExecutor:
                     frame_bytes, image_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(padded, transform))
                 t_frames = _v36.select_temporal_frames_v36(self.keyframe_ring, goal) if total_turns == 1 else []
                 self.last_temporal_frames = t_frames if len(t_frames) >= 2 else self.last_temporal_frames
-                live_app = state_token.active_app or probe.active_app
+                raw_live = state_token.active_app or ""
+                live_app = raw_live if (raw_live and "opendive" not in raw_live.lower()) else (st.expected_app or (probe.active_app if "opendive" not in (probe.active_app or "").lower() else ""))
                 live_tab, _ = await asyncio.gather(
                     _va.fetch_live_browser_tab(self.browser_bridge, safety=self.config.safety, probe=probe),
                     _gl.refresh_gbuffer_for_visual_step(

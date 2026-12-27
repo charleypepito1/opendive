@@ -120,6 +120,8 @@ def friendly_app_name(raw_app: str | None) -> str:
     if not cleaned:
         return "screen"
     key = re.sub(r"[\s_-]+", "", cleaned.lower())
+    if key.startswith("opendive"):
+        return "screen"
     if key in _APP_DISPLAY_MAP:
         return _APP_DISPLAY_MAP[key]
     return _SPACE_RE.sub(" ", cleaned)[:32]

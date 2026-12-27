@@ -125,7 +125,7 @@ def gemini_finish_reason(body: Mapping[str, Any]) -> str:
     return "NO_CANDIDATES"
 
 
-def parse_gemini_native_text(body: Mapping[str, Any]) -> str:
+def parse_gemini_native_text(body: Mapping[str, Any], *, strip: bool = True) -> str:
     """Extract concatenated non-thought candidate text parts from a native Gemini response."""
     candidates = body.get("candidates")
     if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], Mapping):
@@ -134,11 +134,12 @@ def parse_gemini_native_text(body: Mapping[str, Any]) -> str:
     parts = content.get("parts") if isinstance(content, Mapping) else None
     if not isinstance(parts, list):
         return ""
-    return "".join(
+    joined = "".join(
         part["text"]
         for part in parts
         if isinstance(part, Mapping) and not part.get("thought") and isinstance(part.get("text"), str)
-    ).strip()
+    )
+    return joined.strip() if strip else joined
 
 
 def create_pooled_async_client(

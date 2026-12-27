@@ -18,7 +18,7 @@ _LOG_PATH: Path | None = None
 # Only these event names and typed fields may cross the disk boundary. Message
 # bodies, event payloads, paths and exception strings are untrusted free text.
 _EVENTS = frozenset({"daemon_start", "daemon_shutdown", "audio", "audio_started", "audio_start_failed", "audio_pump_error", "browser_bridge_auth_failed", "browser_bridge_connected", "browser_bridge_disconnected", "browser_bridge_rejected", "browser_bridge_started", "command_form", "command_form_fallthrough", "command_form_reject_ungrounded_dom", "command_form_skip_blind_ask", "command_form_skip_foreign_app", "direct_hit", "direct_hit_stencil_veto", "discourse_dismiss_question", "discourse_pick", "dispatch_done", "dispatch_error", "event_in", "event_out", "hud_focus_changed", "stt_whisper_server", "visual_open_url", "visual_step", "win_native_rpc_invalid_env"})
-_NUMERIC = frozenset({"ms", "obs_ms", "inf_ms", "stt_ms", "exec_ms", "router_ms", "total_ms", "observation_ms", "inference_ms", "dispatch_ms", "cold_open_ms", "latency_ms", "elapsed_ms", "duration_ms", "step", "idx", "kb", "score", "drift", "count"})
+_NUMERIC = frozenset({"ms", "obs_ms", "inf_ms", "ttfa_ms", "stt_ms", "exec_ms", "router_ms", "total_ms", "observation_ms", "inference_ms", "dispatch_ms", "cold_open_ms", "latency_ms", "elapsed_ms", "duration_ms", "step", "idx", "kb", "score", "drift", "count"})
 _BOOLEAN = frozenset({"ok", "focused", "mic_open", "gpu", "cuda_dll", "direct_hit"})
 _CODES = {
     "platform": "darwin win32 linux",

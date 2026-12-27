@@ -26,7 +26,12 @@ _UNSET = object()
 _CORE_GRAPHICS_PATH = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 _CORE_FOUNDATION_PATH = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 _CG_MOUSE_EVENT_CLICK_STATE_FIELD = 1
-_HUD_TITLE_MARKERS: tuple[str, ...] = ("opendive hud", "opendive overlay", "opendive setup")
+_HUD_TITLE_MARKERS: tuple[str, ...] = ("opendive hud", "opendive overlay", "opendive-overlay", "opendive setup")
+
+
+def _is_hud_process_or_title(name: str) -> bool:
+    low = (name or "").strip().lower()
+    return low == "opendive" or any(tok in low for tok in _HUD_TITLE_MARKERS)
 _MACOS_AX_MSG = "macOS Accessibility permission is off - enable OpenDive in System Settings → Privacy & Security → Accessibility, then reopen OpenDive."
 
 _WIN_VK_MAP: dict[str, int] = {
@@ -163,7 +168,7 @@ def remember_foreground_window() -> None:
             from opendive_os.tab_switcher import frontmost_macos_app_name
 
             app_name = frontmost_macos_app_name()
-            if app_name and not any(tok in app_name.lower() for tok in _HUD_TITLE_MARKERS):
+            if app_name and not _is_hud_process_or_title(app_name):
                 with _LOCK:
                     _LAST_NON_HUD_APP = app_name
         return
@@ -172,7 +177,7 @@ def remember_foreground_window() -> None:
     with contextlib.suppress(Exception):
         hwnd = int(ctypes.windll.user32.GetForegroundWindow())  # type: ignore[attr-defined]
         title = _get_win_hwnd_title(hwnd)
-        if hwnd and not any(tok in title.lower() for tok in _HUD_TITLE_MARKERS):
+        if hwnd and not _is_hud_process_or_title(title):
             with _LOCK:
                 _LAST_NON_HUD_HWND, _LAST_NON_HUD_APP = hwnd, title
 
@@ -188,13 +193,13 @@ def restore_non_hud_focus(preferred_app: str | None = None) -> bool:
 
             pref = (preferred_app or "").strip()
             cur = frontmost_macos_app_name()
-            cur_valid = cur if (cur and not any(tok in cur.lower() for tok in _HUD_TITLE_MARKERS)) else ""
+            cur_valid = cur if (cur and not _is_hud_process_or_title(cur)) else ""
             if cur_valid:
                 with _LOCK:
                     _LAST_NON_HUD_APP = cur_valid
             with _LOCK:
                 remembered = _LAST_NON_HUD_APP
-            if pref and not any(tok in pref.lower() for tok in _HUD_TITLE_MARKERS):
+            if pref and not _is_hud_process_or_title(pref):
                 target = pref
                 with _LOCK:
                     _LAST_NON_HUD_APP = pref
@@ -210,7 +215,7 @@ def restore_non_hud_focus(preferred_app: str | None = None) -> bool:
         return False
     with contextlib.suppress(Exception):
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-        if (cur := int(user32.GetForegroundWindow())) and not any(tok in _get_win_hwnd_title(cur).lower() for tok in _HUD_TITLE_MARKERS):
+        if (cur := int(user32.GetForegroundWindow())) and not _is_hud_process_or_title(_get_win_hwnd_title(cur)):
             remember_foreground_window()
             return True
         with _LOCK:

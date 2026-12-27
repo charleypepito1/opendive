@@ -323,7 +323,9 @@ class VisualPlannerClient:
             attempts = [esc_pair, (ep.model, ep.url)] if prefer_escalation else [(ep.model, ep.url), esc_pair]
         last_err: Exception | None = None
         for active_model, active_url in attempts:
-            for out_tokens in (1024, 2048):
+            # Next-gen thinking models count thinking tokens inside maxOutputTokens; start at 2048 to avoid 15s MAX_TOKENS retries.
+            token_tiers = (2048,) if _fv.is_gemini_next_gen_model(active_model) else (1024, 2048)
+            for out_tokens in token_tiers:
                 if temporal_frames is not None and len(temporal_frames) >= 2:
                     payload = _tv.build_multiframe_request(temporal_frames, user_prompt, model=active_model, provider="gemini", system_prompt=VISUAL_PLANNER_SYSTEM_PROMPT, max_output_tokens=out_tokens, high_res_now=(media_resolution.lower() == "high"), now_som_overlay_fn=lambda _raw: screenshot_bytes)
                 else:
