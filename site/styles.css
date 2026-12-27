@@ -96,7 +96,8 @@ textarea,.query {width:100%;background:#ffffff08;color:inherit;font:inherit;line
 #showcase {grid-template-columns:53% 40%}
 #showcase img {border-radius:18px;border:1px solid #fff2}
 #film {padding-block:clamp(40px,5vw,76px)}
-#benchmarks {padding-block:0 clamp(44px,5vw,76px);border-top:0}
+#benchmarks {padding-block:0 clamp(16px,1.5vw,24px);border-top:0}
+#how-it-works {padding-top:clamp(22px,2vw,32px);align-items:start}
 .metrics {
   display:grid;
   grid-template-columns:repeat(4,minmax(0,1fr));
