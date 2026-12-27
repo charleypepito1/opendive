@@ -180,12 +180,12 @@ const proofViews = {
   benchmark: {
     src: './assets/proof_sse_benchmark.png',
     alt: 'Live Gemini Helium 4-step benchmark on Apple M1 8 GB showing 2,193 ms SSE TTFA vs 3,247 ms full batch wait and 0.39 ms Learn-Once replay',
-    cap: 'Live Gemini Helium 4-step benchmark on a base 2020 Mac M1 (8 GB, 0 GPUs): Step 1 fires 1,054 ms (32.5%) sooner over SSE, and repeat runs replay in 0.39 ms for $0.'
+    cap: 'In a four-step form test with Gemini Helium, streaming let OpenDive start 1.05 seconds sooner. Dispatching a saved workflow took 0.39 ms.'
   },
   architecture: {
     src: './assets/proof_architecture_m1.png',
     alt: 'OpenDive 4-tier direct-first execution cascade and hardware comparison showing 8 GB M1 0-GPU footprint vs multi-H200 clusters',
-    cap: '4-tier direct-first execution: OS accessibility trees and browser DOM first, streaming single-frame vision only when needed. Built for an old 8 GB M1 Mac; faster hardware scales even further.'
+    cap: 'OpenDive reads app controls and browser elements first. If it needs more context, it can send a screenshot to your chosen vision model.'
   }
 };
 for (const button of all('[data-proof]')) {

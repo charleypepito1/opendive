@@ -63,7 +63,7 @@
           </div>
 
           <a class="other" href="#setup">macOS, Windows &amp; Linux <span>↓</span></a>
-          <p class="hw-note">Measured on an old 2020 Mac M1 (8 GB RAM, 0 GPUs). Faster hardware runs even faster.</p>
+          <p class="hw-note">Tested on a 2020 M1 Mac with 8 GB of memory.</p>
         </div>
       </div>
       <div class="signal">
@@ -114,50 +114,49 @@
 
     <video hidden id="promo-video" class="wrap" controls playsinline preload="none" poster="./assets/hero_banner.png" aria-label="OpenDive product film"></video>
     <section id="benchmarks" class="wrap section">
-      <dl class="metrics" aria-label="Measured benchmarks on Apple M1 8 GB">
+      <dl class="metrics" aria-label="Performance on a 2020 M1 Mac">
         <div>
-          <dt>0.39 ms · $0</dt>
-          <dd><strong>Learn-Once Replay</strong><span>Verified multi-step runs compile locally and replay with 0 LLM calls.</span></dd>
+          <dt>0.39 ms</dt>
+          <dd><strong>Dispatch time</strong>Time to start a saved workflow locally.</dd>
         </div>
         <div>
-          <dt>32.5% faster</dt>
-          <dd><strong>SSE Streaming Actions</strong><span>Step 1 fires at 2,193 ms vs 3,247 ms batch wait (1,054 ms saved).</span></dd>
+          <dt>0 calls</dt>
+          <dd><strong>Local replay</strong>Replay saved steps without another model call.</dd>
         </div>
         <div>
-          <dt>0 GPUs</dt>
-          <dd><strong>Tested on an old M1</strong><span>Base 2020 Mac M1 (8 GB). Newer Macs &amp; RTX PCs run even faster.</span></dd>
+          <dt>32.5%</dt>
+          <dd><strong>Shorter wait</strong>First action in 2.19 seconds with streaming, down from 3.25.</dd>
         </div>
         <div>
-          <dt>Co-work</dt>
-          <dd><strong>Split-Screen + Triggers</strong><span>Draft on one half while you work on the other; say “clue” on demand.</span></dd>
+          <dt>8 GB</dt>
+          <dd><strong>Test machine</strong>2020 Mac with an Apple M1 and no external GPU.</dd>
         </div>
       </dl>
       <div class="proof-head">
         <div>
-          <span class="label">Real product &amp; measured proof</span>
-          <h2>Fast on an old <em>M1 Mac.</em></h2>
-          <p>Every number above was measured on a base 2020 Apple M1 (8 GB RAM, 0 external GPUs). Faster hardware unlocks even higher local routing and desktop speed.</p>
+          <span class="label">Inside OpenDive</span>
+          <h2>In action on an <em>M1 Mac.</em></h2>
         </div>
-        <div class="proof-tabs" role="group" aria-label="Real product views">
-          <button data-proof="product" aria-pressed="true">Real Desktop UI</button>
-          <button data-proof="benchmark" aria-pressed="false">SSE &amp; $0 Replay</button>
-          <button data-proof="architecture" aria-pressed="false">0-GPU Architecture</button>
+        <div class="proof-tabs" role="group" aria-label="Product views">
+          <button data-proof="product" aria-pressed="true">Desktop</button>
+          <button data-proof="benchmark" aria-pressed="false">Benchmarks</button>
+          <button data-proof="architecture" aria-pressed="false">Architecture</button>
         </div>
       </div>
       <div class="proof-stage" aria-live="polite">
         <div id="proof-hud" class="hud-pair">
           <figure>
             <img src="./assets/hud_orb_listening.png" loading="lazy" alt="Real OpenDive floating voice orb listening on desktop">
-            <figcaption><strong>Floating Companion Orb.</strong> Local speech + double-clap wake, non-focus-stealing overlay.</figcaption>
+            <figcaption><strong>Voice commands.</strong> Watch your words appear as you speak without leaving the app you’re using.</figcaption>
           </figure>
           <figure>
             <img src="./assets/hud_permission_card.png" loading="lazy" alt="Real OpenDive Precision Rail RED approval card with Edit, Cancel and Approve">
-            <figcaption><strong>Precision Rail RED Gate.</strong> Hard pause before irreversible actions; edit inline or press Esc twice.</figcaption>
+            <figcaption><strong>Review before sending.</strong> Edit the draft, approve it or cancel.</figcaption>
           </figure>
         </div>
         <figure id="proof-chart" hidden>
           <img id="proof-img" src="./assets/proof_sse_benchmark.png" loading="lazy" alt="Live Gemini Helium 4-step benchmark on Apple M1 8 GB showing 2,193 ms SSE TTFA vs 3,247 ms full batch wait and 0.39 ms Learn-Once replay">
-          <figcaption id="proof-cap">Live Gemini Helium 4-step benchmark on a base 2020 Mac M1 (8 GB, 0 GPUs): Step 1 fires 1,054 ms (32.5%) sooner over SSE, and repeat runs replay in 0.39 ms for $0.</figcaption>
+          <figcaption id="proof-cap">In a four-step form test with Gemini Helium, streaming let OpenDive start 1.05 seconds sooner. Dispatching a saved workflow took 0.39 ms.</figcaption>
         </figure>
       </div>
     </section>
