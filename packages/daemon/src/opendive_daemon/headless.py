@@ -222,6 +222,8 @@ class HeadlessDaemon:
             self.agent_loop.speculative_capture.clear()
         if self.fsm.state == DaemonState.IDLE:
             return None
+        if self.active_cowork is not None:
+            self._emit(ev.StatusUpdateEvent(phase="cowork_end", detail=""))
         self.pending_confirmation = None
         self._pending_gated_step = self._pending_direct_action = None
         self._pending_approval_id = None
@@ -292,6 +294,8 @@ class HeadlessDaemon:
             return DispatchOutcome(status="rejected", state=self.fsm.state, action_id=task_id, message="epoch_stale")
         if action == "cancel":
             released = self.control_plane.cancel_hold(task_id=task_id, expected_epoch=epoch)
+            if self.active_cowork is not None:
+                self._emit(ev.StatusUpdateEvent(phase="cowork_end", detail=""))
             self.pending_confirmation = None
             self._pending_gated_step = self._pending_direct_action = None
             self._pending_approval_id = None

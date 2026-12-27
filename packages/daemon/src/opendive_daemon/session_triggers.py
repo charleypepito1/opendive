@@ -353,6 +353,17 @@ def _detect_screen_size() -> tuple[float, float]:
     return (1920.0, 1200.0)
 
 
+def _format_cowork_label(plan: CoWorkPlan) -> str:
+    if plan.draft_only:
+        return "Drafting a reply"
+    raw = " ".join((plan.immediate_goal or "").split()).strip(" .")
+    if not raw:
+        return "Working on your side"
+    if len(raw) > 54:
+        return raw[:51].rstrip() + "..."
+    return raw[0].upper() + raw[1:]
+
+
 def _apply_cowork_plan(daemon: HeadlessDaemon, plan: CoWorkPlan) -> None:
     for rule in plan.watch_rules:
         daemon.watch_rules.register(rule)
@@ -364,6 +375,8 @@ def _apply_cowork_plan(daemon: HeadlessDaemon, plan: CoWorkPlan) -> None:
         daemon.input_guard.set_ignored_zone(compute_user_zone(plan.user_region, screen_width=w, screen_height=h))
         if getattr(daemon.config.safety, "corner_only_abort_in_cowork", True):
             daemon.input_guard.set_corner_only_mode(True)
+    if plan.user_region is not None or plan.draft_only:
+        daemon._emit(ev.StatusUpdateEvent(phase="cowork_active", detail=_format_cowork_label(plan)))
 
 
 def extract_and_register_cowork(daemon: HeadlessDaemon, cleaned: str) -> tuple[str, CoWorkPlan | None]:
@@ -390,7 +403,10 @@ def handle_watch_rule_precheck(
 
     if _CLEAR_TRIGGERS_RE.match(raw):
         removed = daemon.watch_rules.clear()
+        had_cowork = daemon.active_cowork is not None
         daemon.active_cowork = None
+        if had_cowork:
+            daemon._emit(ev.StatusUpdateEvent(phase="cowork_end", detail=""))
         if daemon.input_guard is not None:
             daemon.input_guard.set_ignored_zone(None)
             daemon.input_guard.set_corner_only_mode(False)

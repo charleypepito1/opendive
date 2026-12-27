@@ -15,6 +15,7 @@
   <script src="./js/overlay_agent_cursor.js"></script>
   <script src="./js/overlay_canvas.js"></script>
   <script src="./js/overlay_circle_ask.js"></script>
+  <script src="./js/overlay_cowork_bar.js"></script>
   <script type="module">
     import { OpenDiveWsClient } from "./js/ws_client.js";
 
@@ -23,9 +24,13 @@
       onEvent: event => {
         overlay.dispatchEvent(event);
         circleAsk?.handleServerEvent?.(event);
+        coWorkBar?.dispatchEvent?.(event);
       },
       onStatus: status => {
-        if (status === "disconnected" || status === "unauthorized") overlay.clear();
+        if (status === "disconnected" || status === "unauthorized") {
+          overlay.clear();
+          coWorkBar?.hide?.();
+        }
       },
     });
     const overlay = createOverlay(document.getElementById("overlay-root"));
@@ -33,7 +38,8 @@
       document.getElementById("overlay-root"),
       event => client.sendEvent(event),
     );
-    window.__OPENDIVE_OVERLAY__ = { client, ...overlay, circleAsk };
+    const coWorkBar = window.OpenDiveCoWorkBar?.create(document.getElementById("overlay-root"));
+    window.__OPENDIVE_OVERLAY__ = { client, ...overlay, circleAsk, coWorkBar };
     window.__TAURI__?.event?.listen("sidecar-restarted", () => {
       client.reconnectNow();
     });
@@ -43,6 +49,7 @@
     });
     window.__TAURI__?.event?.listen("hud-escape", () => {
       circleAsk?.cancel();
+      coWorkBar?.hide?.();
       overlay.clear("circle-ask-callout");
     });
     void client.start();

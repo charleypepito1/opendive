@@ -283,6 +283,13 @@ def run_live_agent_controlled(
     superseded = daemon.fsm.state != DaemonState.IDLE or daemon._active_task_id not in {None, resolved_id} or daemon._suppress_abort_task_id == resolved_id
     if not (res.status == "aborted" and superseded):
         evt_status: Literal["ok", "cancelled", "rejected", "error"] = "ok" if res.status in {"ok", "dry_run"} else ("cancelled" if res.status == "aborted" else ("rejected" if res.status == "blocked" else "error"))
+        cowork = getattr(daemon, "active_cowork", None)
+        if cowork is not None and (cowork.user_region is not None or cowork.draft_only):
+            if evt_status == "ok":
+                verified_detail = "Draft saved" if cowork.draft_only else "Done"
+                daemon._emit(ev.StatusUpdateEvent(phase="cowork_verified", detail=verified_detail))
+            else:
+                daemon._emit(ev.StatusUpdateEvent(phase="cowork_end", detail=""))
         daemon._emit(ev.ActionResultEvent(action_id=resolved_id, status=evt_status, message=res.message, tier=res.tier, latency_ms=max(0.0, total_ms), model_calls=res.model_calls))
         daemon.recent_actions.append(res.message)
     out_status: Literal["executed", "rejected", "aborted"] = "executed" if res.status in {"ok", "dry_run"} else ("aborted" if res.status == "aborted" else "rejected")
