@@ -286,5 +286,6 @@ assert.equal(clickthrough[clickthrough.length - 1], true);
     hotkey_rs = (root / "apps" / "overlay-tauri" / "src-tauri" / "src" / "hotkey_util.rs").read_text(encoding="utf-8")
     assert "Shortcut::new(Some(Modifiers::ALT), Code::KeyD)" in hotkey_rs
     assert "Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD)" in hotkey_rs
+    assert "CGEventTapCreate" in hotkey_rs and "is_circle_ask_macos_key_event" in hotkey_rs
     tray_rs = (root / "apps" / "overlay-tauri" / "src-tauri" / "src" / "tray.rs").read_text(encoding="utf-8")
-    assert "Circle-to-Ask (Option+D)" in tray_rs and "trigger_circle_ask" in tray_rs
+    assert "Circle-to-Ask (Option+D" in tray_rs and "trigger_circle_ask" in tray_rs

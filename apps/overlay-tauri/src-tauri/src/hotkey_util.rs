@@ -4,6 +4,9 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::Instant;
 
 use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -12,6 +15,30 @@ use crate::panel_macos::{set_overlay_panel_clickthrough, HUD_PILL_LABEL, OVERLAY
 
 /// Tauri event emitted to `overlay-canvas` on Option+D (macOS) / Alt+D (Windows/Linux).
 pub const CIRCLE_ASK_EVENT: &str = "circle-ask-trigger";
+
+const CIRCLE_TRIGGER_DEBOUNCE_MS: u64 = 250;
+static START_EPOCH: OnceLock<Instant> = OnceLock::new();
+static LAST_CIRCLE_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
+
+fn monotonic_ms() -> u64 {
+    let start = START_EPOCH.get_or_init(Instant::now);
+    start.elapsed().as_millis().min(u64::MAX as u128) as u64 + 1
+}
+
+pub(crate) fn should_accept_circle_trigger_ms(now_ms: u64, prev_ms: u64) -> bool {
+    prev_ms == 0 || now_ms.saturating_sub(prev_ms) >= CIRCLE_TRIGGER_DEBOUNCE_MS
+}
+
+fn claim_circle_trigger_slot() -> bool {
+    let now = monotonic_ms();
+    let prev = LAST_CIRCLE_TRIGGER_MS.load(Ordering::SeqCst);
+    if !should_accept_circle_trigger_ms(now, prev) {
+        return false;
+    }
+    LAST_CIRCLE_TRIGGER_MS
+        .compare_exchange(prev, now, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+}
 
 fn overlay_diag_log(msg: &str, truncate: bool) {
     eprintln!("[opendive-overlay] {}", msg);
@@ -52,8 +79,12 @@ pub(crate) fn set_overlay_canvas_clickthrough<R: Runtime>(app: &AppHandle<R>, ig
     Ok(())
 }
 
-pub(crate) fn trigger_circle_ask<R: Runtime>(app: &AppHandle<R>) {
-    overlay_diag_log("circle-ask triggered", false);
+pub(crate) fn trigger_circle_ask_from<R: Runtime>(app: &AppHandle<R>, source: &str) {
+    if !claim_circle_trigger_slot() {
+        overlay_diag_log(&format!("circle-ask duplicate ignored ({})", source), false);
+        return;
+    }
+    overlay_diag_log(&format!("circle-ask triggered ({})", source), false);
     if let Err(err) = set_overlay_canvas_clickthrough(app, false) {
         overlay_diag_log(&format!("circle-ask clickthrough disable error: {}", err), false);
     }
@@ -62,38 +93,248 @@ pub(crate) fn trigger_circle_ask<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+pub(crate) fn trigger_circle_ask<R: Runtime>(app: &AppHandle<R>) {
+    trigger_circle_ask_from(app, "tray_or_direct");
+}
+
+pub(crate) fn is_circle_ask_macos_key_event(keycode: i64, flags: u64, autorepeat: i64) -> bool {
+    const KVK_ANSI_D: i64 = 2;
+    const FLAG_SHIFT: u64 = 0x0002_0000;
+    const FLAG_CONTROL: u64 = 0x0004_0000;
+    const FLAG_OPTION: u64 = 0x0008_0000;
+    const FLAG_COMMAND: u64 = 0x0010_0000;
+    const MOD_MASK: u64 = FLAG_SHIFT | FLAG_CONTROL | FLAG_OPTION | FLAG_COMMAND;
+
+    if keycode != KVK_ANSI_D || autorepeat != 0 {
+        return false;
+    }
+    let mods = flags & MOD_MASK;
+    mods == FLAG_OPTION || mods == (FLAG_CONTROL | FLAG_OPTION)
+}
+
+#[cfg(target_os = "macos")]
+mod macos_circle_tap {
+    use std::ffi::c_void;
+    use std::ptr;
+    use std::time::Duration;
+
+    use tauri::AppHandle;
+
+    use super::{is_circle_ask_macos_key_event, overlay_diag_log, trigger_circle_ask_from};
+
+    const K_CG_SESSION_EVENT_TAP: u32 = 1;
+    const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
+    const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
+    const K_CG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
+    const K_CG_EVENT_KEY_DOWN: u32 = 10;
+    const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
+    const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
+    const K_CG_KEYBOARD_EVENT_AUTOREPEAT: u32 = 8;
+    const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+
+    type CGEventTapProxy = *mut c_void;
+    type CGEventRef = *mut c_void;
+    type CFMachPortRef = *mut c_void;
+    type CFRunLoopSourceRef = *mut c_void;
+    type CFRunLoopRef = *mut c_void;
+    type CFStringRef = *const c_void;
+    type CGEventTapCallBack = unsafe extern "C" fn(
+        proxy: CGEventTapProxy,
+        ev_type: u32,
+        event: CGEventRef,
+        user_info: *mut c_void,
+    ) -> CGEventRef;
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn AXIsProcessTrusted() -> bool;
+    }
+    #[link(name = "Carbon", kind = "framework")]
+    extern "C" {
+        fn IsSecureEventInputEnabled() -> bool;
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGPreflightListenEventAccess() -> bool;
+        fn CGEventTapCreate(
+            tap: u32,
+            place: u32,
+            options: u32,
+            events_of_interest: u64,
+            callback: CGEventTapCallBack,
+            user_info: *mut c_void,
+        ) -> CFMachPortRef;
+        fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+        fn CGEventGetFlags(event: CGEventRef) -> u64;
+        fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFRunLoopCommonModes: CFStringRef;
+        fn CFMachPortCreateRunLoopSource(
+            allocator: *const c_void,
+            port: CFMachPortRef,
+            order: isize,
+        ) -> CFRunLoopSourceRef;
+        fn CFRunLoopGetCurrent() -> CFRunLoopRef;
+        fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
+        fn CFRunLoopRun();
+        fn CFRelease(cf: *const c_void);
+    }
+
+    struct TapContext {
+        app: AppHandle,
+        tap_port: CFMachPortRef,
+        swallow: bool,
+    }
+
+    unsafe extern "C" fn circle_tap_callback(
+        _proxy: CGEventTapProxy,
+        ev_type: u32,
+        event: CGEventRef,
+        user_info: *mut c_void,
+    ) -> CGEventRef {
+        if user_info.is_null() {
+            return event;
+        }
+        let ctx = &*(user_info as *const TapContext);
+        if ev_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT || ev_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT {
+            if !ctx.tap_port.is_null() {
+                CGEventTapEnable(ctx.tap_port, true);
+            }
+            return event;
+        }
+        if ev_type != K_CG_EVENT_KEY_DOWN || event.is_null() {
+            return event;
+        }
+        let keycode = CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE);
+        let autorepeat = CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_AUTOREPEAT);
+        let flags = CGEventGetFlags(event);
+        if is_circle_ask_macos_key_event(keycode, flags, autorepeat) {
+            let app = ctx.app.clone();
+            let src = if ctx.swallow { "macos_cgeventtap_active" } else { "macos_cgeventtap_listen" };
+            std::thread::spawn(move || trigger_circle_ask_from(&app, src));
+            if ctx.swallow {
+                return ptr::null_mut();
+            }
+        }
+        event
+    }
+
+    pub(super) fn spawn_option_d_tap(app: &AppHandle) {
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            let (ax, input_mon, sec_in) = unsafe {
+                (AXIsProcessTrusted(), CGPreflightListenEventAccess(), IsSecureEventInputEnabled())
+            };
+            overlay_diag_log(
+                &format!("macos hotkey diag: ax_trusted={} input_monitoring={} secure_input={}", ax, input_mon, sec_in),
+                false,
+            );
+            let mask = 1u64 << K_CG_EVENT_KEY_DOWN;
+            let mut logged_denied = false;
+            loop {
+                let ctx_box = Box::new(TapContext { app: handle.clone(), tap_port: ptr::null_mut(), swallow: true });
+                let ctx_ptr = Box::into_raw(ctx_box);
+                let mut port = unsafe {
+                    CGEventTapCreate(
+                        K_CG_SESSION_EVENT_TAP,
+                        K_CG_HEAD_INSERT_EVENT_TAP,
+                        K_CG_EVENT_TAP_OPTION_DEFAULT,
+                        mask,
+                        circle_tap_callback,
+                        ctx_ptr as *mut c_void,
+                    )
+                };
+                if port.is_null() {
+                    unsafe { (*ctx_ptr).swallow = false; }
+                    port = unsafe {
+                        CGEventTapCreate(
+                            K_CG_SESSION_EVENT_TAP,
+                            K_CG_HEAD_INSERT_EVENT_TAP,
+                            K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
+                            mask,
+                            circle_tap_callback,
+                            ctx_ptr as *mut c_void,
+                        )
+                    };
+                }
+                if port.is_null() {
+                    unsafe { drop(Box::from_raw(ctx_ptr)); }
+                    if !logged_denied {
+                        overlay_diag_log(
+                            "circle-ask macos CGEventTap unavailable (grant Accessibility or Input Monitoring; Ctrl+Option+D / Ctrl+Shift+D Carbon chords active)",
+                            false,
+                        );
+                        logged_denied = true;
+                    }
+                    std::thread::sleep(Duration::from_secs(5));
+                    continue;
+                }
+                unsafe {
+                    (*ctx_ptr).tap_port = port;
+                    let mode = if (*ctx_ptr).swallow { "active (swallows key)" } else { "listen_only" };
+                    overlay_diag_log(&format!("circle-ask macos CGEventTap attached: {} for Option+D", mode), false);
+                    let source = CFMachPortCreateRunLoopSource(ptr::null(), port, 0);
+                    if !source.is_null() {
+                        let rl = CFRunLoopGetCurrent();
+                        CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
+                        CGEventTapEnable(port, true);
+                        CFRunLoopRun();
+                        CFRelease(source as *const c_void);
+                    }
+                    CFRelease(port as *const c_void);
+                    drop(Box::from_raw(ctx_ptr));
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        });
+    }
+}
+
 pub(crate) fn register_circle_ask_hotkey(app: &AppHandle) -> Result<(), String> {
     let primary = Shortcut::new(Some(Modifiers::ALT), Code::KeyD);
     let primary_res = app.global_shortcut().on_shortcut(primary, |handle, _sc, ev| {
         if matches!(ev.state, ShortcutState::Pressed) {
-            trigger_circle_ask(handle);
+            trigger_circle_ask_from(handle, "carbon_option_d");
         }
     });
-    // Also bind Ctrl+Option+D (macOS) / Ctrl+Alt+D as a diacritic-safe secondary chord.
+    // Control-modified Carbon chords bypass macOS 15+/26 Option-only letter restriction and Secure Input.
     let secondary = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD);
     let secondary_res = app.global_shortcut().on_shortcut(secondary, |handle, _sc, ev| {
         if matches!(ev.state, ShortcutState::Pressed) {
-            trigger_circle_ask(handle);
+            trigger_circle_ask_from(handle, "carbon_ctrl_option_d");
         }
     });
-    match (primary_res, secondary_res) {
-        (Ok(()), Ok(())) => {
-            overlay_diag_log("circle-ask hotkeys registered: Option+D and Ctrl+Option+D (Alt+D / Ctrl+Alt+D)", true);
-            Ok(())
+    let tertiary = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyD);
+    let tertiary_res = app.global_shortcut().on_shortcut(tertiary, |handle, _sc, ev| {
+        if matches!(ev.state, ShortcutState::Pressed) {
+            trigger_circle_ask_from(handle, "carbon_ctrl_shift_d");
         }
-        (Ok(()), Err(sec_err)) => {
-            overlay_diag_log(&format!("circle-ask hotkey registered: Option+D/Alt+D (secondary skipped: {})", sec_err), true);
-            Ok(())
-        }
-        (Err(prim_err), Ok(())) => {
-            overlay_diag_log(&format!("circle-ask primary Option+D/Alt+D conflict ({}); Ctrl+Option+D/Ctrl+Alt+D active", prim_err), true);
-            Ok(())
-        }
-        (Err(prim_err), Err(sec_err)) => {
-            let msg = format!("circle-ask hotkey conflict (primary: {}; secondary: {})", prim_err, sec_err);
-            overlay_diag_log(&msg, true);
-            Err(msg)
-        }
+    });
+
+    let summary = format!(
+        "circle-ask hotkeys: Option+D={} Ctrl+Option+D={} Ctrl+Shift+D={}",
+        if primary_res.is_ok() { "ok" } else { "err" },
+        if secondary_res.is_ok() { "ok" } else { "err" },
+        if tertiary_res.is_ok() { "ok" } else { "err" },
+    );
+    overlay_diag_log(&summary, true);
+
+    #[cfg(target_os = "macos")]
+    macos_circle_tap::spawn_option_d_tap(app);
+
+    if primary_res.is_ok() || secondary_res.is_ok() || tertiary_res.is_ok() {
+        Ok(())
+    } else {
+        let msg = format!(
+            "circle-ask hotkey conflict (Option+D: {:?}; Ctrl+Option+D: {:?}; Ctrl+Shift+D: {:?})",
+            primary_res.err(),
+            secondary_res.err(),
+            tertiary_res.err()
+        );
+        overlay_diag_log(&msg, false);
+        Err(msg)
     }
 }
 
@@ -127,5 +368,36 @@ pub(crate) fn parse_key_code(token: &str) -> Option<Code> {
         "f5" => Some(Code::F5), "f6" => Some(Code::F6), "f7" => Some(Code::F7), "f8" => Some(Code::F8),
         "f9" => Some(Code::F9), "f10" => Some(Code::F10), "f11" => Some(Code::F11), "f12" => Some(Code::F12),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn circle_ask_macos_key_matcher_accepts_option_d_and_rejects_noise() {
+        const SHIFT: u64 = 0x0002_0000;
+        const CTRL: u64 = 0x0004_0000;
+        const OPT: u64 = 0x0008_0000;
+        const CMD: u64 = 0x0010_0000;
+        const CAPS_AND_FN: u64 = 0x0081_0000;
+
+        assert!(is_circle_ask_macos_key_event(2, OPT, 0));
+        assert!(is_circle_ask_macos_key_event(2, OPT | CAPS_AND_FN, 0));
+        assert!(is_circle_ask_macos_key_event(2, CTRL | OPT, 0));
+        assert!(!is_circle_ask_macos_key_event(2, OPT, 1));
+        assert!(!is_circle_ask_macos_key_event(2, 0, 0));
+        assert!(!is_circle_ask_macos_key_event(2, CMD | OPT, 0));
+        assert!(!is_circle_ask_macos_key_event(2, SHIFT | OPT, 0));
+        assert!(!is_circle_ask_macos_key_event(0, OPT, 0));
+    }
+
+    #[test]
+    fn circle_trigger_debounce_blocks_duplicate_events_from_dual_backends() {
+        assert!(should_accept_circle_trigger_ms(100, 0));
+        assert!(!should_accept_circle_trigger_ms(150, 100));
+        assert!(!should_accept_circle_trigger_ms(349, 100));
+        assert!(should_accept_circle_trigger_ms(350, 100));
     }
 }
