@@ -252,3 +252,72 @@ async def test_executor_uses_text_only_delta_on_step2_with_saved_state(monkeypat
     assert seen_calls[0][0] is True  # Step 1 sent image
     assert seen_calls[1][0] is False  # Step 2 ran zero-image text_only!
     assert any("[LIVE STATE: Game active; move=1]" in h for h in seen_calls[1][1])
+
+
+def test_full_board_guard_and_compact_history() -> None:
+    from opendive_daemon.stateful_vision import compact_visual_history
+
+    bounds = ScreenRect(x=0.0, y=0.0, width=1000.0, height=800.0)
+    f0 = Image.new("RGB", (1000, 800), (20, 20, 20))
+    f1 = f0.copy()
+    for x in range(360, 440):
+        for y in range(260, 340):
+            f1.putpixel((x, y), (220, 180, 40))
+
+    ws = WorldStateTracker()
+    ws.commit_observation(
+        mode="full", active_app="Brave Browser", active_url="https://www.chess.com/play",
+        window_bounds=bounds, curr_snap=None, curr_frame=f0, transform=None,
+    )
+    ws.note_action_outcome(changed=True, action_kind="drag")
+    # After a drag or when allow_roi=False (board games), keep full board view instead of tiny 1-square ROI.
+    mode_drag, box_drag = ws.decide_mode(
+        step_idx=2, active_app="Brave Browser", active_url="https://www.chess.com/play",
+        window_bounds=bounds, curr_snap=None, delta_count=0, curr_frame=f1, allow_roi=True,
+    )
+    assert mode_drag == "full" and box_drag is None
+
+    ws.note_action_outcome(changed=True, action_kind="click")
+    mode_game, box_game = ws.decide_mode(
+        step_idx=2, active_app="Brave Browser", active_url="https://www.chess.com/play",
+        window_bounds=bounds, curr_snap=None, delta_count=0, curr_frame=f1, allow_roi=False,
+    )
+    assert mode_game == "full" and box_game is None
+
+    # compact_visual_history preserves [LIVE STATE] and [PLAN] headers while capping long action logs.
+    lines = ["[LIVE STATE: move 12]", "[PLAN: play chess]", *[f"Step {i}: Drag piece" for i in range(1, 16)]]
+    compacted = compact_visual_history(lines, max_recent=6)
+    assert compacted[0] == "[LIVE STATE: move 12]"
+    assert compacted[1] == "[PLAN: play chess]"
+    assert len(compacted) == 8 and compacted[-1] == "Step 15: Drag piece"
+
+
+@pytest.mark.asyncio
+async def test_executor_retries_once_on_transient_gemini_parse_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("opendive_daemon.visual_executor.restore_non_hud_focus", lambda: None)
+    bounds = ScreenRect(x=0.0, y=0.0, width=800.0, height=600.0)
+    attempts = [0]
+
+    class _FlakyOncePlanner:
+        supports_text_only_turns = True
+
+        async def plan_visual_step(self, _goal: str, **_kw: Any) -> VisualPlanOutcome:
+            attempts[0] += 1
+            if attempts[0] == 1:
+                raise RuntimeError("Vision planner response did not contain JSON: ")
+            return VisualPlanOutcome(
+                step=VisualPlanStep(action="done", text="Recovered after retry"),
+                provider="gemini", model="gemini-helium", latency_ms=10.0,
+            )
+
+    ex = VisualActionExecutor(
+        visual_planner=_FlakyOncePlanner(),  # type: ignore[arg-type]
+        config=OpenDiveConfig(),
+        capture_fn=lambda _r: _vt.CapturedWindow(image=Image.new("RGB", (800, 600), (15, 15, 15)), window_bounds=bounds, backend="test"),
+        action_runner=lambda _s, **_kw: (True, "ok"),
+        batch_delay_s=0.0,
+        step_delay_s=0.0,
+    )
+    res = await ex.run("play chess", ContextProbe(utterance="play chess", active_app="Brave Browser"), max_steps=3)
+    assert res.status == "ok" and "Recovered after retry" in res.message
+    assert attempts[0] == 2

@@ -130,6 +130,12 @@ async def run_streaming_or_batch_turn(
             ex.last_stream_stats = {"ttfa_ms": round(stats["ttfa_ms"], 1), "total_ms": round(total_ms, 1), "steps": float(stats["steps"])}
             return turn
 
+    def _is_retryable_planner_error(exc: Exception) -> bool:
+        if isinstance(exc, (PermissionError, asyncio.CancelledError)):
+            return False
+        low = str(exc).lower()
+        return not any(tok in low for tok in ("blindfold", "api key", "unauthorized", "invalid api", "permission"))
+
     try:
         outcome = await ex._plan_step(
             st.goal, frame_bytes=plan_frame, history=rendered_hist, active_app=live_app,
@@ -138,7 +144,21 @@ async def run_streaming_or_batch_turn(
             state_delta_text=state_delta_text,
         )
     except Exception as exc:
-        return AgentRunResult(status="error", message=format_friendly_error(scrub_secrets(f"Visual planner failed: {exc}")), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=st.history)
+        aborted = bool(st.abort_check is not None and st.abort_check())
+        if aborted or not _is_retryable_planner_error(exc):
+            return AgentRunResult(status="error", message=format_friendly_error(scrub_secrets(f"Visual planner failed: {exc}")), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=st.history)
+        _ve_log_diag(f"visual_step: step={step_idx} retry=1 reason={type(exc).__name__}")
+        await asyncio.sleep(0.35)
+        try:
+            retry_frame = frame_bytes if frame_bytes else plan_frame
+            outcome = await ex._plan_step(
+                st.goal, frame_bytes=retry_frame, history=rendered_hist, active_app=live_app,
+                image_mime=image_mime, transform=transform, temporal_frames=None,
+                media_resolution=media_res, browser_tab=live_tab, prefer_escalation=True,
+                state_delta_text=state_delta_text,
+            )
+        except Exception as retry_exc:
+            return AgentRunResult(status="error", message=format_friendly_error(scrub_secrets(f"Visual planner failed: {retry_exc}")), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=st.history)
     inf_ms = (time.perf_counter() - t_inf0) * 1000.0
     batch = outcome.steps if outcome.steps else (outcome.step,)
     if batch[0].plan or batch[0].plan_step is not None:

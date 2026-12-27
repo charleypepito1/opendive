@@ -379,10 +379,12 @@ class VisualActionExecutor:
                 )
                 curr_snap = self.desktop_gbuffer.snapshot() if self.desktop_gbuffer is not None else None
                 delta_text, delta_count = _sv.build_gbuffer_delta_text(st.world_state.prev_gbuffer_snap, curr_snap, transform=st.world_state.prev_transform)
+                from opendive_daemon.fastpath_guards import is_interactive_game_goal
                 obs_mode, roi_box = st.world_state.decide_mode(
                     step_idx=step_idx, active_app=live_app or "", active_url=live_tab[1] or probe.active_url or "",
                     window_bounds=captured.window_bounds, curr_snap=curr_snap, delta_count=delta_count,
                     curr_frame=base_img, prefer_escalation=(consecutive_pivots > 0 or brain_state.veto_pending_action),
+                    allow_roi=not is_interactive_game_goal(goal),
                 )
                 if obs_mode == "text_only" and not bool(getattr(self.visual_planner, "supports_text_only_turns", False)):
                     obs_mode = "full"
@@ -412,6 +414,7 @@ class VisualActionExecutor:
                 rendered_hist = plan_tracker.inject_into_history(step_ledger.render_history(history), working_memory=working_memory)
                 if (state_banner := st.world_state.build_state_banner()) is not None:
                     rendered_hist = [state_banner, *rendered_hist]
+                rendered_hist = _sv.compact_visual_history(rendered_hist)
                 turn_or_err = await _vst.run_streaming_or_batch_turn(
                     self, st, step_idx=step_idx, base_img=base_img,
                     captured_bounds=captured.window_bounds, transform=transform,
@@ -434,14 +437,15 @@ class VisualActionExecutor:
                 if turn.settled_capture is not None:
                     carried_capture = turn.settled_capture
                 elif self.step_delay_s > 0 and step_idx < max_steps and not turn.pivot_blocked:
-                    if st.world_state.expect_external_response and turn.acted_mutating:
-                        ref_img = turn.post_action_img or st.world_state.prev_frame or base_img
+                    if (st.world_state.expect_external_response or turn.acted_drag) and turn.acted_mutating:
+                        # Let our own piece-drop/click animation finish BEFORE capturing the Change-Wait baseline.
+                        await asyncio.sleep(max(self.step_delay_s, 0.45 if turn.acted_drag else 0.22))
+                        ref_cap, ref_img = self._capture_screen()
                         cw_ok, _, cw_cap, cw_img = await _sv.wait_for_screen_response(
-                            ref_img, self._capture_screen, max_wait_s=1.8, abort_check=abort_check,
+                            ref_img, self._capture_screen, max_wait_s=2.4 if turn.acted_drag else 1.8, abort_check=abort_check,
                         )
                         st.world_state.note_change_wait_result(changed=cw_ok)
-                        if cw_cap is not None and cw_img is not None:
-                            carried_capture = (cw_cap, cw_img)
+                        carried_capture = (cw_cap, cw_img) if (cw_cap is not None and cw_img is not None) else (ref_cap, ref_img)
                     else:
                         settle = max(self.step_delay_s, 0.25) if turn.post_url_settle else (max(self.step_delay_s, 0.32) if st.prev_nav_action else (max(self.step_delay_s, 0.18) if turn.post_click_settle else self.step_delay_s))
                         await asyncio.sleep(settle)

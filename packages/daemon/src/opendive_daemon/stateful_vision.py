@@ -225,6 +225,7 @@ class WorldStateTracker:
         self.text_only_streak: int = 0
         self.last_step_failed_or_missed: bool = False
         self.last_step_was_action: bool = False
+        self.last_action_kind: str = ""
         self.churn_governor: TileChurnGovernor = TileChurnGovernor()
 
     def clear(self) -> None:
@@ -242,6 +243,7 @@ class WorldStateTracker:
         self.text_only_streak = 0
         self.last_step_failed_or_missed = False
         self.last_step_was_action = False
+        self.last_action_kind = ""
         self.churn_governor.reset()
 
     def record_step_hints(self, state_summary: str = "", next_obs: str = "auto") -> None:
@@ -251,9 +253,11 @@ class WorldStateTracker:
         if next_obs in {"auto", "text_only", "roi", "full"}:
             self.next_obs_hint = next_obs  # type: ignore[assignment]
 
-    def note_action_outcome(self, *, changed: bool, nav_shift: bool = False) -> None:
+    def note_action_outcome(self, *, changed: bool, nav_shift: bool = False, action_kind: str = "") -> None:
         self.last_step_was_action = True
         self.last_step_failed_or_missed = not changed
+        if action_kind:
+            self.last_action_kind = action_kind
         if nav_shift:
             self.next_obs_hint = "full"
 
@@ -288,6 +292,7 @@ class WorldStateTracker:
         delta_count: int,
         curr_frame: Image.Image,
         prefer_escalation: bool = False,
+        allow_roi: bool = True,
     ) -> tuple[ObservationMode, tuple[int, int, int, int] | None]:
         """Choose ``text_only``, localized ``roi``, or ``full`` observation for this turn."""
         origin = _url_origin(active_url)
@@ -313,6 +318,8 @@ class WorldStateTracker:
         if can_text:
             return ("text_only", None)
 
+        if not allow_roi or self.last_action_kind == "drag":
+            return ("full", None)
         roi_box = compute_changed_roi_box(self.prev_frame, curr_frame, churn_governor=self.churn_governor)
         if roi_box is not None and self.next_obs_hint in {"auto", "roi"}:
             return ("roi", roi_box)
@@ -343,6 +350,22 @@ class WorldStateTracker:
             self.churn_governor.update(_frame_sig_32(curr_frame), screen_size=curr_frame.size)
 
 
+def compact_visual_history(lines: list[str], *, max_recent: int = 6) -> list[str]:
+    """Keep leading state/plan headers plus the latest ``max_recent`` action lines so prompts stay fast."""
+    if len(lines) <= max_recent + 2:
+        return lines
+    headers: list[str] = []
+    body: list[str] = []
+    for line in lines:
+        if line.startswith(("[LIVE STATE:", "[PLAN", "[MEMORY", "[GOAL", "[WORKING MEMORY")):
+            headers.append(line)
+        else:
+            body.append(line)
+    if len(body) <= max_recent:
+        return headers + body
+    return headers + body[-max_recent:]
+
+
 __all__ = [
     "MAX_STATE_SUMMARY_CHARS",
     "MAX_TEXT_ONLY_STREAK",
@@ -350,6 +373,7 @@ __all__ = [
     "ObservationMode",
     "WorldStateTracker",
     "build_gbuffer_delta_text",
+    "compact_visual_history",
     "compute_changed_roi_box",
     "prepare_roi_observation",
     "wait_for_screen_response",

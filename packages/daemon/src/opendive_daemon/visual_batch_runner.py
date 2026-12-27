@@ -116,6 +116,7 @@ class BatchTurnOutcome:
     step_pre_app: str = ""
     step_may_shift: bool = False
     acted_mutating: bool = False
+    acted_drag: bool = False
     post_action_img: Image.Image | None = None
     settled_capture: tuple[_vt.CapturedWindow, Image.Image] | None = None
 
@@ -420,8 +421,9 @@ async def execute_visual_batch(
             last_batch_click_xy = logical_xy
         out.post_url_settle = out.post_url_settle or (step.action == "open_url")
         out.acted_mutating = True
-        out.post_action_img = cur_img
+        out.acted_drag = out.acted_drag or (step.action == "drag")
+        out.post_action_img = cur_img if should_verify_step_action(step, st.goal, has_trailing_done) else None
         st.prev_nav_action = st.prev_nav_action or (step.action in _NAV_ACTIONS)
-        st.world_state.note_action_outcome(changed=step_changed or app_shifted, nav_shift=st.prev_nav_action)
+        st.world_state.note_action_outcome(changed=step_changed or app_shifted, nav_shift=st.prev_nav_action, action_kind=step.action)
         b_idx += 1
     return out
