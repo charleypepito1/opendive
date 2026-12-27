@@ -1,6 +1,6 @@
 [project]
 name = "opendive"
-version = "1.1.0"
+version = "1.1.1"
 description = "Event-driven, near-zero-cost open-source desktop voice, gesture, and text computer-use agent."
 readme = "README.md"
 license = { text = "Apache-2.0" }

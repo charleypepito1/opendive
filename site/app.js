@@ -176,6 +176,34 @@ function drawSignal() {
 }
 new ResizeObserver(drawSignal).observe(canvas);
 
+const proofViews = {
+  product: {
+    src: './assets/proof_real_product.png',
+    alt: 'Real OpenDive desktop UI screenshots: floating voice orb, Precision Rail RED approval gate, and local Writing Voice settings',
+    cap: 'Real Tauri v2 desktop screenshots from OpenDive v1.1.1: non-focus-stealing voice orb, Precision Rail RED approval card, and local Writing Voice workbench.'
+  },
+  benchmark: {
+    src: './assets/proof_sse_benchmark.png',
+    alt: 'Live Gemini Helium 4-step benchmark on Apple M1 8 GB showing 2,193 ms SSE TTFA vs 3,247 ms full batch wait and 0.39 ms Learn-Once replay',
+    cap: 'Live Gemini Helium 4-step benchmark on a base 2020 Mac M1 (8 GB, 0 GPUs): Step 1 fires 1,054 ms (32.5%) sooner over SSE, and repeat runs replay in 0.39 ms for $0.'
+  },
+  architecture: {
+    src: './assets/proof_architecture_m1.png',
+    alt: 'OpenDive 4-tier direct-first execution cascade and hardware comparison showing 8 GB M1 0-GPU footprint vs multi-H200 clusters',
+    cap: '4-tier direct-first execution: OS accessibility trees and browser DOM first, streaming single-frame vision only when needed. Built for an old 8 GB M1 Mac; faster hardware scales even further.'
+  }
+};
+for (const button of all('[data-proof]')) {
+  button.onclick = () => {
+    const view = proofViews[button.dataset.proof];
+    if (!view) return;
+    all('[data-proof]').forEach(b => b.setAttribute('aria-pressed', b === button));
+    $('#proof-img').src = view.src;
+    $('#proof-img').alt = view.alt;
+    $('#proof-cap').textContent = view.cap;
+  };
+}
+
 if (location.protocol !== 'file:') {
   fetch('./assets/promo.mp4', {method: 'HEAD'}).then(response => {
     if (!response.ok || !response.headers.get('content-type')?.startsWith('video/')) return;
