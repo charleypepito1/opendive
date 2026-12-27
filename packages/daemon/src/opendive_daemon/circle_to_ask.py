@@ -20,7 +20,7 @@ from opendive_protocol.actions import ContextProbe
 from opendive_protocol.config import OpenDiveConfig, SafetyConfig
 
 _CONTEXT_PAD_PX = 72
-_CALLOUT_MAX_CHARS = 180
+_CALLOUT_MAX_CHARS = 240
 _CALLOUT_TTL_MS = 10000
 
 
@@ -75,6 +75,7 @@ async def handle_circle_ask(
     safety_cfg: SafetyConfig | None = None,
     capture_screen_png: Callable[[], bytes | None] | None = None,
     qa_engine: ScreenQaEngine | None = None,
+    win_native_rpc: Any | None = None,
     screen_size: tuple[float, float] | None = None,
     emit: Callable[[ev.ServerEvent], Any] | None = None,
 ) -> ev.QaAnswerEvent:
@@ -101,41 +102,71 @@ async def handle_circle_ask(
         "Explain what it does in 1-2 short, direct sentences.]"
     )
 
+    def _capture_full_png() -> bytes:
+        raw = capture_screen_png() if capture_screen_png is not None else None
+        if raw:
+            return raw
+        from opendive_daemon.agent_backends import capture_active_window_ram
+        from opendive_daemon.speculative_capture import capture_via_win_rpc
+
+        cap = (capture_via_win_rpc(win_native_rpc, config) if (win_native_rpc is not None and config is not None) else None) or capture_active_window_ram(None)
+        buf = io.BytesIO()
+        cap.image.save(buf, format="PNG")
+        return buf.getvalue()
+
     engine = qa_engine
-    if engine is None and config is not None:
-        from opendive_daemon.agent_backends import (
-            _resolve_vlm_for_config,
-            call_text_or_vision_qa,
-            capture_active_window_ram,
-        )
+    has_engine_vision = engine is not None and engine.vision_llm is not None
+    try:
+        if not has_engine_vision and config is not None:
+            from opendive_daemon.agent_backends import (
+                _resolve_vlm_for_config,
+                call_text_or_vision_qa,
+            )
 
-        vlm = _resolve_vlm_for_config(config)
-        if vlm is not None:
-            _, model, url, key, wire = vlm
+            vlm = _resolve_vlm_for_config(config)
+            if vlm is not None:
+                _, model, url, key, wire = vlm
 
-            async def _live_vision(q: str, png_bytes: bytes) -> str:
-                return await call_text_or_vision_qa(
-                    system_prompt="Explain the UI button highlighted by the amber circle in 1-2 short, direct sentences.",
-                    user_prompt=q,
-                    url=url,
-                    model=model,
-                    api_key=key,
-                    wire_format=wire,
-                    png_bytes=png_bytes,
-                    media_resolution="high",
+                async def _live_vision(q: str, png_bytes: bytes) -> str:
+                    return await call_text_or_vision_qa(
+                        system_prompt="Explain the UI button highlighted by the amber circle in 1-2 short, direct sentences.",
+                        user_prompt=q,
+                        url=url,
+                        model=model,
+                        api_key=key,
+                        wire_format=wire,
+                        png_bytes=png_bytes,
+                        media_resolution="high",
+                    )
+
+                def _live_capture(_p: ContextProbe) -> bytes:
+                    return crop_circled_region(_capture_full_png(), event.bounds, screen_size=screen_size)
+
+                engine = ScreenQaEngine(safety_cfg=cfg, capture_provider=_live_capture, vision_llm=_live_vision)
+                ans = await engine.answer(prompt, probe, prefer_vision=True)
+            else:
+                ans = ev.QaAnswerEvent(
+                    query=question,
+                    answer="Configure a vision model in Setup to inspect circled UI elements.",
+                    source="general",
+                    speaking_tts=False,
+                    citations=[],
                 )
+        elif has_engine_vision and engine is not None:
+            def _circled_capture(_probe: ContextProbe) -> bytes:
+                return crop_circled_region(_capture_full_png(), event.bounds, screen_size=screen_size)
 
-            def _live_capture(_p: ContextProbe) -> bytes:
-                raw = capture_screen_png() if capture_screen_png is not None else None
-                if not raw:
-                    cap = capture_active_window_ram(None)
-                    buf = io.BytesIO()
-                    cap.image.save(buf, format="PNG")
-                    raw = buf.getvalue()
-                return crop_circled_region(raw, event.bounds, screen_size=screen_size)
-
-            engine = ScreenQaEngine(safety_cfg=cfg, capture_provider=_live_capture, vision_llm=_live_vision)
-            ans = await engine.answer(prompt, probe, prefer_vision=True)
+            scoped_engine = ScreenQaEngine(
+                safety_cfg=engine.safety_cfg,
+                blindfold_cfg=engine.blindfold_cfg,
+                ax_provider=engine.ax_provider,
+                dom_provider=engine.dom_provider,
+                capture_provider=_circled_capture,
+                text_llm=engine.text_llm,
+                vision_llm=engine.vision_llm,
+                system_prompt=engine.system_prompt,
+            )
+            ans = await scoped_engine.answer(prompt, probe, prefer_vision=True)
         else:
             ans = ev.QaAnswerEvent(
                 query=question,
@@ -144,30 +175,12 @@ async def handle_circle_ask(
                 speaking_tts=False,
                 citations=[],
             )
-    elif engine is not None and capture_screen_png is not None:
-        def _circled_capture(_probe: ContextProbe) -> bytes:
-            raw = capture_screen_png()
-            if not raw:
-                return b""
-            return crop_circled_region(raw, event.bounds, screen_size=screen_size)
+    except Exception as exc:
+        from opendive_router.structured_router import scrub_secrets
 
-        scoped_engine = ScreenQaEngine(
-            safety_cfg=engine.safety_cfg,
-            blindfold_cfg=engine.blindfold_cfg,
-            ax_provider=engine.ax_provider,
-            dom_provider=engine.dom_provider,
-            capture_provider=_circled_capture,
-            text_llm=engine.text_llm,
-            vision_llm=engine.vision_llm,
-            system_prompt=engine.system_prompt,
-        )
-        ans = await scoped_engine.answer(prompt, probe, prefer_vision=True)
-    elif engine is not None:
-        ans = await engine.answer(prompt, probe, prefer_vision=True)
-    else:
         ans = ev.QaAnswerEvent(
             query=question,
-            answer="Configure a vision model in Setup to inspect circled UI elements.",
+            answer=scrub_secrets(f"Circle-to-Ask failed: {exc}"),
             source="general",
             speaking_tts=False,
             citations=[],

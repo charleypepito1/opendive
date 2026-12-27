@@ -3,20 +3,16 @@
 use std::env;
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-use crate::panel_macos::OVERLAY_CANVAS_LABEL;
+use crate::panel_macos::{set_overlay_panel_clickthrough, OVERLAY_CANVAS_LABEL};
 
 /// Tauri event emitted to `overlay-canvas` on Option+D (macOS) / Alt+D (Windows/Linux).
 pub const CIRCLE_ASK_EVENT: &str = "circle-ask-trigger";
 
 pub(crate) fn set_overlay_canvas_clickthrough(app: &AppHandle, ignore: bool) -> Result<(), String> {
-    if let Some(canvas) = app.get_webview_window(OVERLAY_CANVAS_LABEL) {
-        #[cfg(target_os = "windows")]
-        if !ignore { let _ = crate::panel_win::set_overlay_canvas_visible_win(app, true); }
-        canvas.set_ignore_cursor_events(ignore).map_err(|e| format!("overlay clickthrough failed: {}", e))?;
-    }
+    set_overlay_panel_clickthrough(app, ignore)?;
     let _ = crate::set_global_escape_dismiss(app, !ignore);
     Ok(())
 }

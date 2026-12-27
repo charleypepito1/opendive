@@ -1,6 +1,30 @@
-.overlay-window, .overlay-window *, .overlay-root, .overlay-root * {
+.overlay-window:not(.circle-ask-active),
+.overlay-window:not(.circle-ask-active) *,
+.overlay-root:not(.circle-ask-active),
+.overlay-root:not(.circle-ask-active) * {
   pointer-events: none !important;
   user-select: none;
+}
+
+.overlay-root.circle-ask-active,
+.overlay-root.circle-ask-active > svg {
+  cursor: crosshair;
+  background: rgba(12, 12, 12, 0.08);
+}
+
+.od-circle-hint {
+  position: fixed;
+  top: 44px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(12, 12, 12, 0.94);
+  border: 1px solid rgba(224, 163, 59, 0.48);
+  color: var(--tx);
+  font: 500 12.5px/1.2 -apple-system, BlinkMacSystemFont, sans-serif;
+  box-shadow: 0 10px 28px rgba(12, 12, 12, 0.5);
+  z-index: 4;
 }
 
 .overlay-root, .overlay-root > svg {
@@ -93,6 +117,25 @@
   border-left: 1px solid rgba(232, 230, 227, .24);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.od-callout[data-target-id="circle-ask-callout"] {
+  height: auto;
+  max-width: min(380px, 100% - 16px);
+  padding: 9px 12px;
+  align-items: flex-start;
+  white-space: normal;
+  line-height: 1.42;
+  border-color: rgba(224, 163, 59, 0.48);
+  box-shadow: 0 12px 32px rgba(12, 12, 12, 0.58);
+}
+
+.od-callout[data-target-id="circle-ask-callout"] code { display: none; }
+.od-callout[data-target-id="circle-ask-callout"] span {
+  padding-left: 0;
+  border-left: 0;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .od-pulse {

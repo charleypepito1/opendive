@@ -183,3 +183,8 @@ async def test_circle_to_ask_crops_emits_callout_and_respects_blindfold() -> Non
     assert "blindfold" in blocked.answer.lower()
     assert seen_crops == []
     assert not any(isinstance(e, ev.OverlayHighlightEvent) for e in emitted)
+
+    # Verify CSS scopes pointer-events:none via :not(.circle-ask-active) and wraps long circle callout labels.
+    css = (Path(__file__).resolve().parents[2] / "apps" / "overlay-tauri" / "ui" / "styles" / "overlay-canvas.css").read_text(encoding="utf-8")
+    assert ".overlay-root:not(.circle-ask-active)" in css and ".overlay-root.circle-ask-active" in css
+    assert '[data-target-id="circle-ask-callout"]' in css and "white-space: normal" in css

@@ -39,6 +39,7 @@
     });
     window.__TAURI__?.event?.listen("hud-escape", () => {
       circleAsk?.cancel();
+      overlay.clear("circle-ask-callout");
     });
     void client.start();
   </script>

@@ -154,6 +154,22 @@ mod macos {
         panel.set_ignores_mouse_events(enabled);
         Ok(())
     }
+
+    pub fn set_overlay_panel_clickthrough<R: Runtime>(app: &AppHandle<R>, ignore: bool) -> Result<(), String> {
+        let panel = app.get_webview_panel(OVERLAY_CANVAS_LABEL).map_err(|e| format!("overlay-canvas panel unavailable: {:?}", e))?;
+        if ignore {
+            panel.resign_key_window();
+            panel.set_ignores_mouse_events(true);
+            panel.order_front_regardless();
+        } else {
+            panel.set_ignores_mouse_events(false);
+            panel.show_and_make_key();
+        }
+        if let Some(win) = app.get_webview_window(OVERLAY_CANVAS_LABEL) {
+            let _ = win.set_ignore_cursor_events(ignore);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -215,6 +231,15 @@ mod fallback {
         let window = app.get_webview_window(HUD_PILL_LABEL).ok_or_else(|| format!("missing window '{}'", HUD_PILL_LABEL))?;
         window.set_ignore_cursor_events(enabled).map_err(|e| e.to_string())
     }
+
+    pub fn set_overlay_panel_clickthrough<R: Runtime>(app: &AppHandle<R>, ignore: bool) -> Result<(), String> {
+        let window = app.get_webview_window(super::OVERLAY_CANVAS_LABEL).ok_or_else(|| format!("missing window '{}'", super::OVERLAY_CANVAS_LABEL))?;
+        #[cfg(target_os = "windows")]
+        if !ignore { let _ = crate::panel_win::set_overlay_canvas_visible_win(app, true); }
+        window.set_ignore_cursor_events(ignore).map_err(|e| e.to_string())?;
+        if !ignore { let _ = window.show(); let _ = window.set_focus(); }
+        Ok(())
+    }
 }
 
 /// Convert `overlay-canvas` and `hud-pill` into non-activating fullscreen panels on macOS.
@@ -245,6 +270,12 @@ pub fn set_hud_panel_focus<R: Runtime>(app: &AppHandle<R>, focused: bool) -> Res
 pub fn set_hud_panel_clickthrough<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Result<(), String> {
     #[cfg(target_os = "macos")] { macos::set_hud_panel_clickthrough(app, enabled) }
     #[cfg(not(target_os = "macos"))] { fallback::set_hud_panel_clickthrough(app, enabled) }
+}
+
+/// Toggle mouse click-through on `overlay-canvas` for temporary Circle-to-Ask lasso capture.
+pub fn set_overlay_panel_clickthrough<R: Runtime>(app: &AppHandle<R>, ignore: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")] { macos::set_overlay_panel_clickthrough(app, ignore) }
+    #[cfg(not(target_os = "macos"))] { fallback::set_overlay_panel_clickthrough(app, ignore) }
 }
 
 /// Prompt macOS to register OpenDive in Accessibility, Screen Recording, and Input Monitoring.

@@ -412,13 +412,14 @@ async def run_ws_server_loop(
                 active_window_title=win.window_title if win is not None else "",
                 active_url=win.url if win is not None else "",
             )
-            qa_engine = getattr(daemon.agent_loop, "qa_engine", None) if daemon.agent_loop is not None else None
+            qa_engine = getattr(daemon.agent_loop, "_qa_engine", None) if daemon.agent_loop is not None else None
             await handle_circle_ask(
                 event,
                 probe=probe,
                 config=config,
                 safety_cfg=config.safety,
                 qa_engine=qa_engine,
+                win_native_rpc=win_rpc,
                 screen_size=_detect_screen_size(),
                 emit=_on_daemon_event,
             )

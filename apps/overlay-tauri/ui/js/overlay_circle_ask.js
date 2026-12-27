@@ -11,36 +11,42 @@
     let dragging = false;
     let points = [];
     let pathEl = null;
+    let hintEl = null;
 
     function cancel() {
       const wasActive = active;
       active = false;
       dragging = false;
       points = [];
-      if (pathEl) {
-        pathEl.remove();
-        pathEl = null;
-      }
-      root.style.pointerEvents = "";
-      root.style.cursor = "";
+      if (pathEl) { pathEl.remove(); pathEl = null; }
+      if (hintEl) { hintEl.remove(); hintEl = null; }
+      root.classList.remove("circle-ask-active");
+      global.document?.documentElement?.classList?.remove("circle-ask-active");
+      root.style.removeProperty("pointer-events");
       if (wasActive) setOverlayClickthrough(true);
     }
 
     function start(question = "What does this do?") {
       cancel();
       active = true;
-      root.style.pointerEvents = "auto";
-      root.style.cursor = "crosshair";
+      global.document?.documentElement?.classList?.add("circle-ask-active");
+      root.classList.add("circle-ask-active");
+      root.style.setProperty("pointer-events", "auto", "important");
       root.dataset.circleQuestion = question;
+      hintEl = document.createElement("div");
+      hintEl.className = "od-circle-hint";
+      hintEl.textContent = "Circle any button or icon to ask what it does · Esc to cancel";
+      root.appendChild(hintEl);
       setOverlayClickthrough(false);
     }
 
     root.addEventListener("pointerdown", (e) => {
       if (!active) return;
+      e.preventDefault();
       dragging = true;
       points = [[e.clientX, e.clientY]];
       pathEl = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      pathEl.setAttribute("fill", "rgba(255, 177, 52, 0.12)");
+      pathEl.setAttribute("fill", "rgba(255, 177, 52, 0.14)");
       pathEl.setAttribute("stroke", "#ffb134");
       pathEl.setAttribute("stroke-width", "2.5");
       pathEl.setAttribute("stroke-linecap", "round");
@@ -55,14 +61,14 @@
       pathEl.setAttribute("d", d);
     });
 
-    root.addEventListener("pointerup", () => {
+    function finishDrag() {
       if (!active || !dragging) return;
       const xs = points.map((p) => p[0]);
       const ys = points.map((p) => p[1]);
       const minX = Math.min(...xs);
       const minY = Math.min(...ys);
-      const width = Math.max(24, Math.max(...xs) - minX);
-      const height = Math.max(24, Math.max(...ys) - minY);
+      const width = Math.max(28, Math.max(...xs) - minX);
+      const height = Math.max(28, Math.max(...ys) - minY);
       const question = root.dataset.circleQuestion || "What does this do?";
       cancel();
       if (typeof sendEvent === "function") {
@@ -72,7 +78,10 @@
           question,
         });
       }
-    });
+    }
+
+    root.addEventListener("pointerup", finishDrag);
+    global.addEventListener("pointerup", finishDrag);
 
     global.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && active) cancel();
