@@ -14,8 +14,8 @@
   <meta name="twitter:title" content="OpenDive | Your computer, by voice.">
   <meta name="twitter:image" content="https://charleypepito1.github.io/opendive/assets/hero_banner.png">
   <link rel="icon" href="./assets/opendive-icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./styles.css">
-  <script defer src="./app.js"></script>
+  <link rel="stylesheet" href="./styles.css?v=gallery-2">
+  <script defer src="./app.js?v=gallery-2"></script>
 </head>
 <body id="top">
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -41,7 +41,7 @@
     <div class="wrap bar">
       <a class="brand" href="#top"><img src="./assets/opendive-icon.svg" width="36" height="36" alt="">OpenDive</a>
       <nav id="nav" aria-label="Main">
-        <a href="#film">Demo</a><a href="#benchmarks">Real product</a><a href="#how-it-works">How it works</a><a href="#privacy">Privacy</a><a href="#setup">Install</a>
+        <a href="#film">Demo</a><a href="#benchmarks">Product</a><a href="#how-it-works">How it works</a><a href="#privacy">Privacy</a><a href="#setup">Install</a>
       </nav>
       <div class="actions">
         <a class="button repo" href="https://github.com/charleypepito1/opendive" aria-label="GitHub"><svg><use href="#github"/></svg><span>GitHub</span></a>
@@ -114,28 +114,9 @@
 
     <video hidden id="promo-video" class="wrap" controls playsinline preload="none" poster="./assets/hero_banner.png" aria-label="OpenDive product film"></video>
     <section id="benchmarks" class="wrap section">
-      <dl class="metrics" aria-label="Performance on a 2020 M1 Mac">
-        <div>
-          <dt>0.39 ms</dt>
-          <dd><strong>Dispatch time</strong>Time to start a saved workflow locally.</dd>
-        </div>
-        <div>
-          <dt>0 calls</dt>
-          <dd><strong>Local replay</strong>Replay saved steps without another model call.</dd>
-        </div>
-        <div>
-          <dt>32.5%</dt>
-          <dd><strong>Shorter wait</strong>First action in 2.19 seconds with streaming, down from 3.25.</dd>
-        </div>
-        <div>
-          <dt>8 GB</dt>
-          <dd><strong>Test machine</strong>2020 Mac with an Apple M1 and no external GPU.</dd>
-        </div>
-      </dl>
       <div class="proof-head">
         <div>
-          <span class="label">Inside OpenDive</span>
-          <h2>In action on an <em>M1 Mac.</em></h2>
+          <h2>Inside <em>OpenDive.</em></h2>
         </div>
         <div class="proof-tabs" role="group" aria-label="Product views">
           <button data-proof="product" aria-pressed="true">Desktop</button>
@@ -159,6 +140,13 @@
           <figcaption id="proof-cap">In a four-step form test with Gemini Helium, streaming let OpenDive start 1.05 seconds sooner. Dispatching a saved workflow took 0.39 ms.</figcaption>
         </figure>
       </div>
+      <dl class="metrics" aria-label="Performance on a 2020 M1 Mac with 8 GB of memory">
+        <div><dt>0.39 ms</dt><dd>Local replay dispatch</dd></div>
+        <div><dt>0</dt><dd>Model calls on local replay</dd></div>
+        <div><dt>2.19 s</dt><dd>First action, streaming</dd></div>
+        <div><dt>3.25 s</dt><dd>First action, full batch</dd></div>
+      </dl>
+      <p class="test-note">Measured on a 2020 Mac with an M1 chip and 8 GB of memory. First-action times are averages from three runs on a four-field form.</p>
     </section>
     <section class="wrap section split" id="how-it-works">
       <div><span class="label">How it works</span><h2>From speech<br>to action.</h2>

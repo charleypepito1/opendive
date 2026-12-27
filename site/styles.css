@@ -95,21 +95,21 @@ textarea,.query {width:100%;background:#ffffff08;color:inherit;font:inherit;line
 .rows article+article {margin-top:28px;padding-top:28px;border-top:1px solid #fff2}
 #showcase {grid-template-columns:53% 40%}
 #showcase img {border-radius:18px;border:1px solid #fff2}
-#film {padding-bottom:clamp(32px,4vw,60px)}
+#film {padding-block:clamp(40px,5vw,76px)}
 #benchmarks {padding-block:0 clamp(44px,5vw,76px);border-top:0}
 .metrics {
   display:grid;
   grid-template-columns:repeat(4,minmax(0,1fr));
   gap:28px clamp(24px,4vw,64px);
-  padding-block:clamp(26px,2.6vw,40px);
-  margin-bottom:clamp(40px,4vw,64px);
-  border-block:1px solid #ffffff20;
+  padding-top:clamp(18px,1.6vw,24px);
+  margin-top:clamp(24px,2.5vw,36px);
+  border-top:1px solid #ffffff20;
 }
 .metrics dt {font-size:clamp(30px,2.7vw,42px);font-weight:500;line-height:1.1;color:var(--amber);letter-spacing:-.04em;font-variant-numeric:tabular-nums}
-.metrics dd {font-family:inherit;color:var(--dim);font-size:15px;line-height:1.45;text-wrap:pretty}
-.metrics dd strong {display:block;color:var(--bone);font-size:16px;font-weight:550;margin:12px 0 4px}
+.metrics dd {font-family:inherit;margin-top:6px;color:var(--dim);font-size:15px;line-height:1.45;text-wrap:pretty}
+.section .test-note {margin-top:16px;color:var(--dim);font-size:13px}
 .proof-head {display:flex;justify-content:space-between;align-items:flex-end;gap:20px;flex-wrap:wrap;margin-bottom:24px}
-.proof-head h2 {margin:12px 0 0;font-size:clamp(36px,4vw,60px)}
+.proof-head h2 {margin:0;font-size:clamp(36px,4vw,60px)}
 .proof-tabs {display:flex;gap:clamp(14px,2vw,30px);border-bottom:1px solid var(--line)}
 .proof-tabs button {padding:12px 0;border-bottom:2px solid transparent;font-size:15px;color:var(--dim)}
 .proof-tabs button:hover {color:var(--bone)}
@@ -194,8 +194,7 @@ footer nav { margin-left: auto }
  .steps li {padding-left:40px}
  .metrics {gap:24px 16px}
  .metrics dt {font-size:clamp(26px,7.4vw,32px)}
- .metrics dd,.metrics dd strong {font-size:14px}
- .metrics dd strong {margin-top:8px}
+ .metrics dd {font-size:14px}
  .proof-head {gap:12px;margin-bottom:18px}
  .proof-tabs {width:100%;justify-content:space-between;gap:6px}
  .proof-tabs button {font-size:clamp(13px,3.7vw,15px)}
