@@ -89,14 +89,44 @@ jobs:
         with:
           path: merged-raw
 
-      - name: Merge assets and compute SHA256SUMS.txt
+      - name: Merge assets, compute SHA256SUMS.txt, and emit latest.json
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         shell: bash
         run: |
           mkdir -p release-assets
           find merged-raw -type f -exec cp -f {} release-assets/ \;
           (cd release-assets && sha256sum OpenDive-* > SHA256SUMS.txt)
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            TAG="${INPUT_TAG:-v1.1.1}"
+          fi
+          python3 - "$TAG" "${GITHUB_REPOSITORY}" <<'PY'
+          import datetime, json, pathlib, sys
+          tag, repo = sys.argv[1], sys.argv[2]
+          version = tag.lstrip("v")
+          sums = {}
+          for line in pathlib.Path("release-assets/SHA256SUMS.txt").read_text().splitlines():
+              parts = line.split()
+              if len(parts) >= 2:
+                  sums[parts[1]] = parts[0]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          manifest = {
+              "version": version,
+              "tag": tag,
+              "notes": f"OpenDive {tag} standalone desktop release (verify SHA-256 before opening).",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {
+                  "darwin-aarch64": {"url": f"{base}/OpenDive-macos-arm64.app.tar.gz", "dmg_url": f"{base}/OpenDive-macos-arm64.dmg", "sha256": sums.get("OpenDive-macos-arm64.app.tar.gz", ""), "dmg_sha256": sums.get("OpenDive-macos-arm64.dmg", "")},
+                  "windows-x86_64": {"url": f"{base}/OpenDive-windows-x64-setup.exe", "zip_url": f"{base}/OpenDive-windows-x64.zip", "sha256": sums.get("OpenDive-windows-x64-setup.exe", "")},
+                  "linux-x86_64": {"url": f"{base}/OpenDive-linux-x64.deb", "tar_url": f"{base}/OpenDive-linux-x64.tar.gz", "sha256": sums.get("OpenDive-linux-x64.deb", "")},
+              },
+          }
+          pathlib.Path("release-assets/latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
           ls -lh release-assets
           cat release-assets/SHA256SUMS.txt
+          cat release-assets/latest.json
 
       - name: Create or update GitHub Release
         env:

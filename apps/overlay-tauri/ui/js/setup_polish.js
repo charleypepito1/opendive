@@ -114,9 +114,46 @@
     attachObserver();
   }
 
+  function wireZeroKeyDemo() {
+    const btn = $("btn-try-demo");
+    const panel = $("demo-panel");
+    const stepText = $("demo-step-text");
+    if (!btn || !panel || !stepText) return;
+    const steps = [
+      "1/4 · Listening locally: \"Open Discord and tell Alex I am free at 3\" (no cloud audio)",
+      "2/4 · Tier-0 & AX inspect: focused Discord and read Alex's latest message locally",
+      "3/4 · Writing Voice: drafted reply matching your local tone (0 AI slop, 0 em-dashes)",
+      "4/4 · RED Approval Gate: paused on Precision Rail card for your review (Edit / Approve / 2x Esc). Nothing was sent."
+    ];
+    let timer = null;
+    function runDemo() {
+      if (timer) clearInterval(timer);
+      panel.hidden = false;
+      let idx = 0;
+      stepText.textContent = steps[0];
+      timer = setInterval(() => {
+        idx += 1;
+        if (idx >= steps.length) {
+          clearInterval(timer);
+          timer = null;
+          return;
+        }
+        stepText.textContent = steps[idx];
+      }, 1500);
+    }
+    btn.addEventListener("click", runDemo);
+    $("btn-demo-replay")?.addEventListener("click", runDemo);
+    $("btn-demo-close")?.addEventListener("click", () => {
+      if (timer) clearInterval(timer);
+      timer = null;
+      panel.hidden = true;
+    });
+  }
+
   window.__OPENDIVE_SETUP_POLISH__ = { sync: syncInstalledStates, markGuideStep };
   wireBrowserGuideFeedback();
   wireWorkbenchKeyboardNav();
+  wireZeroKeyDemo();
   observeStateUpdates();
   syncInstalledStates();
 })();

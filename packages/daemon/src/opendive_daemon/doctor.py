@@ -76,7 +76,7 @@ class DoctorReport:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "ok": self.ok, "has_warnings": self.has_warnings, "platform": self.platform, "arch": self.arch,
+            "ok": self.ok, "healthy": self.ok, "has_warnings": self.has_warnings, "platform": self.platform, "arch": self.arch,
             "python_version": self.python_version, "total_ram_gb": round(self.total_ram_gb, 2),
             "configured_profile": self.configured_profile, "recommended_profile": self.recommended_profile,
             "profile_rationale": self.profile_rationale, "checks": [check.to_dict() for check in self.checks],

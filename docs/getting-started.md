@@ -39,6 +39,27 @@ In Writing Voice, add up to 15 examples of messages you've written. Choose examp
 
 ![Writing Voice setup with sample messages](assets/setup_writing_voice.png)
 
+## Check your setup
+
+Run the local preflight check without calling any cloud model:
+
+```bash
+# Machine-readable JSON report (check "healthy": true and each check status)
+uv run opendive doctor --json
+
+# Also probe local Ollama/LM Studio and vision readiness
+uv run opendive doctor --ping
+```
+
+### Troubleshooting & macOS post-update permissions
+
+| Symptom | Fix |
+| :--- | :--- |
+| **macOS permissions look ON after updating `OpenDive.app`, but `doctor` warns** | Replacing an unsigned/ad-hoc `.app` invalidates the old macOS TCC entry. Open **System Settings > Privacy & Security**, select **OpenDive** under **Accessibility**, **Screen & System Audio Recording**, and **Input Monitoring**, remove the stale entry with **`-`**, click **`+`** to re-add `/Applications/OpenDive.app`, and relaunch. |
+| **macOS says OpenDive is damaged or from an unidentified developer** | Clear quarantine once after verifying `SHA256SUMS.txt`: `xattr -dr com.apple.quarantine /Applications/OpenDive.app`. |
+| **Typing works, voice does not respond** | Check Microphone permission in OS privacy settings, run `uv run opendive doctor --json`, and verify the active input device in Setup -> Voice & mic. |
+| **Browser commands fall back to screenshots** | Confirm the optional Turbo Browser Extension is loaded in Brave/Chrome (`Load unpacked`) and shows connected on `127.0.0.1`. |
+
 ## Build from source
 
 Install Python 3.12+ and [uv](https://docs.astral.sh/uv/). The native overlay also requires Rust and the Tauri build dependencies for your platform. Optional Playwright browser automation requires Node.js.
