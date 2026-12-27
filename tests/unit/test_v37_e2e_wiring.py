@@ -327,7 +327,7 @@ def test_spatial_icon_click_skips_direct_hit_and_gemini_empty_thought_retries() 
     ep = VisionEndpoint("gemini", "gemini-helium", "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent", "test-key", "gemini_native")
     client = VisualPlannerClient(ep, transport=httpx.MockTransport(_handler))
     out = asyncio.run(client.plan_visual_step("Can you click the dots next to play?", screenshot_png=b"\xff\xd8\xff", image_mime="image/jpeg"))
-    assert seen_budgets == [1024, 2048]
+    assert seen_budgets == [2048, 3072]
     assert seen_mimes == ["application/json", "application/json"]
     assert out.step.action == "click" and out.step.x == 640.0 and out.step.y == 510.0
 

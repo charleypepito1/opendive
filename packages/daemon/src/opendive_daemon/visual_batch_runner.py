@@ -13,6 +13,7 @@ from PIL import Image
 from opendive_daemon import brain_runtime as _br
 from opendive_daemon import icon_cache as _ic
 from opendive_daemon import noca_controls as _nc
+from opendive_daemon import stateful_vision as _sv
 from opendive_daemon import v37_runtime_wiring as _v37
 from opendive_daemon import v38_overlay_feedback as _v38
 from opendive_daemon import verification as _ver
@@ -101,6 +102,7 @@ class VisualRunState:
     prev_nav_action: bool = False
     typed_focus: list[tuple[float, float] | None] = field(default_factory=lambda: [None])
     recorded_steps: list[dict[str, Any]] = field(default_factory=list)
+    world_state: _sv.WorldStateTracker = field(default_factory=_sv.WorldStateTracker)
 
 
 @dataclass
@@ -113,6 +115,9 @@ class BatchTurnOutcome:
     post_url_settle: bool = False
     step_pre_app: str = ""
     step_may_shift: bool = False
+    acted_mutating: bool = False
+    post_action_img: Image.Image | None = None
+    settled_capture: tuple[_vt.CapturedWindow, Image.Image] | None = None
 
 
 async def _resolve_step_xy(
@@ -227,6 +232,7 @@ async def execute_visual_batch(
             st.plan_tracker.adopt_llm_plan(step.plan, step.plan_step)
         if step.memo:
             st.working_memory.add(step.memo, source_app=ex._active_app_name() or st.probe.active_app or "")
+        st.world_state.record_step_hints(step.state_summary, step.next_obs)
         if (veto := ex._check_control_gates(step=step, step_idx=step_idx, task_id=st.resolved_task_id, epoch=st.epoch, abort_check=st.abort_check, history=st.history)) is not None:
             out.terminal = veto
             return out
@@ -278,12 +284,23 @@ async def execute_visual_batch(
             out.terminal = term
             return out
         if (bf_batch := _v38.check_live_blindfold_and_purge(st.probe, config=ex.config, adapter=ex.adapter, keyframe_ring=ex.keyframe_ring, desktop_gbuffer=ex.desktop_gbuffer, visual_redactor=ex.visual_redactor)[0]) is not None:
+            st.world_state.clear()
             out.terminal = AgentRunResult(status="blocked", message=bf_batch, tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=st.history)
             return out
         if step.action == "wait":
             st.prev_step_was_major_click = False
-            await asyncio.sleep(0.5)
-            st.history.append("Waited 0.5s for UI")
+            st.world_state.note_model_wait()
+            if ex.step_delay_s > 0:
+                waited_ok, wait_ms, s_cap, s_img = await _sv.wait_for_screen_response(
+                    cur_img, ex._capture_screen, max_wait_s=2.4, abort_check=st.abort_check,
+                )
+                st.world_state.note_change_wait_result(changed=waited_ok)
+                if s_cap is not None and s_img is not None:
+                    cur_img, cur_bounds = s_img, s_cap.window_bounds
+                    out.settled_capture = (s_cap, s_img)
+                st.history.append(f"Waited {wait_ms / 1000.0:.2f}s ({'screen updated' if waited_ok else 'no change'})")
+            else:
+                st.history.append("Waited for UI")
             if (wait_app := ex._active_app_name()) and "opendive" not in wait_app.lower():
                 st.expected_app = wait_app
             b_idx += 1
@@ -402,6 +419,9 @@ async def execute_visual_batch(
         if step.action in {"click", "double_click"} and logical_xy is not None:
             last_batch_click_xy = logical_xy
         out.post_url_settle = out.post_url_settle or (step.action == "open_url")
+        out.acted_mutating = True
+        out.post_action_img = cur_img
         st.prev_nav_action = st.prev_nav_action or (step.action in _NAV_ACTIONS)
+        st.world_state.note_action_outcome(changed=step_changed or app_shifted, nav_shift=st.prev_nav_action)
         b_idx += 1
     return out

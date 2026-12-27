@@ -209,11 +209,12 @@ function makeEl(tag) {
     classList: { add: c => classes.add(c), remove: c => classes.delete(c), has: c => classes.has(c) },
     style: { setProperty: (k, v, p) => styles.set(k, [v, p || ""]), removeProperty: k => styles.delete(k), get: k => styles.get(k) },
     setAttribute(k, v) { this["attr:" + k] = String(v); },
+    removeAttribute(k) { delete this["attr:" + k]; },
     appendChild(c) { c.parent = this; this.children.push(c); return c; },
     remove() { if (this.parent) this.parent.children = this.parent.children.filter(x => x !== this); },
     addEventListener(ev, fn) { (listeners.get(ev) || listeners.set(ev, []).get(ev)).push(fn); },
     dispatch(ev, e = {}) { for (const fn of listeners.get(ev) || []) fn({ preventDefault() {}, stopPropagation() {}, ...e }); },
-    closest(sel) { let cur = this; while (cur) { if (sel === ".od-circle-bar" && cur.className.includes("od-circle-bar")) return cur; cur = cur.parent; } return null; },
+    closest(sel) { let cur = this; while (cur) { if ((sel === ".od-circle-bar" && cur.className.includes("od-circle-bar")) || (sel === ".od-circle-pill" && cur.className.includes("od-circle-pill"))) return cur; cur = cur.parent; } return null; },
     focus() { this.focused = true; }, blur() { this.focused = false; },
     querySelector: () => svg,
   };
@@ -222,6 +223,7 @@ function makeEl(tag) {
 const svg = makeEl("svg"), root = makeEl("div"), docEl = makeEl("html");
 const globalListeners = new Map(), clickthrough = [], sent = [];
 const win = {
+  innerWidth: 1280, innerHeight: 800,
   document: { documentElement: docEl, createElement: makeEl, createElementNS: (_, t) => makeEl(t) },
   __TAURI__: { core: { invoke: (cmd, a) => { if (cmd === "set_overlay_clickthrough") clickthrough.push(a.ignore); } } },
   addEventListener(ev, fn) { (globalListeners.get(ev) || globalListeners.set(ev, []).get(ev)).push(fn); },
@@ -230,30 +232,35 @@ const ctx = vm.createContext({ ...win, window: win, globalThis: win, document: w
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
 const api = win.OpenDiveCircleAsk.create(root, ev => sent.push(ev));
 
-// 1) Quick default: start() with no arg + immediate drag -> submits "What does this do?"
+// 1) Circle-first quick default: drag -> inline prompt pops right below circle -> Enter submits "What does this do?"
 api.start();
 assert.equal(api.isActive(), true);
 assert.deepEqual(root.style.get("pointer-events"), ["auto", "important"]);
 root.dispatch("pointerdown", { clientX: 100, clientY: 120, button: 0, target: root });
 root.dispatch("pointermove", { clientX: 260, clientY: 220 });
 root.dispatch("pointerup", {});
+assert.equal(api.isActive(), true, "inline prompt should stay open after drag so user can type or press Enter");
+const bar1 = root.children.find(c => c.className.includes("od-circle-prompt"));
+const input1 = bar1.children.find(c => c.className === "od-circle-input");
+assert.ok(input1 && input1.focused, "inline question input should auto-focus right after circling");
+input1.dispatch("keydown", { key: "Enter" });
 assert.equal(api.isActive(), false);
 assert.equal(sent.length, 1);
 assert.equal(sent[0].question, "What does this do?");
 assert.equal(JSON.stringify(sent[0].bounds), JSON.stringify({ x: 100, y: 120, width: 160, height: 100 }));
 
-// 2) Optional typed question before lasso submit + click inside bar must NOT start a drag
+// 2) Circle-first custom typed question: drag -> type Ryanair question -> Enter submits exact question
 api.start();
-const bar = root.children.find(c => c.className.includes("od-circle-bar"));
-const input = bar.children.find(c => c.className === "od-circle-input");
-assert.ok(input && input.focused, "question input should auto-focus on start");
-root.dispatch("pointerdown", { clientX: 400, clientY: 50, button: 0, target: input });
-root.dispatch("pointerup", {});
-assert.equal(sent.length, 1, "clicking inside question bar must not submit a lasso");
-input.value = "I have Priority. Can my 55 \u00d7 40 \u00d7 23 cm bag fly in the cabin?";
 root.dispatch("pointerdown", { clientX: 80, clientY: 200, button: 0, target: root });
 root.dispatch("pointermove", { clientX: 620, clientY: 420 });
 root.dispatch("pointerup", {});
+const bar2 = root.children.find(c => c.className.includes("od-circle-prompt"));
+const input2 = bar2.children.find(c => c.className === "od-circle-input");
+root.dispatch("pointerdown", { clientX: 200, clientY: 440, button: 0, target: input2 });
+root.dispatch("pointerup", {});
+assert.equal(sent.length, 1, "clicking inside inline prompt must not submit or clear selection");
+input2.value = "I have Priority. Can my 55 \u00d7 40 \u00d7 23 cm bag fly in the cabin?";
+input2.dispatch("keydown", { key: "Enter" });
 assert.equal(sent.length, 2);
 assert.equal(sent[1].question, "I have Priority. Can my 55 \u00d7 40 \u00d7 23 cm bag fly in the cabin?");
 assert.equal(JSON.stringify(sent[1].bounds), JSON.stringify({ x: 80, y: 200, width: 540, height: 220 }));
@@ -279,13 +286,13 @@ assert.equal(clickthrough[clickthrough.length - 1], true);
     assert Image.open(io.BytesIO(text_crop)).size[0] >= 220
 
     # Verify macOS OverlayCanvasPanel can become key on click-through disable, dispatches on main thread,
-    # registers both Option+D and Ctrl+Option+D, and exposes a Tray fallback item.
+    # registers Ctrl+Shift+D (primary) + Ctrl+Option+D (backup), and exposes a Tray fallback item.
     panel_rs = (root / "apps" / "overlay-tauri" / "src-tauri" / "src" / "panel_macos.rs").read_text(encoding="utf-8")
     assert "panel!(OverlayCanvasPanel {\n            config: {\n                can_become_key_window: true," in panel_rs
     assert "run_on_main_thread" in panel_rs
     hotkey_rs = (root / "apps" / "overlay-tauri" / "src-tauri" / "src" / "hotkey_util.rs").read_text(encoding="utf-8")
-    assert "Shortcut::new(Some(Modifiers::ALT), Code::KeyD)" in hotkey_rs
+    assert "Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyD)" in hotkey_rs
     assert "Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD)" in hotkey_rs
     assert "CGEventTapCreate" in hotkey_rs and "is_circle_ask_macos_key_event" in hotkey_rs
     tray_rs = (root / "apps" / "overlay-tauri" / "src-tauri" / "src" / "tray.rs").read_text(encoding="utf-8")
-    assert "Circle-to-Ask (Option+D" in tray_rs and "trigger_circle_ask" in tray_rs
+    assert "Circle-to-Ask (Ctrl+Shift+D)" in tray_rs and "trigger_circle_ask" in tray_rs

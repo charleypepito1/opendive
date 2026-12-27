@@ -67,7 +67,7 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     '"x": number|null, "y": number|null, "end_x": number|null, "end_y": number|null, "target_ref": string|null, '
     '"text": string|null, "direction": "down"|"up"|null, "amount": integer|null, '
     '"submit": boolean, "label": string, "reasoning": string, "is_destructive_ui": boolean, "options": string[], '
-    '"memo": string, "plan": string[], "plan_step": integer|null}.\n'
+    '"memo": string, "state_summary": string, "next_obs": "auto"|"text_only"|"roi"|"full", "plan": string[], "plan_step": integer|null}.\n'
     "Guidelines:\n"
     "- Check 'Completed steps so far' (including '[VERIFIED: major screen/page transition]', '[LOCAL UI CHANGE]', and '[NO visual change]') BEFORE picking another action.\n"
     "- Clicking a link, video timestamp/chapter, or nav button often jumps/scrolls the page away from the list you clicked (e.g. YouTube jumps back to the video player). If '[VERIFIED: major screen/page transition]' appears for your target click and the goal is now satisfied, emit action='done' immediately - do NOT scroll back to re-click it.\n"
@@ -98,6 +98,7 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "- ANSWERING / REPLYING TO MESSAGES: When the user asks to answer, reply to, or respond to a message/email/DM, reading it is only Step 1 - NEVER stop at action='done' before a reply is actually sent! Write like the user (human, natural, direct): ZERO AI slop ('I hope this email finds you well', 'Thank you for reaching out', 'Certainly', 'I'd be happy to', robotic sign-offs) and ZERO em-dashes or en-dashes. Follow any '[USER WRITING STYLE ...]' rules and real user examples closely. After reading the latest message: (a) if the user gave the reply intent or a brief natural reply is clear, click/type the reply into the message input with submit=true and is_destructive_ui=true (OpenDive will ask the user to confirm before sending); OR (b) if the reply wording needs the user's input, emit action='ask_user' quoting the latest message briefly with 2-3 short ready-to-send reply options (e.g. 'Reply: ...', 'Cancel') instead of action='done'.\n"
     "- MULTI-ITEM / BATCH SWEEPS & DRAFT-ONLY REPLIES (e.g. 'answer all new emails', 'draft replies without sending'): Work through items one by one in order; after finishing each item, record its sender/subject in \"memo\" so you never double-reply; continue to the next unread/remaining item even after an approved send; emit action='done' with a concise summary ONLY when NO requested items remain. When asked to DRAFT replies without sending (or '[DRAFT-ONLY MODE]'), type each reply into the compose/reply box with submit=false and is_destructive_ui=false, NEVER click Send, let the draft auto-save (or click Save Draft), record it in \"memo\", and move to the next item.\n"
     "- SPLIT-SCREEN CO-WORK MODE: When '[CO-WORK MODE ...]' specifies a user-owned half (left or right) and an agent half, open and tile both windows first (window_manage 'tile_left' / 'tile_right'), then NEVER click, type in, or steal focus from the user's half while working on the agent's half. Do NOT execute conditional '[REGISTERED VOICE TRIGGERS ...]' upfront.\n"
+    "- STATEFUL MULTI-STEP MEMORY: On ongoing multi-step tasks (games, forms, inbox sweeps, tables), write a compact <=220-char rolling \"state_summary\" (layout bounds/anchors + current state) so you don't re-discover the screen from scratch on the next turn. Set \"next_obs\":\"text_only\" if live DOM/OCR text delta + your saved state_summary are enough for the next step, \"roi\" if only the active board/panel needs pixels, or \"full\" after big page/app shifts.\n"
     "- When the goal is visibly complete on screen, emit action='done' with a concise summary in text."
 )
 
@@ -120,6 +121,8 @@ class VisualPlanStep(StrictProtocolModel):
     is_destructive_ui: bool = False
     options: list[str] = Field(default_factory=list)
     memo: str = ""
+    state_summary: str = ""
+    next_obs: Literal["auto", "text_only", "roi", "full"] = "auto"
     plan: list[str] = Field(default_factory=list)
     plan_step: int | None = Field(default=None, ge=1, le=20)
 
@@ -310,8 +313,13 @@ class VisualPlannerClient:
             await self._http_client.aclose()
         self._http_client = None
 
+    @property
+    def supports_text_only_turns(self) -> bool:
+        """Return True when this endpoint can execute zero-image text-delta turns."""
+        return self.endpoint.wire_format in {"gemini_native", "openai", "anthropic", "ollama"}
+
     async def _post_gemini_native(
-        self, *, user_prompt: str, screenshot_bytes: bytes, image_mime: str,
+        self, *, user_prompt: str, screenshot_bytes: bytes | None, image_mime: str,
         som_markers: Mapping[int, SomMarker] | None, media_resolution: str, compact_dialog: bool, t0: float,
         temporal_frames: Sequence[Any] | None = None, prefer_escalation: bool = False,
     ) -> VisualPlanOutcome:
@@ -323,10 +331,10 @@ class VisualPlannerClient:
             attempts = [esc_pair, (ep.model, ep.url)] if prefer_escalation else [(ep.model, ep.url), esc_pair]
         last_err: Exception | None = None
         for active_model, active_url in attempts:
-            # Next-gen thinking models count thinking tokens inside maxOutputTokens; start at 2048 to avoid 15s MAX_TOKENS retries.
-            token_tiers = (2048,) if _fv.is_gemini_next_gen_model(active_model) else (1024, 2048)
+            # Next-gen thinking models count thinking tokens inside maxOutputTokens; start at 2048 (retry 3072 only on MAX_TOKENS).
+            token_tiers = (2048, 3072) if _fv.is_gemini_next_gen_model(active_model) else (1024, 2048)
             for out_tokens in token_tiers:
-                if temporal_frames is not None and len(temporal_frames) >= 2:
+                if screenshot_bytes and temporal_frames is not None and len(temporal_frames) >= 2:
                     payload = _tv.build_multiframe_request(temporal_frames, user_prompt, model=active_model, provider="gemini", system_prompt=VISUAL_PLANNER_SYSTEM_PROMPT, max_output_tokens=out_tokens, high_res_now=(media_resolution.lower() == "high"), now_som_overlay_fn=lambda _raw: screenshot_bytes)
                 else:
                     payload = _fv.build_gemini_vision_payload(active_model, VISUAL_PLANNER_SYSTEM_PROMPT, user_prompt, screenshot_bytes, image_mime=image_mime, max_output_tokens=out_tokens, media_resolution=media_resolution, compact_dialog=compact_dialog, json_mode=True)
@@ -432,7 +440,7 @@ class VisualPlannerClient:
             yield _sa.StreamedStepChunk(step=step, index=idx, provider=outcome.provider, model=outcome.model, elapsed_ms=outcome.latency_ms)
 
     async def plan_visual_step(
-        self, goal: str, *, screenshot_png: bytes, ax_text: str = "", history: Sequence[str] = (),
+        self, goal: str, *, screenshot_png: bytes | None, ax_text: str = "", history: Sequence[str] = (),
         active_app: str = "", image_mime: str = "image/png", content_bounds: tuple[float, float, float, float] | None = None,
         platform_name: str | None = None, som_markers: Mapping[int, SomMarker] | None = None,
         media_resolution: str = "medium", compact_dialog: bool = False,
@@ -444,10 +452,13 @@ class VisualPlannerClient:
         )
 
         ep, t0 = self.endpoint, time.perf_counter()
-        has_temporal = temporal_frames is not None and len(temporal_frames) >= 2
+        has_image = bool(screenshot_png)
+        has_temporal = has_image and temporal_frames is not None and len(temporal_frames) >= 2
         if ep.wire_format == "gemini_native":
-            return await self._post_gemini_native(user_prompt=user_prompt, screenshot_bytes=screenshot_png, image_mime=image_mime, som_markers=som_markers, media_resolution=media_resolution, compact_dialog=compact_dialog, t0=t0, temporal_frames=temporal_frames if has_temporal else None, prefer_escalation=prefer_escalation)
+            return await self._post_gemini_native(user_prompt=user_prompt, screenshot_bytes=screenshot_png if has_image else None, image_mime=image_mime, som_markers=som_markers, media_resolution=media_resolution, compact_dialog=compact_dialog, t0=t0, temporal_frames=temporal_frames if has_temporal else None, prefer_escalation=prefer_escalation)
         if ep.wire_format == "codex_cli":
+            if not screenshot_png:
+                raise ValueError("codex_cli visual planner requires screenshot bytes")
             raw_text = ""
             if self._use_app_server:
                 try:
@@ -466,7 +477,7 @@ class VisualPlannerClient:
             steps = _parse_visual_steps_json(raw_text, som_markers=som_markers)
             return VisualPlanOutcome(step=steps[0], steps=steps, provider=ep.provider, model=ep.model, latency_ms=(time.perf_counter() - t0) * 1000.0)
 
-        b64 = base64.b64encode(screenshot_png).decode("ascii")
+        b64 = base64.b64encode(screenshot_png).decode("ascii") if (has_image and screenshot_png is not None) else ""
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if ep.api_key:
             if ep.wire_format == "anthropic":
@@ -474,23 +485,24 @@ class VisualPlannerClient:
             else:
                 headers["Authorization"] = f"Bearer {ep.api_key}"
         if ep.wire_format == "anthropic":
+            anth_content: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+            if b64:
+                anth_content.insert(0, {"type": "image", "source": {"type": "base64", "media_type": image_mime, "data": b64}})
             payload: dict[str, Any] = {
                 "model": ep.model, "max_tokens": 450, "temperature": 0.0, "system": VISUAL_PLANNER_SYSTEM_PROMPT,
-                "messages": [{"role": "user", "content": [
-                    {"type": "image", "source": {"type": "base64", "media_type": image_mime, "data": b64}},
-                    {"type": "text", "text": user_prompt},
-                ]}],
+                "messages": [{"role": "user", "content": anth_content}],
             }
         else:
             user_content: list[dict[str, Any]] = (
                 _tv.build_openai_chat_multiframe_content(
-                    temporal_frames, user_prompt, now_image_bytes=screenshot_png, now_image_mime=image_mime,
+                    temporal_frames, user_prompt, now_image_bytes=screenshot_png or b"", now_image_mime=image_mime,
                 )
                 if (has_temporal and temporal_frames is not None)
-                else [
-                    {"type": "text", "text": user_prompt},
-                    {"type": "image_url", "image_url": {"url": f"data:{image_mime};base64,{b64}"}},
-                ]
+                else (
+                    [{"type": "text", "text": user_prompt}, {"type": "image_url", "image_url": {"url": f"data:{image_mime};base64,{b64}"}}]
+                    if b64
+                    else [{"type": "text", "text": user_prompt}]
+                )
             )
             payload = {
                 "model": ep.model, "max_tokens": 450, "temperature": 0.0,

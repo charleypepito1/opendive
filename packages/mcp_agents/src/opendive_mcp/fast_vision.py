@@ -80,13 +80,13 @@ def is_gemini_next_gen_model(model: str) -> bool:
 
 
 def build_gemini_vision_payload(
-    model: str, system_prompt: str, user_prompt: str, image_bytes: bytes,
+    model: str, system_prompt: str, user_prompt: str, image_bytes: bytes | None,
     *, image_mime: str = "image/jpeg", max_output_tokens: int = 160,
     media_resolution: str = "medium", compact_dialog: bool = False,
     json_mode: bool = False,
 ) -> dict[str, Any]:
-    """Construct a native Gemini ``generateContent`` multimodal payload with family-safe thinkingConfig."""
-    b64 = base64.b64encode(image_bytes).decode("ascii")
+    """Construct a native Gemini ``generateContent`` payload (multimodal or zero-image text-only turn)."""
+    has_image = bool(image_bytes)
     gen_cfg: dict[str, Any] = {"maxOutputTokens": max(1, int(max_output_tokens))}
     low = model.strip().lower()
     if "2.5" in low:
@@ -97,19 +97,22 @@ def build_gemini_vision_payload(
         # Gemini 3.6/3.7/3.8 reject 'minimal' with HTTP 400; gemini-helium is both faster (~2.1s) and smarter on 'low'.
         level = "low" if any(tok in low for tok in ("helium", "gemini-3.6", "gemini-3.7", "gemini-3.8")) else "minimal"
         gen_cfg["thinkingConfig"] = {"thinkingLevel": level}
-        res_key = "low" if compact_dialog else media_resolution.strip().lower()
-        gen_cfg["mediaResolution"] = _MEDIA_RES_MAP.get(res_key, "MEDIA_RESOLUTION_MEDIUM")
+        if has_image:
+            res_key = "low" if compact_dialog else media_resolution.strip().lower()
+            gen_cfg["mediaResolution"] = _MEDIA_RES_MAP.get(res_key, "MEDIA_RESOLUTION_MEDIUM")
     else:
         gen_cfg["temperature"] = 0.0
     if json_mode:
         gen_cfg["responseMimeType"] = "application/json"
 
     validate_gemini_thinking_config(gen_cfg)
+    parts: list[dict[str, Any]] = []
+    if has_image and image_bytes is not None:
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        parts.append({"inlineData": {"mimeType": image_mime, "data": b64}})
+    parts.append({"text": user_prompt})
     payload: dict[str, Any] = {
-        "contents": [{"role": "user", "parts": [
-            {"inlineData": {"mimeType": image_mime, "data": b64}},
-            {"text": user_prompt},
-        ]}],
+        "contents": [{"role": "user", "parts": parts}],
         "generationConfig": gen_cfg,
     }
     if system_prompt.strip():

@@ -13,7 +13,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 use crate::panel_macos::{set_overlay_panel_clickthrough, HUD_PILL_LABEL, OVERLAY_CANVAS_LABEL};
 
-/// Tauri event emitted to `overlay-canvas` on Option+D (macOS) / Alt+D (Windows/Linux).
+/// Tauri event emitted to `overlay-canvas` on Ctrl+Shift+D (primary) / Ctrl+Option+D (backup).
 pub const CIRCLE_ASK_EVENT: &str = "circle-ask-trigger";
 
 const CIRCLE_TRIGGER_DEBOUNCE_MS: u64 = 250;
@@ -109,7 +109,7 @@ pub(crate) fn is_circle_ask_macos_key_event(keycode: i64, flags: u64, autorepeat
         return false;
     }
     let mods = flags & MOD_MASK;
-    mods == FLAG_OPTION || mods == (FLAG_CONTROL | FLAG_OPTION)
+    mods == (FLAG_CONTROL | FLAG_SHIFT) || mods == (FLAG_CONTROL | FLAG_OPTION)
 }
 
 #[cfg(target_os = "macos")]
@@ -293,45 +293,38 @@ mod macos_circle_tap {
 }
 
 pub(crate) fn register_circle_ask_hotkey(app: &AppHandle) -> Result<(), String> {
-    let primary = Shortcut::new(Some(Modifiers::ALT), Code::KeyD);
+    // Ctrl+Shift+D is the primary cross-platform Circle-to-Ask shortcut: Carbon-native on macOS 15+/26
+    // (immune to Option-only letter blocks and Secure Event Input) with zero browser/OS conflicts.
+    let primary = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyD);
     let primary_res = app.global_shortcut().on_shortcut(primary, |handle, _sc, ev| {
         if matches!(ev.state, ShortcutState::Pressed) {
-            trigger_circle_ask_from(handle, "carbon_option_d");
+            trigger_circle_ask_from(handle, "carbon_ctrl_shift_d");
         }
     });
-    // Control-modified Carbon chords bypass macOS 15+/26 Option-only letter restriction and Secure Input.
     let secondary = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD);
     let secondary_res = app.global_shortcut().on_shortcut(secondary, |handle, _sc, ev| {
         if matches!(ev.state, ShortcutState::Pressed) {
             trigger_circle_ask_from(handle, "carbon_ctrl_option_d");
         }
     });
-    let tertiary = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyD);
-    let tertiary_res = app.global_shortcut().on_shortcut(tertiary, |handle, _sc, ev| {
-        if matches!(ev.state, ShortcutState::Pressed) {
-            trigger_circle_ask_from(handle, "carbon_ctrl_shift_d");
-        }
-    });
 
     let summary = format!(
-        "circle-ask hotkeys: Option+D={} Ctrl+Option+D={} Ctrl+Shift+D={}",
+        "circle-ask hotkeys: Ctrl+Shift+D={} Ctrl+Option+D={}",
         if primary_res.is_ok() { "ok" } else { "err" },
         if secondary_res.is_ok() { "ok" } else { "err" },
-        if tertiary_res.is_ok() { "ok" } else { "err" },
     );
     overlay_diag_log(&summary, true);
 
     #[cfg(target_os = "macos")]
     macos_circle_tap::spawn_option_d_tap(app);
 
-    if primary_res.is_ok() || secondary_res.is_ok() || tertiary_res.is_ok() {
+    if primary_res.is_ok() || secondary_res.is_ok() {
         Ok(())
     } else {
         let msg = format!(
-            "circle-ask hotkey conflict (Option+D: {:?}; Ctrl+Option+D: {:?}; Ctrl+Shift+D: {:?})",
+            "circle-ask hotkey conflict (Ctrl+Shift+D: {:?}; Ctrl+Option+D: {:?})",
             primary_res.err(),
-            secondary_res.err(),
-            tertiary_res.err()
+            secondary_res.err()
         );
         overlay_diag_log(&msg, false);
         Err(msg)
@@ -383,14 +376,15 @@ mod tests {
         const CMD: u64 = 0x0010_0000;
         const CAPS_AND_FN: u64 = 0x0081_0000;
 
-        assert!(is_circle_ask_macos_key_event(2, OPT, 0));
-        assert!(is_circle_ask_macos_key_event(2, OPT | CAPS_AND_FN, 0));
+        assert!(is_circle_ask_macos_key_event(2, CTRL | SHIFT, 0));
+        assert!(is_circle_ask_macos_key_event(2, CTRL | SHIFT | CAPS_AND_FN, 0));
         assert!(is_circle_ask_macos_key_event(2, CTRL | OPT, 0));
-        assert!(!is_circle_ask_macos_key_event(2, OPT, 1));
+        assert!(!is_circle_ask_macos_key_event(2, OPT, 0));
+        assert!(!is_circle_ask_macos_key_event(2, CTRL | SHIFT, 1));
         assert!(!is_circle_ask_macos_key_event(2, 0, 0));
         assert!(!is_circle_ask_macos_key_event(2, CMD | OPT, 0));
         assert!(!is_circle_ask_macos_key_event(2, SHIFT | OPT, 0));
-        assert!(!is_circle_ask_macos_key_event(0, OPT, 0));
+        assert!(!is_circle_ask_macos_key_event(0, CTRL | SHIFT, 0));
     }
 
     #[test]

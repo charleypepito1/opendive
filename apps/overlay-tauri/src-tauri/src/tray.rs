@@ -28,7 +28,7 @@ const MENU_QUIT: &str = "quit";
 pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let show_label = format!("Show / Focus HUD ({})", crate::GLOBAL_HOTKEY_LABEL);
     let show_item = MenuItem::with_id(app, MENU_SHOW_HUD, &show_label, true, None::<&str>)?;
-    let circle_label = if cfg!(target_os = "macos") { "Circle-to-Ask (Option+D / Ctrl+Option+D)" } else { "Circle-to-Ask (Alt+D)" };
+    let circle_label = "Circle-to-Ask (Ctrl+Shift+D)";
     let circle_item = MenuItem::with_id(app, MENU_CIRCLE_ASK, circle_label, true, None::<&str>)?;
     let hide_item = MenuItem::with_id(app, MENU_HIDE_HUD, "Hide HUD", true, None::<&str>)?;
     let abort_item = MenuItem::with_id(

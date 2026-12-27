@@ -16,6 +16,7 @@ from opendive_daemon import brain_runtime as _br
 from opendive_daemon import gbuffer_live as _gl
 from opendive_daemon import noca_controls as _nc
 from opendive_daemon import red_binding as _rb
+from opendive_daemon import stateful_vision as _sv
 from opendive_daemon import task_continuation as _tc
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import v37_runtime_wiring as _v37
@@ -166,8 +167,8 @@ class VisualActionExecutor:
         return self._record_gate_veto(status="aborted", message=f"Aborted by actuator gate: {reason_str}", outcome=_ver.OutcomeCode.TARGET_STALE if is_stale else _ver.OutcomeCode.NO_PERMISSION, reason=_ver.WhylineReasonCode.EPOCH_STALE if is_stale else _ver.WhylineReasonCode.UNKNOWN, detail=reason_str, evidence={"gate_reason": reason_str}, task_id=task_id, epoch=epoch, step_idx=step_idx, history=history)
 
     def _build_plan_kwargs(
-        self, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform,
-        goal: str, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", ""), prefer_escalation: bool = False,
+        self, *, frame_bytes: bytes | None, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform,
+        goal: str, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", ""), prefer_escalation: bool = False, state_delta_text: str = "",
     ) -> dict[str, Any]:
         ax_ctx = _gl.format_gbuffer_for_vlm(self.adapter, self.desktop_gbuffer, self.escalation, transform=transform)
         pref_browser = _va.resolve_effective_browser().name
@@ -176,6 +177,8 @@ class VisualActionExecutor:
             header_lines.append(f"Live Browser Tab: {browser_tab[0][:80]} | URL: {browser_tab[1][:140]}".strip(" |"))
         if style_block := _ws.format_style_for_planner(goal=goal, active_app=active_app):
             header_lines.append(style_block)
+        if state_delta_text:
+            header_lines.append(state_delta_text)
         if header_lines:
             ax_ctx = "\n".join([*header_lines, ax_ctx]).strip()
         kw: dict[str, Any] = {"screenshot_png": frame_bytes, "ax_text": ax_ctx, "history": list(history), "active_app": active_app, "image_mime": image_mime}
@@ -185,13 +188,13 @@ class VisualActionExecutor:
             kw["media_resolution"] = media_resolution
         if prefer_escalation and self._supports_prefer_escalation:
             kw["prefer_escalation"] = True
-        if temporal_frames and len(temporal_frames) >= 2:
+        if frame_bytes and temporal_frames and len(temporal_frames) >= 2:
             kw["temporal_frames" if self._supports_temporal_frames else "history"] = temporal_frames if self._supports_temporal_frames else [f"[Temporal context: {len(temporal_frames)} keyframes]", *kw["history"]]
         return kw
 
-    def _plan_step(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", ""), prefer_escalation: bool = False) -> Any:
+    def _plan_step(self, goal: str, *, frame_bytes: bytes | None, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", ""), prefer_escalation: bool = False, state_delta_text: str = "") -> Any:
         self._run_model_requests += 1
-        kw = self._build_plan_kwargs(frame_bytes=frame_bytes, history=history, active_app=active_app, image_mime=image_mime, transform=transform, goal=goal, temporal_frames=temporal_frames, media_resolution=media_resolution, browser_tab=browser_tab, prefer_escalation=prefer_escalation)
+        kw = self._build_plan_kwargs(frame_bytes=frame_bytes, history=history, active_app=active_app, image_mime=image_mime, transform=transform, goal=goal, temporal_frames=temporal_frames, media_resolution=media_resolution, browser_tab=browser_tab, prefer_escalation=prefer_escalation, state_delta_text=state_delta_text)
         return self.visual_planner.plan_visual_step(goal, **kw)
 
     def _plan_step_stream(self, goal: str, *, frame_bytes: bytes, history: list[str], active_app: str, image_mime: str, transform: _vt.LetterboxTransform, temporal_frames: list[Any] | None = None, media_resolution: str | None = None, browser_tab: tuple[str, str] = ("", ""), prefer_escalation: bool = False) -> Any:
@@ -334,6 +337,7 @@ class VisualActionExecutor:
         try:
             step_idx = (continuation.steps_taken + 1) if continuation is not None else 1
             total_turns, pivot_grants, max_pivot_grants, consecutive_pivots = 0, 0, (4 if max_steps >= 4 else 0), 0
+            carried_capture: tuple[_vt.CapturedWindow, Image.Image] | None = None
             while step_idx <= max_steps and total_turns < (max_steps + max_pivot_grants):
                 if (budget_stop := _check_run_budget(step_idx=step_idx, model_requests_used=self._run_model_requests, max_model_requests=max_model_requests, run_started=run_started, wall_clock_limit_s=wall_clock_limit_s, history=history)) is not None:
                     return _with_cont(budget_stop, step_idx) if wall_clock_limit_s <= 0 else budget_stop
@@ -341,6 +345,7 @@ class VisualActionExecutor:
                 if (veto := self._check_control_gates(step=None, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
                     return veto
                 if (bf_msg := _v38.check_live_blindfold_and_purge(probe, config=self.config, adapter=self.adapter, keyframe_ring=self.keyframe_ring, desktop_gbuffer=self.desktop_gbuffer, visual_redactor=self.visual_redactor)[0]) is not None:
+                    st.world_state.clear()
                     return AgentRunResult(status="blocked", message=bf_msg, tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
                 if (switched_app := self._switched_away_app(step_idx=step_idx, expected_app=st.expected_app, prev_nav_action=st.prev_nav_action, goal=goal)) is not None:
                     return AgentRunResult(status="ok", message=f"Paused - you switched to {switched_app}", tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=history)
@@ -351,7 +356,9 @@ class VisualActionExecutor:
                 hud_detail = plan_tracker.format_hud_detail(step_idx) or format_seeing_status(live_hud_app, utterance=goal, step_index=step_idx)
                 self._emit(_ev.StatusUpdateEvent(phase="seeing", detail=hud_detail, step_index=step_idx, total_steps=max_steps))
                 prefetched = (await self.speculative_capture.consume_fresh_async() if hasattr(self.speculative_capture, "consume_fresh_async") else self.speculative_capture.consume_fresh()) if (total_turns == 1 and self.speculative_capture is not None) else None
-                if prefetched is not None:
+                if carried_capture is not None:
+                    captured, base_img, carried_capture = carried_capture[0], carried_capture[1], None
+                elif prefetched is not None:
                     captured, base_img = prefetched.captured, prefetched.base_img
                     self.last_mog_marks = tuple(prefetched.mog_marks) if prefetched.mog_marks else _v36.ground_and_overlay_v36(base_img, self.mog_grounder)[1]
                 else:
@@ -359,19 +366,6 @@ class VisualActionExecutor:
                 self.change_gate.check(base_img, window_bounds=captured.window_bounds)
                 state_token = _nc.capture_state_token(step_index=step_idx, adapter=self.adapter, fallback_app=probe.active_app or "", desktop_gbuffer=self.desktop_gbuffer, bounds=captured.window_bounds)
                 _v38.emit_action_animation(self._emit, "seeing", window_bounds=captured.window_bounds, label=probe.active_app or "screen", target_id="vis-seeing", step_index=step_idx, total_steps=max_steps)
-                fov = _v37.prepare_foveated_step_frame(base_img, captured, self.config, escalation=self.escalation, encode_fn=self._encode_frame) if total_turns == 1 else None
-                media_res: str | None = "low"
-                if fov is not None:
-                    frame_bytes, image_mime, transform = fov
-                elif prefetched is not None:
-                    frame_bytes, image_mime, transform = prefetched.frame_bytes, prefetched.image_mime, prefetched.transform
-                else:
-                    vlm_src, marks = _v36.ground_and_overlay_v36(base_img, self.mog_grounder)
-                    self.last_mog_marks = marks or self.last_mog_marks
-                    padded, transform = _vt.letterbox_pad_image(vlm_src, canvas_size=self.config.vision.letterbox_size, window_bounds=captured.window_bounds)
-                    frame_bytes, image_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(padded, transform))
-                t_frames = _v36.select_temporal_frames_v36(self.keyframe_ring, goal) if total_turns == 1 else []
-                self.last_temporal_frames = t_frames if len(t_frames) >= 2 else self.last_temporal_frames
                 raw_live = state_token.active_app or ""
                 live_app = raw_live if (raw_live and "opendive" not in raw_live.lower()) else (st.expected_app or (probe.active_app if "opendive" not in (probe.active_app or "").lower() else ""))
                 live_tab, _ = await asyncio.gather(
@@ -383,8 +377,41 @@ class VisualActionExecutor:
                         visual_redactor_ready=bool(self.visual_redactor is not None and getattr(self.visual_redactor, "ready", False)),
                     ),
                 )
+                curr_snap = self.desktop_gbuffer.snapshot() if self.desktop_gbuffer is not None else None
+                delta_text, delta_count = _sv.build_gbuffer_delta_text(st.world_state.prev_gbuffer_snap, curr_snap, transform=st.world_state.prev_transform)
+                obs_mode, roi_box = st.world_state.decide_mode(
+                    step_idx=step_idx, active_app=live_app or "", active_url=live_tab[1] or probe.active_url or "",
+                    window_bounds=captured.window_bounds, curr_snap=curr_snap, delta_count=delta_count,
+                    curr_frame=base_img, prefer_escalation=(consecutive_pivots > 0 or brain_state.veto_pending_action),
+                )
+                if obs_mode == "text_only" and not bool(getattr(self.visual_planner, "supports_text_only_turns", False)):
+                    obs_mode = "full"
+                fov = _v37.prepare_foveated_step_frame(base_img, captured, self.config, escalation=self.escalation, encode_fn=self._encode_frame) if total_turns == 1 else None
+                media_res: str | None = "low"
+                if obs_mode == "text_only" and st.world_state.prev_transform is not None:
+                    frame_bytes, image_mime, transform = b"", "image/jpeg", st.world_state.prev_transform
+                elif obs_mode == "roi" and roi_box is not None:
+                    frame_bytes, image_mime, transform = _sv.prepare_roi_observation(base_img, captured.window_bounds, roi_box, encode_fn=self._encode_frame)
+                elif fov is not None:
+                    frame_bytes, image_mime, transform, obs_mode = fov[0], fov[1], fov[2], "full"
+                elif prefetched is not None:
+                    frame_bytes, image_mime, transform, obs_mode = prefetched.frame_bytes, prefetched.image_mime, prefetched.transform, "full"
+                else:
+                    obs_mode = "full"
+                    vlm_src, marks = _v36.ground_and_overlay_v36(base_img, self.mog_grounder)
+                    self.last_mog_marks = marks or self.last_mog_marks
+                    padded, transform = _vt.letterbox_pad_image(vlm_src, canvas_size=self.config.vision.letterbox_size, window_bounds=captured.window_bounds)
+                    frame_bytes, image_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(padded, transform))
+                st.world_state.commit_observation(
+                    mode=obs_mode, active_app=live_app or "", active_url=live_tab[1] or probe.active_url or "",
+                    window_bounds=captured.window_bounds, curr_snap=curr_snap, curr_frame=base_img, transform=transform,
+                )
+                t_frames = _v36.select_temporal_frames_v36(self.keyframe_ring, goal) if (total_turns == 1 and obs_mode == "full") else []
+                self.last_temporal_frames = t_frames if len(t_frames) >= 2 else self.last_temporal_frames
                 obs_ms = (time.perf_counter() - t_step) * 1000.0
                 rendered_hist = plan_tracker.inject_into_history(step_ledger.render_history(history), working_memory=working_memory)
+                if (state_banner := st.world_state.build_state_banner()) is not None:
+                    rendered_hist = [state_banner, *rendered_hist]
                 turn_or_err = await _vst.run_streaming_or_batch_turn(
                     self, st, step_idx=step_idx, base_img=base_img,
                     captured_bounds=captured.window_bounds, transform=transform,
@@ -392,6 +419,7 @@ class VisualActionExecutor:
                     live_app=live_app, live_tab=live_tab, t_frames=t_frames, media_res=media_res,
                     prefer_escalation=(consecutive_pivots > 0 or brain_state.veto_pending_action),
                     state_token=state_token, t_step=t_step, obs_ms=obs_ms,
+                    obs_mode=obs_mode, state_delta_text=delta_text,
                 )
                 if isinstance(turn_or_err, AgentRunResult):
                     return turn_or_err
@@ -403,9 +431,20 @@ class VisualActionExecutor:
                             blindfold_active=bool(_v38.check_live_blindfold_and_purge(probe, config=self.config, adapter=self.adapter)[0]),
                         )
                     return turn.terminal
-                if self.step_delay_s > 0 and step_idx < max_steps and not turn.pivot_blocked:
-                    settle = max(self.step_delay_s, 0.25) if turn.post_url_settle else (max(self.step_delay_s, 0.32) if st.prev_nav_action else (max(self.step_delay_s, 0.18) if turn.post_click_settle else self.step_delay_s))
-                    await asyncio.sleep(settle)
+                if turn.settled_capture is not None:
+                    carried_capture = turn.settled_capture
+                elif self.step_delay_s > 0 and step_idx < max_steps and not turn.pivot_blocked:
+                    if st.world_state.expect_external_response and turn.acted_mutating:
+                        ref_img = turn.post_action_img or st.world_state.prev_frame or base_img
+                        cw_ok, _, cw_cap, cw_img = await _sv.wait_for_screen_response(
+                            ref_img, self._capture_screen, max_wait_s=1.8, abort_check=abort_check,
+                        )
+                        st.world_state.note_change_wait_result(changed=cw_ok)
+                        if cw_cap is not None and cw_img is not None:
+                            carried_capture = (cw_cap, cw_img)
+                    else:
+                        settle = max(self.step_delay_s, 0.25) if turn.post_url_settle else (max(self.step_delay_s, 0.32) if st.prev_nav_action else (max(self.step_delay_s, 0.18) if turn.post_click_settle else self.step_delay_s))
+                        await asyncio.sleep(settle)
                 if turn.step_may_shift and (post_app := self._active_app_name()) and "opendive" not in post_app.lower() and (st.prev_nav_action or (turn.step_pre_app and post_app.lower() != turn.step_pre_app.lower())):
                     st.expected_app = post_app
                 if turn.pivot_blocked:

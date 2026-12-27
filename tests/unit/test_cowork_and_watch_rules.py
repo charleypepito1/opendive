@@ -200,8 +200,11 @@ def test_watch_rule_executes_mid_task_without_aborting_and_speaks_tts() -> None:
         def get_partial_text(self) -> str:
             return "clue"
 
+    from opendive_audio.exec_interrupt import ExternalCallDetector
+
     gate = ExecInterruptGate(
         platform="darwin",
+        call_detector=ExternalCallDetector(probe_fn=lambda: False),
         apple_transcriber=_FakeAppleSpeech(),
         vad_fn=lambda _chunk: 0.95,
         watch_phrase_matcher=lambda txt: daemon.watch_rules.match(txt) is not None,

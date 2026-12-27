@@ -9,27 +9,61 @@
 .overlay-root.circle-ask-active,
 .overlay-root.circle-ask-active > svg {
   cursor: crosshair;
-  background: rgba(12, 12, 12, 0.08);
+  background: rgba(12, 12, 12, 0.16);
 }
 
-.od-circle-bar,
-.od-circle-hint {
+.od-circle-pill {
   position: fixed;
-  top: 44px;
+  top: 40px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 10px;
-  width: min(620px, calc(100% - 32px));
-  padding: 8px 12px;
-  background: rgba(12, 12, 12, 0.96);
+  padding: 6px 11px;
+  background: rgba(12, 12, 12, 0.94);
   border: 1px solid rgba(224, 163, 59, 0.55);
   color: var(--tx);
-  font: 500 13px/1.3 var(--font);
-  box-shadow: 0 12px 32px rgba(12, 12, 12, 0.62);
+  font: 500 12px/1.25 var(--font);
+  box-shadow: 0 10px 28px rgba(12, 12, 12, 0.58);
   cursor: default;
   z-index: 4;
+}
+
+.od-circle-pill-text {
+  color: rgba(232, 230, 227, 0.82);
+  white-space: nowrap;
+}
+
+.od-circle-bar,
+.od-circle-hint {
+  position: fixed;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: rgba(12, 12, 12, 0.97);
+  border: 1px solid rgba(224, 163, 59, 0.65);
+  color: var(--tx);
+  font: 500 13px/1.3 var(--font);
+  box-shadow: 0 14px 36px rgba(12, 12, 12, 0.68);
+  cursor: default;
+  z-index: 5;
+}
+
+.od-circle-ask-btn {
+  flex: none;
+  padding: 3px 10px;
+  background: var(--amber);
+  border: 1px solid var(--amber);
+  color: var(--bg);
+  font: 600 11px/1.2 var(--mono);
+  letter-spacing: .04em;
+  cursor: pointer;
+}
+
+.od-circle-ask-btn:hover {
+  opacity: 0.9;
 }
 
 .od-circle-badge {

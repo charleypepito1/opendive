@@ -60,10 +60,14 @@ async def run_streaming_or_batch_turn(
     state_token: Any,
     t_step: float,
     obs_ms: float,
+    obs_mode: str = "full",
+    state_delta_text: str = "",
 ) -> _vbr.BatchTurnOutcome | AgentRunResult:
     """Stream SSE steps directly into early execution when supported; fall back cleanly to batch POST."""
     t_inf0 = time.perf_counter()
-    if _should_use_sse_stream(ex):
+    use_text_only = obs_mode == "text_only"
+    plan_frame: bytes | None = None if use_text_only else frame_bytes
+    if not use_text_only and _should_use_sse_stream(ex):
         queue: asyncio.Queue[Any] = asyncio.Queue()
         stats: dict[str, Any] = {"steps": 0, "ttfa_ms": 0.0, "provider": "", "first_act": ""}
 
@@ -128,9 +132,10 @@ async def run_streaming_or_batch_turn(
 
     try:
         outcome = await ex._plan_step(
-            st.goal, frame_bytes=frame_bytes, history=rendered_hist, active_app=live_app,
-            image_mime=image_mime, transform=transform, temporal_frames=t_frames if len(t_frames) >= 2 else None,
+            st.goal, frame_bytes=plan_frame, history=rendered_hist, active_app=live_app,
+            image_mime=image_mime, transform=transform, temporal_frames=t_frames if (not use_text_only and len(t_frames) >= 2) else None,
             media_resolution=media_res, browser_tab=live_tab, prefer_escalation=prefer_escalation,
+            state_delta_text=state_delta_text,
         )
     except Exception as exc:
         return AgentRunResult(status="error", message=format_friendly_error(scrub_secrets(f"Visual planner failed: {exc}")), tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=st.history)
@@ -138,7 +143,8 @@ async def run_streaming_or_batch_turn(
     batch = outcome.steps if outcome.steps else (outcome.step,)
     if batch[0].plan or batch[0].plan_step is not None:
         st.plan_tracker.adopt_llm_plan(batch[0].plan, batch[0].plan_step)
-    _ve_log_diag(f"visual_step: step={step_idx} obs_ms={obs_ms:.0f} inf_ms={inf_ms:.0f} kb={len(frame_bytes)//1024} provider={outcome.provider} act={batch[0].action}")
+    kb_sent = 0 if plan_frame is None else (len(plan_frame) // 1024)
+    _ve_log_diag(f"visual_step: step={step_idx} obs_ms={obs_ms:.0f} inf_ms={inf_ms:.0f} kb={kb_sent} obs_mode={obs_mode} provider={outcome.provider} act={batch[0].action}")
     return await _vbr.execute_visual_batch(
         ex, st, batch=batch, step_idx=step_idx, base_img=base_img,
         captured_bounds=captured_bounds, transform=transform,

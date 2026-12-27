@@ -156,11 +156,11 @@ class _VisionLayer(VisualPlannerClient):
         super().__init__(endpoint, **kwargs)
         self.layer, self.warm_only = layer, warm_only
 
-    async def plan_visual_step(self, goal: str, *, screenshot_png: bytes, **kwargs: Any) -> VisualPlanOutcome:
+    async def plan_visual_step(self, goal: str, *, screenshot_png: bytes | None, **kwargs: Any) -> VisualPlanOutcome:
         if self.warm_only and self.endpoint.model not in await _ollama_loaded_models(self):
             _diag("vision L1 provider=ollama skipped=cold_or_unavailable")
             raise _ColdModelError("Ollama vision model is no longer resident in VRAM")
-        if self.endpoint.wire_format == "gemini_native" and "media_resolution" not in kwargs:
+        if screenshot_png and self.endpoint.wire_format == "gemini_native" and "media_resolution" not in kwargs:
             # Read only the image header. An escalation can outlive the first cropped frame.
             with contextlib.suppress(OSError), Image.open(BytesIO(screenshot_png), formats=("JPEG", "PNG")) as image:
                 if 384 <= image.width == image.height <= 448:
@@ -206,11 +206,11 @@ class CascadingVisualPlannerClient(VisualPlannerClient):
         await self.cloud_client.close()
 
     async def plan_visual_step(
-        self, goal: str, *, screenshot_png: bytes, history: Sequence[str] = (),
+        self, goal: str, *, screenshot_png: bytes | None, history: Sequence[str] = (),
         temporal_frames: Sequence[Any] | None = None, **kwargs: Any,
     ) -> VisualPlanOutcome:
         kwargs.update(screenshot_png=screenshot_png, history=history, temporal_frames=temporal_frames)
-        if self._l1_ready() and not _needs_cloud_escalation_before_l1(history, temporal_frames):
+        if screenshot_png and self._l1_ready() and not _needs_cloud_escalation_before_l1(history, temporal_frames):
             try:
                 local = await self.local_client.plan_visual_step(goal, **kwargs)
             except _ColdModelError:

@@ -18,7 +18,7 @@ _LOG_PATH: Path | None = None
 # Only these event names and typed fields may cross the disk boundary. Message
 # bodies, event payloads, paths and exception strings are untrusted free text.
 _EVENTS = frozenset({"daemon_start", "daemon_shutdown", "audio", "audio_started", "audio_start_failed", "audio_pump_error", "browser_bridge_auth_failed", "browser_bridge_connected", "browser_bridge_disconnected", "browser_bridge_rejected", "browser_bridge_started", "command_form", "command_form_fallthrough", "command_form_reject_ungrounded_dom", "command_form_skip_blind_ask", "command_form_skip_foreign_app", "direct_hit", "direct_hit_stencil_veto", "discourse_dismiss_question", "discourse_pick", "dispatch_done", "dispatch_error", "event_in", "event_out", "hud_focus_changed", "stt_whisper_server", "visual_open_url", "visual_step", "win_native_rpc_invalid_env"})
-_NUMERIC = frozenset({"ms", "obs_ms", "inf_ms", "ttfa_ms", "stt_ms", "exec_ms", "router_ms", "total_ms", "observation_ms", "inference_ms", "dispatch_ms", "cold_open_ms", "latency_ms", "elapsed_ms", "duration_ms", "step", "idx", "kb", "score", "drift", "count"})
+_NUMERIC = frozenset({"ms", "obs_ms", "inf_ms", "ttfa_ms", "wait_ms", "stt_ms", "exec_ms", "router_ms", "total_ms", "observation_ms", "inference_ms", "dispatch_ms", "cold_open_ms", "latency_ms", "elapsed_ms", "duration_ms", "step", "idx", "kb", "score", "drift", "count"})
 _BOOLEAN = frozenset({"ok", "focused", "mic_open", "gpu", "cuda_dll", "direct_hit"})
 _CODES = {
     "platform": "darwin win32 linux",
@@ -30,6 +30,7 @@ _CODES = {
     "method": "uia_invoke uia_click ocr_click dom_click ax_click",
     "act": "click double_click right_click type press scroll hover drag navigate done ask_user wait",
     "mode": "standby always_on push_to_talk hotkey background drive dry_run guide",
+    "obs_mode": "text text_only roi full",
 }
 _WS_EVENT_TYPES = frozenset({"state_changed", "audio_level", "transcript_update", "tier0_flash", "overlay_highlight", "overlay_clear", "confirm_request", "qa_answer", "blindfold_status", "action_result", "mode_changed", "status_update", "hold_state", "plan_card", "surface_card", "runtime_settings", "macro_suggestion", "undo_result", "skill_proposal", "visual_memory_status", "typed_command", "confirm_decision", "abort_request", "hud_focus_changed", "set_mode", "voice_trigger", "resume_hold", "revise_plan", "update_runtime_settings", "macro_decision", "skill_decision", "browser_state_trigger"})
 _EVENT_DICT_KEYS = frozenset({"phase", "state", "status", "tier", "reason", "latency_ms"})
