@@ -114,11 +114,29 @@
 
     <video hidden id="promo-video" class="wrap" controls playsinline preload="none" poster="./assets/hero_banner.png" aria-label="OpenDive product film"></video>
     <section id="benchmarks" class="wrap section">
+      <dl class="metrics" aria-label="Measured benchmarks on Apple M1 8 GB">
+        <div>
+          <dt>0.39 ms · $0</dt>
+          <dd><strong>Learn-Once Replay</strong><span>Verified multi-step runs compile locally and replay with 0 LLM calls.</span></dd>
+        </div>
+        <div>
+          <dt>32.5% faster</dt>
+          <dd><strong>SSE Streaming Actions</strong><span>Step 1 fires at 2,193 ms vs 3,247 ms batch wait (1,054 ms saved).</span></dd>
+        </div>
+        <div>
+          <dt>0 GPUs</dt>
+          <dd><strong>Tested on an old M1</strong><span>Base 2020 Mac M1 (8 GB). Newer Macs &amp; RTX PCs run even faster.</span></dd>
+        </div>
+        <div>
+          <dt>Co-work</dt>
+          <dd><strong>Split-Screen + Triggers</strong><span>Draft on one half while you work on the other; say “clue” on demand.</span></dd>
+        </div>
+      </dl>
       <div class="proof-head">
         <div>
           <span class="label">Real product &amp; measured proof</span>
           <h2>Fast on an old <em>M1 Mac.</em></h2>
-          <p>Every number below was measured on a base 2020 Apple M1 (8 GB RAM, 0 external GPUs). On M2/M3/M4 Macs or Windows/Linux RTX PCs, local routing and desktop execution run even faster.</p>
+          <p>Every number above was measured on a base 2020 Apple M1 (8 GB RAM, 0 external GPUs). Faster hardware unlocks even higher local routing and desktop speed.</p>
         </div>
         <div class="proof-tabs" role="group" aria-label="Real product views">
           <button data-proof="product" aria-pressed="true">Real Desktop UI</button>
@@ -126,32 +144,22 @@
           <button data-proof="architecture" aria-pressed="false">0-GPU Architecture</button>
         </div>
       </div>
-      <div class="metrics" aria-label="Measured benchmarks on Apple M1 8 GB">
-        <article>
-          <strong>0.39 ms · $0</strong>
-          <span>Learn-Once Replay</span>
-          <p>Verified multi-step workflows compile locally and replay with 0 LLM calls across desktop &amp; browser.</p>
-        </article>
-        <article>
-          <strong>32.5% faster</strong>
-          <span>SSE Streaming Actions</span>
-          <p>Step 1 fires at 2,193 ms vs 3,247 ms batch wait (1,054 ms saved) while Steps 2 to 4 stream live.</p>
-        </article>
-        <article>
-          <strong>0 GPUs</strong>
-          <span>Runs on 8 GB M1</span>
-          <p>No H200 cluster or video-stream loop required. Better hardware unlocks even faster local routing.</p>
-        </article>
-        <article>
-          <strong>Co-work</strong>
-          <span>Split-Screen + Triggers</span>
-          <p>Draft replies on one half while you work on the other, with voice watch-words like “clue” on demand.</p>
-        </article>
+      <div class="proof-stage" aria-live="polite">
+        <div id="proof-hud" class="hud-pair">
+          <figure>
+            <img src="./assets/hud_orb_listening.png" loading="lazy" alt="Real OpenDive floating voice orb listening on desktop">
+            <figcaption><strong>Floating Companion Orb.</strong> Local speech + double-clap wake, non-focus-stealing overlay.</figcaption>
+          </figure>
+          <figure>
+            <img src="./assets/hud_permission_card.png" loading="lazy" alt="Real OpenDive Precision Rail RED approval card with Edit, Cancel and Approve">
+            <figcaption><strong>Precision Rail RED Gate.</strong> Hard pause before irreversible actions; edit inline or press Esc twice.</figcaption>
+          </figure>
+        </div>
+        <figure id="proof-chart" hidden>
+          <img id="proof-img" src="./assets/proof_sse_benchmark.png" loading="lazy" alt="Live Gemini Helium 4-step benchmark on Apple M1 8 GB showing 2,193 ms SSE TTFA vs 3,247 ms full batch wait and 0.39 ms Learn-Once replay">
+          <figcaption id="proof-cap">Live Gemini Helium 4-step benchmark on a base 2020 Mac M1 (8 GB, 0 GPUs): Step 1 fires 1,054 ms (32.5%) sooner over SSE, and repeat runs replay in 0.39 ms for $0.</figcaption>
+        </figure>
       </div>
-      <figure class="proof-stage">
-        <img id="proof-img" src="./assets/proof_real_product.png" loading="lazy" alt="Real OpenDive desktop UI screenshots: floating voice orb, Precision Rail RED approval gate, and local Writing Voice settings">
-        <figcaption id="proof-cap">Real Tauri v2 desktop screenshots from OpenDive v1.1.1: non-focus-stealing voice orb, Precision Rail RED approval card, and local Writing Voice workbench.</figcaption>
-      </figure>
     </section>
     <section class="wrap section split" id="how-it-works">
       <div><span class="label">How it works</span><h2>From speech<br>to action.</h2>

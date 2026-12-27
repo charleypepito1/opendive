@@ -177,11 +177,6 @@ function drawSignal() {
 new ResizeObserver(drawSignal).observe(canvas);
 
 const proofViews = {
-  product: {
-    src: './assets/proof_real_product.png',
-    alt: 'Real OpenDive desktop UI screenshots: floating voice orb, Precision Rail RED approval gate, and local Writing Voice settings',
-    cap: 'Real Tauri v2 desktop screenshots from OpenDive v1.1.1: non-focus-stealing voice orb, Precision Rail RED approval card, and local Writing Voice workbench.'
-  },
   benchmark: {
     src: './assets/proof_sse_benchmark.png',
     alt: 'Live Gemini Helium 4-step benchmark on Apple M1 8 GB showing 2,193 ms SSE TTFA vs 3,247 ms full batch wait and 0.39 ms Learn-Once replay',
@@ -195,12 +190,16 @@ const proofViews = {
 };
 for (const button of all('[data-proof]')) {
   button.onclick = () => {
-    const view = proofViews[button.dataset.proof];
-    if (!view) return;
+    const key = button.dataset.proof;
     all('[data-proof]').forEach(b => b.setAttribute('aria-pressed', b === button));
-    $('#proof-img').src = view.src;
-    $('#proof-img').alt = view.alt;
-    $('#proof-cap').textContent = view.cap;
+    const showHud = key === 'product';
+    $('#proof-hud').hidden = !showHud;
+    $('#proof-chart').hidden = showHud;
+    if (!showHud && proofViews[key]) {
+      $('#proof-img').src = proofViews[key].src;
+      $('#proof-img').alt = proofViews[key].alt;
+      $('#proof-cap').textContent = proofViews[key].cap;
+    }
   };
 }
 
