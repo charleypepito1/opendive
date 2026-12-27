@@ -175,6 +175,7 @@ async def test_missed_clicks_never_trigger_premature_completion(
     )
     res = await executor.run("click missing", ContextProbe(utterance="click missing", active_app="Chrome"), max_steps=3)
     assert res.status == "max_steps_exhausted"
+    assert res.continuation is not None and res.continuation.steps_taken == 3
     assert res.ok is False
 
 

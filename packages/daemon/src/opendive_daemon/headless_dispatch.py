@@ -267,6 +267,12 @@ def run_live_agent_controlled(
         return DispatchOutcome(status="aborted", state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message="held_by_user", total_ms=total_ms)
     if daemon.fsm.state == DaemonState.EXECUTING and daemon._active_task_id in {None, resolved_id}:
         daemon._emit(daemon.fsm.complete(res.status))
+    if (res.status == "max_steps_exhausted" and isinstance(res.continuation, _tc.VisualContinuationState)
+            and res.continuation.wall_clock_limit_s <= 0 and daemon.fsm.state == DaemonState.IDLE
+            and daemon._active_task_id == resolved_id and daemon._suppress_abort_task_id != resolved_id):
+        from opendive_daemon.vision_pause import offer
+        message = offer(daemon, utterance, probe, res.continuation)
+        return DispatchOutcome(status="executed", state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message=message, total_ms=total_ms)
     if res.status == "ask_user" and daemon._active_task_id in {None, resolved_id}:
         from opendive_daemon.headless import PendingQuestion
         opts, clean_q = ensure_teach_option(res.question_options), strip_retry_header(utterance)

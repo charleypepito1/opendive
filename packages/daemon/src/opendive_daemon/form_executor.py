@@ -104,7 +104,7 @@ def handle_discourse_precheck(
 
     pq = daemon._pending_question
     pq_active = False
-    if pq is not None:
+    if pq is not None and pq.pause is None:
         if (time.monotonic() - pq.asked_at) > 90.0:
             daemon._pending_question = None
         else:

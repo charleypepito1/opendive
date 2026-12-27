@@ -313,7 +313,7 @@ class VisualActionExecutor:
         restore_non_hud_focus()
 
         def _with_cont(res: AgentRunResult, cur_step_idx: int) -> AgentRunResult:
-            if res.status == "needs_confirmation" and res.continuation is None:
+            if res.status in {"needs_confirmation", "max_steps_exhausted"} and res.continuation is None:
                 res.continuation = _tc.VisualContinuationState(
                     goal=goal, plan_steps=plan_tracker.steps, plan_current_step=plan_tracker.current_step,
                     plan_llm_owned=plan_tracker.llm_owned, working_memory_notes=working_memory.notes,
@@ -336,7 +336,7 @@ class VisualActionExecutor:
             total_turns, pivot_grants, max_pivot_grants, consecutive_pivots = 0, 0, (4 if max_steps >= 4 else 0), 0
             while step_idx <= max_steps and total_turns < (max_steps + max_pivot_grants):
                 if (budget_stop := _check_run_budget(step_idx=step_idx, model_requests_used=self._run_model_requests, max_model_requests=max_model_requests, run_started=run_started, wall_clock_limit_s=wall_clock_limit_s, history=history)) is not None:
-                    return budget_stop
+                    return _with_cont(budget_stop, step_idx) if wall_clock_limit_s <= 0 else budget_stop
                 total_turns += 1
                 if (veto := self._check_control_gates(step=None, step_idx=step_idx, task_id=resolved_task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
                     return veto
@@ -427,7 +427,7 @@ class VisualActionExecutor:
 
             self.outcome_ledger.record(_ver.OutcomeCode.UNKNOWN, task_id=resolved_task_id, epoch=epoch, step_index=max_steps, component="visual_executor", detail="max_steps_exhausted")
             exhausted_receipt = self.whyline_log.record(task_id=resolved_task_id, epoch=epoch, step_index=max_steps, component="visual_executor", outcome=_ver.OutcomeCode.UNKNOWN, reason_code=_ver.WhylineReasonCode.MAX_STEPS_EXHAUSTED, evidence_fields={"max_steps": max_steps, "steps_taken": max_steps})
-            return AgentRunResult(status="max_steps_exhausted", message=f"Exhausted max visual steps ({max_steps}) without completing goal", tier=ExecutionTier.TIER3A, steps_taken=max_steps, history=history, whyline_receipt=exhausted_receipt)
+            return _with_cont(AgentRunResult(status="max_steps_exhausted", message=f"Exhausted max visual steps ({max_steps}) without completing goal", tier=ExecutionTier.TIER3A, steps_taken=max_steps, history=history, whyline_receipt=exhausted_receipt), step_idx)
         finally:
             self._emit(_ev.OverlayClearEvent(target_id=None))
 
