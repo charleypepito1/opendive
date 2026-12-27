@@ -416,6 +416,7 @@ async def run_ws_server_loop(
             await handle_circle_ask(
                 event,
                 probe=probe,
+                config=config,
                 safety_cfg=config.safety,
                 qa_engine=qa_engine,
                 screen_size=_detect_screen_size(),

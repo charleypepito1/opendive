@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw
 from opendive_mcp.qa_steer import ScreenQaEngine, check_qa_blindfold
 from opendive_protocol import events as ev
 from opendive_protocol.actions import ContextProbe
-from opendive_protocol.config import SafetyConfig
+from opendive_protocol.config import OpenDiveConfig, SafetyConfig
 
 _CONTEXT_PAD_PX = 72
 _CALLOUT_MAX_CHARS = 180
@@ -71,6 +71,7 @@ async def handle_circle_ask(
     event: ev.CircleAskEvent,
     *,
     probe: ContextProbe,
+    config: OpenDiveConfig | None = None,
     safety_cfg: SafetyConfig | None = None,
     capture_screen_png: Callable[[], bytes | None] | None = None,
     qa_engine: ScreenQaEngine | None = None,
@@ -78,7 +79,7 @@ async def handle_circle_ask(
     emit: Callable[[ev.ServerEvent], Any] | None = None,
 ) -> ev.QaAnswerEvent:
     """Handle a Circle-to-Ask query safely, emitting a floating callout right beside ``event.bounds``."""
-    cfg = safety_cfg or SafetyConfig()
+    cfg = safety_cfg or (config.safety if config is not None else SafetyConfig())
     bf = check_qa_blindfold(probe, cfg)
     if bf.blocked:
         target_desc = probe.active_app or probe.active_window_title or "this window"
@@ -101,7 +102,49 @@ async def handle_circle_ask(
     )
 
     engine = qa_engine
-    if engine is not None and capture_screen_png is not None:
+    if engine is None and config is not None:
+        from opendive_daemon.agent_backends import (
+            _resolve_vlm_for_config,
+            call_text_or_vision_qa,
+            capture_active_window_ram,
+        )
+
+        vlm = _resolve_vlm_for_config(config)
+        if vlm is not None:
+            _, model, url, key, wire = vlm
+
+            async def _live_vision(q: str, png_bytes: bytes) -> str:
+                return await call_text_or_vision_qa(
+                    system_prompt="Explain the UI button highlighted by the amber circle in 1-2 short, direct sentences.",
+                    user_prompt=q,
+                    url=url,
+                    model=model,
+                    api_key=key,
+                    wire_format=wire,
+                    png_bytes=png_bytes,
+                    media_resolution="high",
+                )
+
+            def _live_capture(_p: ContextProbe) -> bytes:
+                raw = capture_screen_png() if capture_screen_png is not None else None
+                if not raw:
+                    cap = capture_active_window_ram(None)
+                    buf = io.BytesIO()
+                    cap.image.save(buf, format="PNG")
+                    raw = buf.getvalue()
+                return crop_circled_region(raw, event.bounds, screen_size=screen_size)
+
+            engine = ScreenQaEngine(safety_cfg=cfg, capture_provider=_live_capture, vision_llm=_live_vision)
+            ans = await engine.answer(prompt, probe, prefer_vision=True)
+        else:
+            ans = ev.QaAnswerEvent(
+                query=question,
+                answer="Configure a vision model in Setup to inspect circled UI elements.",
+                source="general",
+                speaking_tts=False,
+                citations=[],
+            )
+    elif engine is not None and capture_screen_png is not None:
         def _circled_capture(_probe: ContextProbe) -> bytes:
             raw = capture_screen_png()
             if not raw:

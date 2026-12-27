@@ -225,6 +225,7 @@ export class OpenDiveWsClient {
   sendMacroDecision(suggestionId, decision) { return this.sendEvent(createMacroDecisionEvent(suggestionId, decision)); }
   sendSkillDecision(skillId, decision) { return this.sendEvent(createSkillDecisionEvent(skillId, decision)); }
   sendBrowserStateTrigger(payload = {}) { return this.sendEvent(createBrowserStateTriggerEvent(payload)); }
+  sendCircleAsk(bounds, question = "What does this do?") { return this.sendEvent(createCircleAskEvent(bounds, question)); }
 
   injectEnvelope(envelope) {
     if (!envelope || envelope.protocol_version !== PROTOCOL_VERSION || !envelope.event?.type) return false;

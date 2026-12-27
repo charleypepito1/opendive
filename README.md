@@ -41,7 +41,7 @@ Every number below was measured on a base 8 GB Apple M1 MacBook with zero extern
 | **SSE Streaming Vision (`Chimp Test`)** | **`7/7` levels (`49/49` clicks, `0` strikes)**, up to `-1,509 ms` TTFA | Step 1 executes the millisecond its JSON closes while Steps 2 to 10 stream live (`1` frame/level, `0` DOM cheats). |
 | **4-Step Form SSE Streaming** | **`2,193 ms` vs `3,247 ms`** (`-1,054 ms` / `32.5%` faster) | Instant stream cancellation if any step hits a RED approval gate or Blindfold. |
 | **Zero-Token Workflow Replay** | **`0.39 ms` dispatch · `0` tokens (`$0`)** | Verified multi-step tasks compile locally (`opendive workflows export/import`) and self-heal via Vision if UI changes. |
-| **Local Voice, Voice Lock & Co-Work** | **`61 ms` warm Apple Speech** + 50/50 split-screen + Circle-to-Ask (`Alt+D`) | Move your mouse freely to play Wordle while OpenDive drafts on the other half (top-left corner fling or `2x Esc` to abort); optional on-device speaker lock ignores background audio. |
+| **Local Voice, Voice Lock & Co-Work** | **`61 ms` warm Apple Speech** + 50/50 split-screen + Circle-to-Ask (`Option+D` / `Alt+D`) | Move your mouse freely to play Wordle while OpenDive drafts on the other half (top-left corner fling or `2x Esc` to abort); optional on-device speaker lock ignores background audio. |
 
 ![OpenDive v1.1.1 live Chimp Test 7/7 levels at 1x real-time](docs/assets/live_chimp_m1.gif)
 

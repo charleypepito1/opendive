@@ -1,5 +1,10 @@
-// Circle-to-Ask interactive lasso overlay (Alt+D to circle any UI button and ask what it does).
+// Circle-to-Ask interactive lasso overlay (Option+D on macOS, Alt+D on Windows/Linux).
 (function attachCircleAsk(global) {
+  function setOverlayClickthrough(ignore) {
+    const inv = global.__TAURI__?.core?.invoke ?? global.__TAURI_INTERNALS__?.invoke;
+    if (typeof inv === "function") void inv("set_overlay_clickthrough", { ignore: Boolean(ignore) });
+  }
+
   function createCircleAsk(root, sendEvent) {
     const svg = root.querySelector("svg");
     let active = false;
@@ -8,6 +13,7 @@
     let pathEl = null;
 
     function cancel() {
+      const wasActive = active;
       active = false;
       dragging = false;
       points = [];
@@ -17,6 +23,7 @@
       }
       root.style.pointerEvents = "";
       root.style.cursor = "";
+      if (wasActive) setOverlayClickthrough(true);
     }
 
     function start(question = "What does this do?") {
@@ -25,6 +32,7 @@
       root.style.pointerEvents = "auto";
       root.style.cursor = "crosshair";
       root.dataset.circleQuestion = question;
+      setOverlayClickthrough(false);
     }
 
     root.addEventListener("pointerdown", (e) => {
@@ -68,7 +76,7 @@
 
     global.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && active) cancel();
-      if (e.altKey && (e.key === "d" || e.key === "D") && !active) {
+      if (e.altKey && (e.code === "KeyD" || e.key === "d" || e.key === "D" || e.key === "\u2202") && !active) {
         e.preventDefault();
         start();
       }

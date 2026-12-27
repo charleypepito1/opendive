@@ -3,7 +3,35 @@
 use std::env;
 use std::path::PathBuf;
 
-use tauri_plugin_global_shortcut::Code;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+use crate::panel_macos::OVERLAY_CANVAS_LABEL;
+
+/// Tauri event emitted to `overlay-canvas` on Option+D (macOS) / Alt+D (Windows/Linux).
+pub const CIRCLE_ASK_EVENT: &str = "circle-ask-trigger";
+
+pub(crate) fn set_overlay_canvas_clickthrough(app: &AppHandle, ignore: bool) -> Result<(), String> {
+    if let Some(canvas) = app.get_webview_window(OVERLAY_CANVAS_LABEL) {
+        #[cfg(target_os = "windows")]
+        if !ignore { let _ = crate::panel_win::set_overlay_canvas_visible_win(app, true); }
+        canvas.set_ignore_cursor_events(ignore).map_err(|e| format!("overlay clickthrough failed: {}", e))?;
+    }
+    let _ = crate::set_global_escape_dismiss(app, !ignore);
+    Ok(())
+}
+
+pub(crate) fn register_circle_ask_hotkey(app: &AppHandle) -> Result<(), String> {
+    let sc = Shortcut::new(Some(Modifiers::ALT), Code::KeyD);
+    app.global_shortcut()
+        .on_shortcut(sc, |handle, _sc, ev| {
+            if matches!(ev.state, ShortcutState::Pressed) {
+                let _ = set_overlay_canvas_clickthrough(handle, false);
+                let _ = handle.emit_to(OVERLAY_CANVAS_LABEL, CIRCLE_ASK_EVENT, ());
+            }
+        })
+        .map_err(|e| format!("circle-ask hotkey conflict: {}", e))
+}
 
 pub(crate) fn resolve_config_toml_path() -> Option<PathBuf> {
     if let Ok(explicit) = env::var("OPENDIVE_CONFIG") {

@@ -28,11 +28,17 @@
     const overlay = createOverlay(document.getElementById("overlay-root"));
     const circleAsk = window.OpenDiveCircleAsk?.create(
       document.getElementById("overlay-root"),
-      event => client.send?.(event),
+      event => client.sendEvent(event),
     );
     window.__OPENDIVE_OVERLAY__ = { client, ...overlay, circleAsk };
     window.__TAURI__?.event?.listen("sidecar-restarted", () => {
       client.reconnectNow();
+    });
+    window.__TAURI__?.event?.listen("circle-ask-trigger", () => {
+      circleAsk?.start();
+    });
+    window.__TAURI__?.event?.listen("hud-escape", () => {
+      circleAsk?.cancel();
     });
     void client.start();
   </script>

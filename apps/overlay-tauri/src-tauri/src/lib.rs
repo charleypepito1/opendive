@@ -159,6 +159,7 @@ pub mod commands {
         #[cfg(target_os = "windows")] { return crate::panel_win::set_overlay_canvas_visible_win(&app, visible); }
         #[cfg(not(target_os = "windows"))] { let _ = (app, visible); Ok(()) }
     }
+    #[tauri::command] pub fn set_overlay_clickthrough(app: AppHandle, ignore: bool) -> Result<(), String> { crate::hotkey_util::set_overlay_canvas_clickthrough(&app, ignore) }
     #[tauri::command] pub async fn scan_pc_setup(cache_dir: Option<String>) -> Result<serde_json::Value, String> { tauri::async_runtime::spawn_blocking(move || run_pc_scan(cache_dir)).await.map_err(|err| format!("pc scan task failed: {}", err))? }
     #[tauri::command] pub async fn test_microphone(input_device: Option<String>) -> Result<serde_json::Value, String> { tauri::async_runtime::spawn_blocking(move || run_mic_test(input_device)).await.map_err(|err| format!("mic test task failed: {}", err))? }
     #[tauri::command] pub fn start_setup_install(app: AppHandle, request: SetupInstallRequest) -> Result<(), String> { spawn_setup_install(app, request) }
@@ -333,7 +334,10 @@ pub(crate) fn set_global_escape_dismiss(app: &AppHandle, active: bool) -> Result
     let (esc, gs) = (Shortcut::new(None, Code::Escape), app.global_shortcut());
     if active && !gs.is_registered(esc) {
         let _ = gs.on_shortcut(esc, |handle, _sc, ev| {
-            if matches!(ev.state, ShortcutState::Pressed) { let _ = handle.emit_to(HUD_PILL_LABEL, HUD_ESCAPE_EVENT, ()); }
+            if matches!(ev.state, ShortcutState::Pressed) {
+                let _ = handle.emit_to(HUD_PILL_LABEL, HUD_ESCAPE_EVENT, ());
+                let _ = handle.emit_to(OVERLAY_CANVAS_LABEL, HUD_ESCAPE_EVENT, ());
+            }
         });
     } else if !active && gs.is_registered(esc) {
         let _ = gs.unregister(esc);
@@ -381,7 +385,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_ws_handshake, commands::get_native_rpc_handshake, commands::get_hotkey_conflict,
             commands::get_browser_pairing_token, commands::show_hud_pill, commands::hide_hud_pill,
-            commands::set_hud_focus, commands::set_hud_clickthrough, commands::resize_hud_pill, commands::set_hud_anchor, commands::set_escape_dismiss, commands::set_overlay_visible,
+            commands::set_hud_focus, commands::set_hud_clickthrough, commands::resize_hud_pill, commands::set_hud_anchor, commands::set_escape_dismiss, commands::set_overlay_visible, commands::set_overlay_clickthrough,
             commands::scan_pc_setup, commands::test_microphone, commands::start_setup_install,
             commands::open_setup_wizard, commands::open_setup_link, commands::finish_setup_and_launch, commands::get_writing_style, commands::train_writing_style
         ])
@@ -400,6 +404,7 @@ pub fn run() {
                 handle.state::<HotkeyConflictState>().set(payload.clone());
                 let _ = handle.emit_to(HUD_PILL_LABEL, GLOBAL_HOTKEY_CONFLICT_EVENT, payload);
             }
+            if let Err(err) = crate::hotkey_util::register_circle_ask_hotkey(handle) { eprintln!("[opendive-overlay] circle-ask Option+D/Alt+D warning: {}", err); }
             let first_run_handle = handle.clone();
             std::thread::spawn(move || {
                 if setup::needs_first_run_setup() {
