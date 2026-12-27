@@ -185,6 +185,24 @@ async def test_circle_to_ask_crops_emits_callout_and_respects_blindfold() -> Non
     assert not any(isinstance(e, ev.OverlayHighlightEvent) for e in emitted)
 
     # Verify CSS scopes pointer-events:none via :not(.circle-ask-active) and wraps long circle callout labels.
-    css = (Path(__file__).resolve().parents[2] / "apps" / "overlay-tauri" / "ui" / "styles" / "overlay-canvas.css").read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[2]
+    css = (root / "apps" / "overlay-tauri" / "ui" / "styles" / "overlay-canvas.css").read_text(encoding="utf-8")
     assert ".overlay-root:not(.circle-ask-active)" in css and ".overlay-root.circle-ask-active" in css
     assert '[data-target-id="circle-ask-callout"]' in css and "white-space: normal" in css
+
+    # Verify JS uses important inline pointer-events override, restores on cancel, and sets inline lasso fill.
+    js = (root / "apps" / "overlay-tauri" / "ui" / "js" / "overlay_circle_ask.js").read_text(encoding="utf-8")
+    assert 'setProperty("pointer-events", "auto", "important")' in js
+    assert 'removeProperty("pointer-events")' in js
+    assert "setPointerCapture" in js
+
+    # Verify macOS OverlayCanvasPanel can become key on click-through disable, dispatches on main thread,
+    # registers both Option+D and Ctrl+Option+D, and exposes a Tray fallback item.
+    panel_rs = (root / "apps" / "overlay-tauri" / "src-tauri" / "src" / "panel_macos.rs").read_text(encoding="utf-8")
+    assert "panel!(OverlayCanvasPanel {\n            config: {\n                can_become_key_window: true," in panel_rs
+    assert "run_on_main_thread" in panel_rs
+    hotkey_rs = (root / "apps" / "overlay-tauri" / "src-tauri" / "src" / "hotkey_util.rs").read_text(encoding="utf-8")
+    assert "Shortcut::new(Some(Modifiers::ALT), Code::KeyD)" in hotkey_rs
+    assert "Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD)" in hotkey_rs
+    tray_rs = (root / "apps" / "overlay-tauri" / "src-tauri" / "src" / "tray.rs").read_text(encoding="utf-8")
+    assert "Circle-to-Ask (Option+D)" in tray_rs and "trigger_circle_ask" in tray_rs

@@ -22,6 +22,7 @@
       if (hintEl) { hintEl.remove(); hintEl = null; }
       root.classList.remove("circle-ask-active");
       global.document?.documentElement?.classList?.remove("circle-ask-active");
+      global.document?.documentElement?.style?.removeProperty("pointer-events");
       root.style.removeProperty("pointer-events");
       if (wasActive) setOverlayClickthrough(true);
     }
@@ -30,6 +31,7 @@
       cancel();
       active = true;
       global.document?.documentElement?.classList?.add("circle-ask-active");
+      global.document?.documentElement?.style?.setProperty("pointer-events", "auto", "important");
       root.classList.add("circle-ask-active");
       root.style.setProperty("pointer-events", "auto", "important");
       root.dataset.circleQuestion = question;
@@ -42,16 +44,26 @@
 
     root.addEventListener("pointerdown", (e) => {
       if (!active) return;
+      if (e.button === 2) { e.preventDefault(); cancel(); return; }
       e.preventDefault();
+      try { root.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
       dragging = true;
       points = [[e.clientX, e.clientY]];
       pathEl = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      pathEl.setAttribute("fill", "rgba(255, 177, 52, 0.14)");
-      pathEl.setAttribute("stroke", "#ffb134");
+      pathEl.setAttribute("fill", "rgba(224, 163, 59, 0.14)");
+      pathEl.setAttribute("stroke", "#e0a33b");
       pathEl.setAttribute("stroke-width", "2.5");
       pathEl.setAttribute("stroke-linecap", "round");
       pathEl.setAttribute("stroke-linejoin", "round");
+      pathEl.style.fill = "rgba(224, 163, 59, 0.14)";
+      pathEl.style.stroke = "#e0a33b";
       svg?.appendChild(pathEl);
+    });
+
+    root.addEventListener("contextmenu", (e) => {
+      if (!active) return;
+      e.preventDefault();
+      cancel();
     });
 
     root.addEventListener("pointermove", (e) => {
@@ -61,14 +73,19 @@
       pathEl.setAttribute("d", d);
     });
 
-    function finishDrag() {
+    function finishDrag(e) {
       if (!active || !dragging) return;
+      if (e?.pointerId != null) { try { root.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ } }
       const xs = points.map((p) => p[0]);
       const ys = points.map((p) => p[1]);
-      const minX = Math.min(...xs);
-      const minY = Math.min(...ys);
-      const width = Math.max(28, Math.max(...xs) - minX);
-      const height = Math.max(28, Math.max(...ys) - minY);
+      const rawMinX = Math.min(...xs);
+      const rawMinY = Math.min(...ys);
+      const rawW = Math.max(...xs) - rawMinX;
+      const rawH = Math.max(...ys) - rawMinY;
+      const minX = rawW < 12 ? Math.max(0, rawMinX - 24) : rawMinX;
+      const minY = rawH < 12 ? Math.max(0, rawMinY - 24) : rawMinY;
+      const width = rawW < 12 ? 48 : Math.max(28, rawW);
+      const height = rawH < 12 ? 48 : Math.max(28, rawH);
       const question = root.dataset.circleQuestion || "What does this do?";
       cancel();
       if (typeof sendEvent === "function") {

@@ -44,7 +44,7 @@ mod macos {
     tauri_panel! {
         panel!(OverlayCanvasPanel {
             config: {
-                can_become_key_window: false,
+                can_become_key_window: true,
                 is_floating_panel: true
             }
         })
@@ -156,19 +156,33 @@ mod macos {
     }
 
     pub fn set_overlay_panel_clickthrough<R: Runtime>(app: &AppHandle<R>, ignore: bool) -> Result<(), String> {
-        let panel = app.get_webview_panel(OVERLAY_CANVAS_LABEL).map_err(|e| format!("overlay-canvas panel unavailable: {:?}", e))?;
-        if ignore {
-            panel.resign_key_window();
-            panel.set_ignores_mouse_events(true);
-            panel.order_front_regardless();
-        } else {
-            panel.set_ignores_mouse_events(false);
-            panel.show_and_make_key();
-        }
-        if let Some(win) = app.get_webview_window(OVERLAY_CANVAS_LABEL) {
-            let _ = win.set_ignore_cursor_events(ignore);
-        }
-        Ok(())
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            match handle.get_webview_panel(OVERLAY_CANVAS_LABEL) {
+                Ok(panel) => {
+                    if ignore {
+                        panel.resign_key_window();
+                        panel.set_accepts_mouse_moved_events(false);
+                        panel.set_ignores_mouse_events(true);
+                        panel.set_level(PanelLevel::Status.value());
+                        panel.order_front_regardless();
+                    } else {
+                        panel.set_level(PanelLevel::Status.value() + 1);
+                        panel.set_ignores_mouse_events(false);
+                        panel.set_accepts_mouse_moved_events(true);
+                        panel.order_front_regardless();
+                        panel.show_and_make_key();
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[opendive-overlay] overlay-canvas panel unavailable: {:?}", err);
+                }
+            }
+            if let Some(win) = handle.get_webview_window(OVERLAY_CANVAS_LABEL) {
+                let _ = win.set_ignore_cursor_events(ignore);
+            }
+        })
+        .map_err(|err| format!("failed to toggle overlay-canvas clickthrough={}: {}", ignore, err))
     }
 }
 

@@ -1,32 +1,100 @@
 //! Helper utilities for hotkey keycode parsing and OpenDive config directory resolution.
 
 use std::env;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-use crate::panel_macos::{set_overlay_panel_clickthrough, OVERLAY_CANVAS_LABEL};
+use crate::panel_macos::{set_overlay_panel_clickthrough, HUD_PILL_LABEL, OVERLAY_CANVAS_LABEL};
 
 /// Tauri event emitted to `overlay-canvas` on Option+D (macOS) / Alt+D (Windows/Linux).
 pub const CIRCLE_ASK_EVENT: &str = "circle-ask-trigger";
 
-pub(crate) fn set_overlay_canvas_clickthrough(app: &AppHandle, ignore: bool) -> Result<(), String> {
+fn overlay_diag_log(msg: &str, truncate: bool) {
+    eprintln!("[opendive-overlay] {}", msg);
+    let Some(cfg) = resolve_config_toml_path() else { return; };
+    let Some(dir) = cfg.parent() else { return; };
+    let _ = std::fs::create_dir_all(dir);
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true);
+    if truncate { opts.truncate(true); } else { opts.append(true); }
+    if let Ok(mut f) = opts.open(dir.join("overlay.log")) {
+        let _ = writeln!(f, "{}", msg);
+    }
+}
+
+fn sync_circle_escape_shortcut<R: Runtime>(app: &AppHandle<R>, active: bool) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let (esc, gs) = (Shortcut::new(None, Code::Escape), handle.global_shortcut());
+        if active && !gs.is_registered(esc) {
+            let _ = gs.on_shortcut(esc, |h, _sc, ev| {
+                if matches!(ev.state, ShortcutState::Pressed) {
+                    overlay_diag_log("circle-ask escape pressed -> restoring clickthrough", false);
+                    let _ = set_overlay_panel_clickthrough(h, true);
+                    let _ = h.emit_to(HUD_PILL_LABEL, crate::HUD_ESCAPE_EVENT, ());
+                    let _ = h.emit_to(OVERLAY_CANVAS_LABEL, crate::HUD_ESCAPE_EVENT, ());
+                }
+            });
+        } else if !active && gs.is_registered(esc) {
+            let _ = gs.unregister(esc);
+        }
+    });
+}
+
+pub(crate) fn set_overlay_canvas_clickthrough<R: Runtime>(app: &AppHandle<R>, ignore: bool) -> Result<(), String> {
+    overlay_diag_log(&format!("overlay clickthrough -> {}", ignore), false);
     set_overlay_panel_clickthrough(app, ignore)?;
-    let _ = crate::set_global_escape_dismiss(app, !ignore);
+    sync_circle_escape_shortcut(app, !ignore);
     Ok(())
 }
 
+pub(crate) fn trigger_circle_ask<R: Runtime>(app: &AppHandle<R>) {
+    overlay_diag_log("circle-ask triggered", false);
+    if let Err(err) = set_overlay_canvas_clickthrough(app, false) {
+        overlay_diag_log(&format!("circle-ask clickthrough disable error: {}", err), false);
+    }
+    if let Err(err) = app.emit_to(OVERLAY_CANVAS_LABEL, CIRCLE_ASK_EVENT, ()) {
+        overlay_diag_log(&format!("circle-ask emit_to error: {}", err), false);
+    }
+}
+
 pub(crate) fn register_circle_ask_hotkey(app: &AppHandle) -> Result<(), String> {
-    let sc = Shortcut::new(Some(Modifiers::ALT), Code::KeyD);
-    app.global_shortcut()
-        .on_shortcut(sc, |handle, _sc, ev| {
-            if matches!(ev.state, ShortcutState::Pressed) {
-                let _ = set_overlay_canvas_clickthrough(handle, false);
-                let _ = handle.emit_to(OVERLAY_CANVAS_LABEL, CIRCLE_ASK_EVENT, ());
-            }
-        })
-        .map_err(|e| format!("circle-ask hotkey conflict: {}", e))
+    let primary = Shortcut::new(Some(Modifiers::ALT), Code::KeyD);
+    let primary_res = app.global_shortcut().on_shortcut(primary, |handle, _sc, ev| {
+        if matches!(ev.state, ShortcutState::Pressed) {
+            trigger_circle_ask(handle);
+        }
+    });
+    // Also bind Ctrl+Option+D (macOS) / Ctrl+Alt+D as a diacritic-safe secondary chord.
+    let secondary = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD);
+    let secondary_res = app.global_shortcut().on_shortcut(secondary, |handle, _sc, ev| {
+        if matches!(ev.state, ShortcutState::Pressed) {
+            trigger_circle_ask(handle);
+        }
+    });
+    match (primary_res, secondary_res) {
+        (Ok(()), Ok(())) => {
+            overlay_diag_log("circle-ask hotkeys registered: Option+D and Ctrl+Option+D (Alt+D / Ctrl+Alt+D)", true);
+            Ok(())
+        }
+        (Ok(()), Err(sec_err)) => {
+            overlay_diag_log(&format!("circle-ask hotkey registered: Option+D/Alt+D (secondary skipped: {})", sec_err), true);
+            Ok(())
+        }
+        (Err(prim_err), Ok(())) => {
+            overlay_diag_log(&format!("circle-ask primary Option+D/Alt+D conflict ({}); Ctrl+Option+D/Ctrl+Alt+D active", prim_err), true);
+            Ok(())
+        }
+        (Err(prim_err), Err(sec_err)) => {
+            let msg = format!("circle-ask hotkey conflict (primary: {}; secondary: {})", prim_err, sec_err);
+            overlay_diag_log(&msg, true);
+            Err(msg)
+        }
+    }
 }
 
 pub(crate) fn resolve_config_toml_path() -> Option<PathBuf> {
