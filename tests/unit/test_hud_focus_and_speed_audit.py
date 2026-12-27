@@ -63,3 +63,34 @@ async def test_gemini_helium_skips_sse_and_starts_at_2048_output_tokens() -> Non
     assert out.step.action == "wait"
     assert seen_max_tokens == [2048]
     await client.close()
+
+
+@pytest.mark.asyncio
+async def test_interactive_game_goals_skip_turbo_browser_click_hijack() -> None:
+    from opendive_daemon.browser_bridge import BrowserBridgeServer
+    from opendive_daemon.fastpath_guards import is_interactive_game_goal, is_multi_step_goal
+    from opendive_protocol.actions import ContextProbe
+    from opendive_protocol.config import SafetyConfig
+
+    for phrase in (
+        "play this game of chess",
+        "play chess",
+        "can you play this game of chess",
+        "solve this sudoku",
+        "play wordle",
+        "make the next move",
+    ):
+        assert is_interactive_game_goal(phrase) is True
+        assert is_multi_step_goal(phrase) is True
+
+    assert is_interactive_game_goal("play the latest video") is False
+
+    bridge = BrowserBridgeServer()
+    bridge._client_ws = object()  # type: ignore[assignment]
+    res = await bridge.try_fast_browser_goal(
+        "play this game of chess",
+        ContextProbe(utterance="play this game of chess", active_app="Brave Browser", active_url="https://www.chess.com/play/computer"),
+        safety=SafetyConfig(),
+    )
+    assert res is None
+

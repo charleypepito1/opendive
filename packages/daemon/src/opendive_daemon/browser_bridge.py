@@ -415,6 +415,9 @@ class BrowserBridgeServer:
         if (bf := _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(safety))).blocked:
             return (False, f"sensitive_app_blindfold: {bf.reason}")
         lower = " ".join(goal.strip().split()).lower()
+        from opendive_daemon.fastpath_guards import is_interactive_game_goal
+        if is_interactive_game_goal(lower):
+            return None
         is_comment = "comment" in lower and any(w in lower for w in ("scroll", "check", "go to", "show"))
         is_desc = not is_comment and "description" in lower and any(w in lower for w in ("copy", "read", "go to", "open"))
         m = None if (is_comment or is_desc) else _CLICK_VIDEO_OR_LINK_RE.match(lower)

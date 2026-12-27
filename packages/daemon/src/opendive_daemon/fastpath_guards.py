@@ -90,6 +90,18 @@ _WEB_NAV_SYS1_SKIP_RE = re.compile(
     r"my\s+history|latest\s+video|first\s+video|website|https?://|[a-z0-9-]+\.(?:com|org|net|io|ai|dev|tv|ca|fr))\b",
     flags=re.IGNORECASE,
 )
+_INTERACTIVE_GAME_GOAL_RE = re.compile(
+    r"\b(?:play\s+(?:(?:this|the|a|my|some)\s+)?(?:game(?:\s+of\s+\w+)?|match|round|puzzle|chess|checkers|solitaire|wordle|sudoku|"
+    r"minesweeper|tetris|snake|2048|poker|blackjack|crossword|connections|strands|aim\s+trainer|geoguessr|tic[\s-]?tac[\s-]?toe)|"
+    r"(?:beat|finish|solve|win)\s+(?:(?:this|the)\s+)?(?:game|puzzle|level|board|match|round|sudoku|wordle|crossword|chess)|"
+    r"make\s+(?:(?:a|the|my|our)\s+)?(?:next\s+)?move)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def is_interactive_game_goal(utterance: str) -> bool:
+    """Return True for ongoing interactive gameplay/puzzle goals that require multi-step vision."""
+    return bool(_INTERACTIVE_GAME_GOAL_RE.search(utterance or ""))
 
 
 def decompose_multi_step_plan(utterance: str) -> tuple[str, ...]:
@@ -122,8 +134,8 @@ def decompose_multi_step_plan(utterance: str) -> tuple[str, ...]:
 
 
 def is_multi_step_goal(utterance: str) -> bool:
-    """Return True when ``utterance`` contains 2+ sequential imperative action clauses."""
-    return len(decompose_multi_step_plan(utterance)) >= 2
+    """Return True when ``utterance`` is a compound multi-step command or interactive gameplay loop."""
+    return is_interactive_game_goal(utterance) or len(decompose_multi_step_plan(utterance)) >= 2
 
 
 def should_skip_system1(utterance: str, *, ax_coverage_ratio: float, element_count: int) -> bool:
