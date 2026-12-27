@@ -47,6 +47,19 @@
           "title": "Message",
           "type": "string"
         },
+        "model_calls": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Calls"
+        },
         "status": {
           "enum": [
             "ok",

@@ -211,6 +211,7 @@ class ActionResultEvent(StrictProtocolModel):
     message: str
     tier: ExecutionTier
     latency_ms: float = Field(ge=0.0)
+    model_calls: int | None = Field(default=None, ge=0)
 
 
 class ModeChangedEvent(StrictProtocolModel):

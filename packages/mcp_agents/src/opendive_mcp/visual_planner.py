@@ -158,7 +158,9 @@ class VisualPlanOutcome:
 
 
 def find_codex_binary() -> Path | None:
-    """Locate the official OpenAI ``codex`` CLI binary on PATH or standard npm/Homebrew paths."""
+    """Locate the official OpenAI ``codex`` CLI binary on PATH, npm/Homebrew, or ChatGPT Desktop."""
+    from opendive_mcp.subscription_cli import find_chatgpt_desktop_codex
+
     for name in ("codex", "codex.cmd", "codex.exe") if sys.platform == "win32" else ("codex",):
         if found := shutil.which(name):
             return Path(found)
@@ -167,7 +169,7 @@ def find_codex_binary() -> Path | None:
         [Path(appdata) / "npm" / n for n in ("codex.cmd", "codex.exe")] if (sys.platform == "win32" and appdata)
         else ([Path("/opt/homebrew/bin/codex"), Path("/usr/local/bin/codex")] if sys.platform == "darwin" else [])
     )
-    return next((c for c in candidates if c.is_file()), None)
+    return next((c for c in candidates if c.is_file()), None) or find_chatgpt_desktop_codex()
 
 
 def _gemini_endpoint(model: str, api_key: str) -> VisionEndpoint:
@@ -192,12 +194,23 @@ def _resolve_explicit_override(raw: str, source: Mapping[str, str]) -> VisionEnd
     v = v.lower()
     if v in {"chatgpt", "codex"} and (codex_bin := find_codex_binary()) is not None:
         return VisionEndpoint("chatgpt", m or DEFAULT_CODEX_VISION_MODEL, str(codex_bin), None, "codex_cli")
+    if v in {"claude", "claude_cli"}:
+        from opendive_mcp.subscription_cli import (
+            DEFAULT_CLAUDE_FAST_MODEL,
+            find_claude_binary,
+            normalize_claude_cli_model,
+        )
+
+        if (claude_bin := find_claude_binary()) is not None:
+            return VisionEndpoint("claude", normalize_claude_cli_model(m, default=DEFAULT_CLAUDE_FAST_MODEL), str(claude_bin), None, "claude_cli")
     if v == "gemini" and gem_key:
         return _gemini_endpoint(m or DEFAULT_GEMINI_HELIUM_MODEL, gem_key)
     key_map = {
         "openai": ("OPENAI_API_KEY", DEFAULT_OPENAI_VISION_MODEL, _byom.DEFAULT_OPENAI_URL, "openai"),
         "anthropic": ("ANTHROPIC_API_KEY", DEFAULT_ANTHROPIC_VISION_MODEL, _byom.DEFAULT_ANTHROPIC_URL, "anthropic"),
         "openrouter": ("OPENROUTER_API_KEY", DEFAULT_OPENROUTER_VISION_MODEL, _byom.DEFAULT_OPENROUTER_URL, "openai"),
+        "groq": ("GROQ_API_KEY", "meta-llama/llama-4-scout-17b-16e-instruct", _byom.DEFAULT_GROQ_URL, "openai"),
+        "deepseek": ("DEEPSEEK_API_KEY", "deepseek-chat", _byom.DEFAULT_DEEPSEEK_URL, "openai"),
     }
     if v in key_map and (key := source.get(key_map[v][0], "").strip()):
         _, d_model, url, wire = key_map[v]
@@ -458,6 +471,16 @@ class VisualPlannerClient:
         has_temporal = has_image and temporal_frames is not None and len(temporal_frames) >= 2
         if ep.wire_format == "gemini_native":
             return await self._post_gemini_native(user_prompt=user_prompt, screenshot_bytes=screenshot_png if has_image else None, image_mime=image_mime, som_markers=som_markers, media_resolution=media_resolution, compact_dialog=compact_dialog, t0=t0, temporal_frames=temporal_frames if has_temporal else None, prefer_escalation=prefer_escalation)
+        if ep.wire_format == "claude_cli":
+            from opendive_mcp.subscription_cli import run_claude_cli_prompt
+
+            raw_text = await run_claude_cli_prompt(
+                ep.url, model=ep.model, system_prompt=VISUAL_PLANNER_SYSTEM_PROMPT,
+                user_prompt=user_prompt, image_bytes=screenshot_png if has_image else None,
+                image_mime=image_mime, timeout_s=self.timeout_s,
+            )
+            steps = _parse_visual_steps_json(raw_text, som_markers=som_markers)
+            return VisualPlanOutcome(step=steps[0], steps=steps, provider=ep.provider, model=ep.model, latency_ms=(time.perf_counter() - t0) * 1000.0)
         if ep.wire_format == "codex_cli":
             if not screenshot_png:
                 raise ValueError("codex_cli visual planner requires screenshot bytes")

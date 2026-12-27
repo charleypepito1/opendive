@@ -88,6 +88,7 @@ class AgentRunResult:
     pending_action: PendingDirectAction | None = None
     target_bounds: ScreenRect | None = None
     qa_event: QaAnswerEvent | None = None
+    model_calls: int | None = None
     whyline_receipt: WhylineReceipt | None = None
     question_options: tuple[str, ...] = ()
     continuation: Any | None = None

@@ -267,6 +267,10 @@ def scan_pc(
     lm_rt = next((r for r in local_runtimes if r["runtime"] == "lm_studio"), None)
     readiness = diagnose_router_readiness(cfg, models_dir=models_dir)
     codex_installed, codex_logged_in = _detect_codex_auth(ov)
+    from opendive_mcp.subscription_cli import detect_claude_auth, detect_desktop_apps
+
+    claude_installed, claude_logged_in = detect_claude_auth(ov)
+    desktop_apps = detect_desktop_apps()
 
     local_overridden = "local_runtimes" in ov
     ollama_installed = bool(ov["ollama_installed"]) if "ollama_installed" in ov else (bool(ollama_rt and ollama_rt["reachable"]) or (not local_overridden and shutil.which("ollama") is not None))
@@ -275,6 +279,9 @@ def scan_pc(
     env = os.environ
     backends: dict[str, Any] = {
         "codex_installed": codex_installed, "codex_logged_in": codex_logged_in,
+        "claude_installed": claude_installed, "claude_logged_in": claude_logged_in,
+        "chatgpt_desktop_found": bool(ov.get("chatgpt_desktop_found", desktop_apps["chatgpt_desktop_found"])),
+        "claude_desktop_found": bool(ov.get("claude_desktop_found", desktop_apps["claude_desktop_found"])),
         "cloudflare_configured": bool(env.get("CLOUDFLARE_ACCOUNT_ID", "").strip() and env.get("CLOUDFLARE_API_TOKEN", "").strip()),
         "openai_configured": bool(env.get("OPENAI_API_KEY", "").strip()), "anthropic_configured": bool(env.get("ANTHROPIC_API_KEY", "").strip()),
         "gemini_configured": bool(env.get("GEMINI_API_KEY", "").strip() or env.get("GEMINI_PAID_API_KEY", "").strip()),
@@ -314,6 +321,8 @@ def scan_pc(
             "config_path": str(cfg_path), "config_exists": cfg_exists, "configured_profile": cfg.profile,
             "configured_stt_engine": cfg.audio.stt_engine, "configured_mic": cfg.audio.input_device,
             "configured_vision_model": env.get("OPENDIVE_VISION_MODEL", "").strip() or cfg.vision.cloud_vlm_model,
+            "configured_thinker_model": env.get("OPENDIVE_THINKER_MODEL", "").strip() or env.get("OPENDIVE_BRAIN_MODEL", "").strip(),
+            "configured_byom_model": env.get("OPENDIVE_BYOM_MODEL", "").strip() or cfg.router.byom_model,
             "configured_frontier_cap_usd": cfg.vision.frontier_burst_monthly_cap_usd,
             "configured_execution_mode": cfg.safety.execution_mode.value,
         },

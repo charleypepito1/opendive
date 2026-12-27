@@ -283,7 +283,7 @@ def run_live_agent_controlled(
     superseded = daemon.fsm.state != DaemonState.IDLE or daemon._active_task_id not in {None, resolved_id} or daemon._suppress_abort_task_id == resolved_id
     if not (res.status == "aborted" and superseded):
         evt_status: Literal["ok", "cancelled", "rejected", "error"] = "ok" if res.status in {"ok", "dry_run"} else ("cancelled" if res.status == "aborted" else ("rejected" if res.status == "blocked" else "error"))
-        daemon._emit(ev.ActionResultEvent(action_id=resolved_id, status=evt_status, message=res.message, tier=res.tier, latency_ms=max(0.0, total_ms)))
+        daemon._emit(ev.ActionResultEvent(action_id=resolved_id, status=evt_status, message=res.message, tier=res.tier, latency_ms=max(0.0, total_ms), model_calls=res.model_calls))
         daemon.recent_actions.append(res.message)
     out_status: Literal["executed", "rejected", "aborted"] = "executed" if res.status in {"ok", "dry_run"} else ("aborted" if res.status == "aborted" else "rejected")
     return DispatchOutcome(status=out_status, state=daemon.fsm.state, action_id=resolved_id, tier=res.tier.value, message=res.message, total_ms=total_ms)
@@ -307,7 +307,7 @@ def execute_verified_plan(
         daemon.action_memory.record(plan)
         daemon.control_plane.record_completed_step(plan.action_id, plan.summary)
     daemon._emit(daemon.fsm.complete("executed"))
-    daemon._emit(ev.ActionResultEvent(action_id=plan.action_id, status="ok" if res.ok else "error", message=res.message, tier=plan.tier, latency_ms=total_ms))
+    daemon._emit(ev.ActionResultEvent(action_id=plan.action_id, status="ok" if res.ok else "error", message=res.message, tier=plan.tier, latency_ms=total_ms, model_calls=0))
     daemon.latency_logger.log(stage=stage, utterance=plan.utterance, tier=plan.tier.value, total_ms=total_ms, stt_ms=stt_ms, router_ms=router_ms, exec_ms=exec_ms)
     return DispatchOutcome(status="executed" if res.ok else "rejected", state=daemon.fsm.state, action_id=plan.action_id, tier=plan.tier.value, message=res.message, result=res, plan=plan, total_ms=total_ms)
 

@@ -185,6 +185,20 @@
 }
 
 /* Interactive Selection Cards (Amber Active Highlight) */
+.preset-section { display: flex; flex-direction: column; gap: 8px; }
+.preset-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.preflight-strip { display: flex; flex-wrap: wrap; gap: 6px; }
+.preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.preset-card {
+  text-align: left; background: var(--plate); border: 1px solid var(--hairline);
+  border-top: 2px solid transparent; border-left: 2px solid var(--hairline);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 5px;
+  min-width: 0; overflow-wrap: anywhere;
+  transition: border-color var(--ease), background-color var(--ease);
+}
+.preset-card:hover { border-color: var(--hairline-hi); background: var(--plate-hi); }
+.preset-card.selected { border-color: var(--amber-line); border-top-color: var(--amber); border-left-color: var(--amber); background: var(--plate-hi); }
+.preset-roles { font-size: 10.5px; color: var(--amber); line-height: 1.35; }
 .vision-grid, .profile-grid, .router-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .profile-card, .router-card, .vision-card {
   text-align: left; background: var(--plate); border: 1px solid var(--hairline);

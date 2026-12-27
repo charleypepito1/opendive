@@ -298,6 +298,41 @@ def _probe_loopback_port(host: str, port: int, timeout_s: float = 0.05) -> bool:
         return False
 
 
+def _check_ai_accounts(overrides: Mapping[str, Any]) -> DoctorCheck:
+    from opendive_mcp.subscription_cli import detect_claude_auth
+    from opendive_mcp.visual_planner import find_codex_binary
+
+    raw_env = overrides.get("env")
+    env: Mapping[str, Any] = raw_env if isinstance(raw_env, Mapping) else os.environ
+    ready: list[str] = []
+    if (env.get("GEMINI_PAID_API_KEY") or env.get("GEMINI_API_KEY") or "").strip():
+        ready.append("Gemini API")
+    if (env.get("OPENROUTER_API_KEY") or "").strip():
+        ready.append("OpenRouter")
+    if (env.get("ANTHROPIC_API_KEY") or "").strip():
+        ready.append("Anthropic API")
+    if (env.get("OPENAI_API_KEY") or "").strip():
+        ready.append("OpenAI API")
+    if (env.get("GROQ_API_KEY") or "").strip():
+        ready.append("Groq")
+    if (env.get("DEEPSEEK_API_KEY") or "").strip():
+        ready.append("DeepSeek")
+    claude_inst, claude_auth = detect_claude_auth(overrides)
+    if claude_auth:
+        ready.append("Claude Plan (CLI)")
+    codex_ok = bool(overrides.get("codex_logged_in")) if "codex_logged_in" in overrides else (find_codex_binary() is not None and (Path.home() / ".codex" / "auth.json").is_file())
+    if codex_ok:
+        ready.append("ChatGPT Plan (Codex)")
+    if ready:
+        return DoctorCheck(name="ai_accounts", status="ok", summary=f"Connected: {', '.join(ready)}", details={"connected": ready, "claude_installed": claude_inst})
+    return DoctorCheck(
+        name="ai_accounts", status="warn",
+        summary="No cloud subscription or API key connected (local shortcuts still work)",
+        remediation="Pick a 1-click preset in Setup (Gemini, Claude Plan, ChatGPT Plan, OpenRouter, or Local Ollama).",
+        details={"connected": [], "claude_installed": claude_inst},
+    )
+
+
 def _check_local_llm_servers(config: OpenDiveConfig, overrides: Mapping[str, Any]) -> DoctorCheck:
     llama_bin, ollama_bin = _which_binary("llama-server", overrides), _which_binary("ollama", overrides)
     reach_override, parsed = overrides.get("local_llm_reachable"), urlparse(config.router.local_llama_url)
@@ -441,6 +476,7 @@ def run_doctor(config: OpenDiveConfig | None = None, *, probe_overrides: dict[st
         _check_audio_input(overrides),
         _check_models_cache(models_dir, rec_profile),
         _check_mcp_binaries(overrides),
+        _check_ai_accounts(overrides),
         _check_local_llm_servers(cfg, overrides),
     ]
     return DoctorReport(

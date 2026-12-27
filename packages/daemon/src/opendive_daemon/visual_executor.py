@@ -316,6 +316,7 @@ class VisualActionExecutor:
         restore_non_hud_focus()
 
         def _with_cont(res: AgentRunResult, cur_step_idx: int) -> AgentRunResult:
+            res.model_calls = self._run_model_requests
             if res.status in {"needs_confirmation", "max_steps_exhausted"} and res.continuation is None:
                 res.continuation = _tc.VisualContinuationState(
                     goal=goal, plan_steps=plan_tracker.steps, plan_current_step=plan_tracker.current_step,
@@ -425,9 +426,11 @@ class VisualActionExecutor:
                     obs_mode=obs_mode, state_delta_text=delta_text,
                 )
                 if isinstance(turn_or_err, AgentRunResult):
+                    turn_or_err.model_calls = self._run_model_requests
                     return turn_or_err
                 turn = turn_or_err
                 if turn.terminal is not None:
+                    turn.terminal.model_calls = self._run_model_requests
                     if turn.terminal.status == "ok" and self.workflow_store is not None and st.recorded_steps:
                         self.workflow_store.compile_and_save(
                             goal, st.recorded_steps, app_id=probe.active_app or "", url=probe.active_url or "",

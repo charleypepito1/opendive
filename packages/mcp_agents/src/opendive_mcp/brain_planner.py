@@ -198,7 +198,7 @@ def resolve_brain_endpoint(
     """Select the smart Brain model: explicit override -> Gemini 3/Helium -> Codex Astra -> Claude Sonnet -> OpenAI."""
     _ = config
     source = os.environ if env is None else env
-    override = source.get("OPENDIVE_BRAIN_MODEL", "").strip()
+    override = source.get("OPENDIVE_THINKER_MODEL", "").strip() or source.get("OPENDIVE_BRAIN_MODEL", "").strip()
     gem_key = source.get("GEMINI_PAID_API_KEY", "").strip() or source.get("GEMINI_API_KEY", "").strip()
     gem_ok = is_usable_api_key(gem_key)
 
@@ -209,10 +209,25 @@ def resolve_brain_endpoint(
             return VisionEndpoint("gemini", model or DEFAULT_GEMINI_BRAIN_MODEL, _fv.gemini_native_url(model or DEFAULT_GEMINI_BRAIN_MODEL), gem_key, "gemini_native")
         if pl in {"codex", "chatgpt"} and (cbin := find_codex_binary()) is not None:
             return VisionEndpoint("chatgpt", model or DEFAULT_CODEX_ASTRA_MODEL, str(cbin), None, "codex_cli")
+        if pl in {"claude", "claude_cli"}:
+            from opendive_mcp.subscription_cli import (
+                DEFAULT_CLAUDE_THINKER_MODEL,
+                find_claude_binary,
+                normalize_claude_cli_model,
+            )
+
+            if (clbin := find_claude_binary()) is not None:
+                return VisionEndpoint("claude", normalize_claude_cli_model(model, default=DEFAULT_CLAUDE_THINKER_MODEL), str(clbin), None, "claude_cli")
         if pl == "anthropic" and is_usable_api_key(source.get("ANTHROPIC_API_KEY")):
             return VisionEndpoint("anthropic", model or DEFAULT_ANTHROPIC_BRAIN_MODEL, _byom.DEFAULT_ANTHROPIC_URL, source["ANTHROPIC_API_KEY"].strip(), "anthropic")
         if pl == "openai" and is_usable_api_key(source.get("OPENAI_API_KEY")):
             return VisionEndpoint("openai", model or DEFAULT_OPENAI_BRAIN_MODEL, _byom.DEFAULT_OPENAI_URL, source["OPENAI_API_KEY"].strip(), "openai")
+        if pl == "openrouter" and is_usable_api_key(source.get("OPENROUTER_API_KEY")):
+            return VisionEndpoint("openrouter", model or "anthropic/claude-opus-4-6", _byom.DEFAULT_OPENROUTER_URL, source["OPENROUTER_API_KEY"].strip(), "openai")
+        if pl == "groq" and is_usable_api_key(source.get("GROQ_API_KEY")):
+            return VisionEndpoint("groq", model or "llama-3.3-70b-versatile", _byom.DEFAULT_GROQ_URL, source["GROQ_API_KEY"].strip(), "openai")
+        if pl == "deepseek" and is_usable_api_key(source.get("DEEPSEEK_API_KEY")):
+            return VisionEndpoint("deepseek", model or "deepseek-reasoner", _byom.DEFAULT_DEEPSEEK_URL, source["DEEPSEEK_API_KEY"].strip(), "openai")
 
     if gem_ok:
         return VisionEndpoint("gemini", DEFAULT_GEMINI_BRAIN_MODEL, _fv.gemini_native_url(DEFAULT_GEMINI_BRAIN_MODEL), gem_key, "gemini_native")
@@ -291,6 +306,15 @@ class BrainOrchestrator:
         ep = self.endpoint
         if ep is None:
             raise RuntimeError("No Brain LLM endpoint configured")
+
+        if ep.wire_format == "claude_cli":
+            from opendive_mcp.subscription_cli import run_claude_cli_prompt
+
+            raw_text = await run_claude_cli_prompt(
+                ep.url, model=ep.model, system_prompt=system_prompt, user_prompt=user_prompt,
+                image_bytes=screenshot_bytes, image_mime=image_mime, timeout_s=self.timeout_s,
+            )
+            return raw_text, ep.provider, ep.model
 
         if ep.wire_format == "gemini_native":
             parts: list[dict[str, Any]] = []

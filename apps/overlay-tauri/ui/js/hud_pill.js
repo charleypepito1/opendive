@@ -359,7 +359,10 @@ function createHud(stage, client, timers = window) {
         const isErr = event.type === "action_result" && (event.status === "error" || event.status === "rejected");
         feedbackError = isErr; $("result").classList.toggle("result-error", isErr);
         if ($("result-heard")) { $("result-heard").textContent = text ? `Heard: "${text}"` : ""; $("result-heard").hidden = !(isErr && text); }
-        $("result-message").textContent = msg; $("result-meta").textContent = event.latency_ms.toFixed(1) + " ms";
+        $("result-message").textContent = msg;
+        const ms = Number(event.latency_ms || 0), dur = ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms.toFixed(1)} ms`;
+        const calls = typeof event.model_calls === "number" ? event.model_calls : null;
+        $("result-meta").textContent = calls === 0 ? `${dur} · Local` : calls != null ? `${dur} · ${calls} ${calls === 1 ? "call" : "calls"}` : `${ms.toFixed(1)} ms`;
         if ($("result-close")) $("result-close").hidden = !isErr;
         const fixHint = isErr && a2uiMod?.suggestErrorFix ? a2uiMod.suggestErrorFix(msg) : "";
         if ($("result-fix")) { $("result-fix").textContent = fixHint ? `How to fix: ${fixHint}` : ""; $("result-fix").hidden = !fixHint; }

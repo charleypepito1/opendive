@@ -13,12 +13,13 @@
   ];
   const VISION_OPTIONS = [
     { id: "gemini:gemini-helium", label: "Gemini Helium", badge: "Recommended · Best Value", cls: "ok", desc: "Fastest (~1 s) & cheapest. Simple clicks stay 100% local ($0); complex screens use your Google AI Pro/Ultra monthly credits." },
-    { id: "codex:gpt-6.3-astra", label: "Codex · GPT-6.3 Astra", badge: "ChatGPT Sub · Top Accuracy", cls: "ok", desc: "Uses your ChatGPT Plus/Pro 5-hr quota via Codex CLI (no extra API bill, slower than Helium)." },
-    { id: "codex:gpt-6.1-terra", label: "Codex · GPT-6.1 Terra", badge: "ChatGPT Sub · Lighter", cls: "", desc: "Lighter on your ChatGPT 5-hr quota than Astra (~3 s per visual turn, no extra API bill)." },
+    { id: "claude:sonnet", label: "Claude Sonnet (Claude Plan)", badge: "Claude Sub · Everyday", cls: "ok", desc: "Uses your existing Claude Pro/Max plan via Claude Code CLI. Pair with Claude Opus as Deep Thinker below." },
+    { id: "codex:gpt-6.3-astra", label: "Codex · GPT-6.3 Astra", badge: "ChatGPT Sub · Top Accuracy", cls: "ok", desc: "Uses your ChatGPT Plus/Pro 5-hr quota via Codex CLI or ChatGPT Desktop (no separate API bill)." },
+    { id: "openrouter:google/gemini-2.5-flash", label: "OpenRouter / Cloud API", badge: "Multi-Provider Key", cls: "", desc: "Use OpenRouter, Anthropic, OpenAI, Groq, or DeepSeek with any model ID below." },
     { id: "", label: "Local Vision First (Auto)", badge: "16 GB+ RAM Only", cls: "warn", desc: "Only good on 16 GB+ RAM / 8 GB+ VRAM GPUs. Too slow on 8 GB Macs or 6 GB GPUs - pick Gemini Helium instead." },
   ];
-  const BYOM_LABELS = { gemini: "Gemini API Key (GEMINI_API_KEY)", anthropic: "Anthropic API Key (ANTHROPIC_API_KEY)", openai: "OpenAI API Key (OPENAI_API_KEY)", openrouter: "OpenRouter API Key (OPENROUTER_API_KEY)" };
-  const BYOM_ENV_KEYS = { gemini: "GEMINI_API_KEY", anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", openrouter: "OPENROUTER_API_KEY" };
+  const BYOM_LABELS = { gemini: "Gemini API Key (GEMINI_API_KEY)", openrouter: "OpenRouter API Key (OPENROUTER_API_KEY)", anthropic: "Anthropic API Key (ANTHROPIC_API_KEY)", openai: "OpenAI API Key (OPENAI_API_KEY)", groq: "Groq API Key (GROQ_API_KEY)", deepseek: "DeepSeek API Key (DEEPSEEK_API_KEY)" };
+  const BYOM_ENV_KEYS = { gemini: "GEMINI_API_KEY", openrouter: "OPENROUTER_API_KEY", anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", groq: "GROQ_API_KEY", deepseek: "DEEPSEEK_API_KEY" };
   const WB_TABS = ["overview", "voice", "brain", "writing", "browser", "doctor", "storage"];
 
   let scan = null, selectedProfile = "free_hybrid", selectedVoiceEngine = "whisper_server";
@@ -93,7 +94,7 @@
       card.onclick = () => {
         if (installing) return;
         selectedVisionModel = opt.id;
-        if (opt.id === "gemini:gemini-helium") { selectedByomProvider = "gemini"; selectedRouter = "byom_api"; } else if (opt.id.startsWith("codex:")) selectedRouter = "codex";
+        if (opt.id === "gemini:gemini-helium") { selectedByomProvider = "gemini"; selectedRouter = "byom_api"; } else if (opt.id.startsWith("openrouter:")) { selectedByomProvider = "openrouter"; selectedRouter = "byom_api"; } else if (opt.id.startsWith("codex:") || opt.id.startsWith("claude:")) selectedRouter = "codex";
         updateRouterUi(); renderVisionCards(); syncSummaryReceipt();
       };
       return card;
@@ -232,8 +233,7 @@
     const cur = (customCacheDir || scan.host.cache_root || "").toLowerCase();
     for (const d of scan.drives || []) {
       const btn = mk("button", "drive-chip" + (cur.startsWith(d.mount.toLowerCase()) || cur === d.suggested_path.toLowerCase() ? " active" : ""), `${d.label} (${d.free_gb} GB free)`);
-      btn.type = "button";
-      btn.onclick = () => { if (!installing) { customCacheDir = d.suggested_path; $("cache-dir-input").value = d.suggested_path; void runScan(d.suggested_path); } };
+      btn.type = "button"; btn.onclick = () => { if (!installing) { customCacheDir = d.suggested_path; $("cache-dir-input").value = d.suggested_path; void runScan(d.suggested_path); } };
       chips.appendChild(btn);
     }
     $("cache-dir-input").value = customCacheDir || scan.host.cache_root || scan.host.models_dir;
@@ -247,9 +247,7 @@
       const tag = mic.is_bluetooth_hfp ? " (Bluetooth - call-quality mode)" : mic.is_recommended ? " (Recommended)" : "";
       const opt = mk("option", "", `${mic.name}${tag}`); opt.value = mic.name; sel.appendChild(opt);
     }
-    if (scan.host.configured_mic) sel.value = scan.host.configured_mic;
-    else if (scan.recommended_mic) sel.value = scan.recommended_mic;
-    updateMicWarning();
+    sel.value = scan.host.configured_mic || scan.recommended_mic || ""; updateMicWarning();
   }
 
   function renderScan(data) {
@@ -312,6 +310,14 @@
       syncRedactorUi(Boolean(vr.ready));
     }
     updateVoiceUi(); renderVisionCards(); renderProfiles(); renderDrives(); renderMicrophones(); renderRouterCards(); updateFooterButton(); window.__OPENDIVE_SETUP_POLISH__?.sync?.();
+    window.__OPENDIVE_SETUP_PRESETS__?.sync?.(data, (p) => {
+      if (p.profile) selectedProfile = p.profile;
+      if (p.byomProvider) selectedByomProvider = p.byomProvider;
+      if (p.router) selectedRouter = p.router;
+      if ("visionModel" in p) selectedVisionModel = p.visionModel;
+      updateRouterUi(); renderVisionCards(); renderProfiles(); updateFooterButton();
+      if (p.openBrain) { userPinnedMode = true; setMode("workbench", "brain"); }
+    });
     if (!userPinnedMode) setMode(data.needs_setup ? "summary" : "workbench", "overview");
   }
 
@@ -372,6 +378,7 @@
     if (byomKey && BYOM_ENV_KEYS[selectedByomProvider]) { secrets[BYOM_ENV_KEYS[selectedByomProvider]] = byomKey; if (selectedByomProvider === "gemini" && !frKey) secrets.GEMINI_PAID_API_KEY = byomKey; }
     if (frKey) { secrets[frKey.startsWith("sk-or-") ? "OPENROUTER_API_KEY" : "GEMINI_PAID_API_KEY"] = frKey; if (!frKey.startsWith("sk-or-") && !byomKey) secrets.GEMINI_API_KEY = frKey; }
     if (selectedVisionModel) secrets.OPENDIVE_VISION_MODEL = selectedVisionModel;
+    Object.assign(secrets, window.__OPENDIVE_SETUP_PRESETS__?.collectSecrets?.(selectedByomProvider) || {});
 
     const b = scan?.backends || {}, micObj = selectedMicObj();
     const resolvedProvider = selectedRouter === "local_ai"
@@ -403,13 +410,11 @@
   }
 
   async function copyBridgeToken() {
-    const btn = $("btn-copy-bridge-token");
-    if (!btn) return;
+    const btn = $("btn-copy-bridge-token"); if (!btn) return;
     btn.disabled = true;
     try {
       if (typeof invoke !== "function") throw new Error("Open Setup inside the OpenDive desktop app to read the pairing token.");
-      const res = await invoke("get_browser_pairing_token");
-      const token = (typeof res === "string" ? res : res?.token || "").trim();
+      const res = await invoke("get_browser_pairing_token"), token = (typeof res === "string" ? res : res?.token || "").trim();
       if (!token) throw new Error("Pairing token not created yet - start OpenDive once, then click Copy Pairing Token.");
       if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(token);
       btn.textContent = "Copied!"; txt("bridge-pair-badge", "Token Copied"); cls("bridge-pair-badge", "badge ok");
@@ -431,16 +436,12 @@
   on("btn-doctor-recheck", "click", () => void runScan()); on("btn-quick-mic", "click", () => { userPinnedMode = true; setMode("workbench", "voice"); void testMic(); });
   document.querySelectorAll("[data-open-tab]").forEach((el) => el.addEventListener("click", () => { userPinnedMode = true; setMode("workbench", el.dataset.openTab); }));
   document.querySelectorAll(".wb-nav").forEach((el) => el.addEventListener("click", () => setTab(el.dataset.tab)));
-  on("chk-redactor", "change", () => syncRedactorUi());
+  on("chk-redactor", "change", () => syncRedactorUi()); on("mic-select", "change", () => { updateMicWarning(); syncSummaryReceipt(); }); on("frontier-cap", "change", updateFrontierUi);
   on("voice-engine-select", "change", () => { if (!installing) { selectedVoiceEngine = $("voice-engine-select").value; updateVoiceUi(); updateFooterButton(); } });
   on("chk-moonshine", "change", () => { if (!installing) { includeMoonshine = Boolean($("chk-moonshine").checked); updateVoiceUi(); updateFooterButton(); } });
   on("byom-provider", "change", () => { if (!installing) { selectedByomProvider = $("byom-provider").value; updateRouterUi(); } });
-  on("mic-select", "change", () => { updateMicWarning(); syncSummaryReceipt(); });
-  on("frontier-cap", "change", updateFrontierUi);
   on("btn-apply-dir", "click", () => { const v = $("cache-dir-input").value.trim(); if (v) { customCacheDir = v; void runScan(v); } });
-  on("btn-test-mic", "click", () => void testMic()); on("btn-rescan", "click", () => void runScan());
-  on("btn-install", "click", () => void startInstall()); on("btn-launch", "click", () => void launchOpenDive());
-  on("btn-copy-bridge-token", "click", () => void copyBridgeToken());
+  on("btn-test-mic", "click", () => void testMic()); on("btn-rescan", "click", () => void runScan()); on("btn-install", "click", () => void startInstall()); on("btn-launch", "click", () => void launchOpenDive()); on("btn-copy-bridge-token", "click", () => void copyBridgeToken());
   const openLink = (target) => { if (typeof invoke === "function") void invoke("open_setup_link", { target }); };
   on("btn-open-gemini-credits", "click", () => openLink("gemini_credits")); on("btn-open-gemini-apikey", "click", () => openLink("gemini_apikey")); on("btn-open-ext-folder", "click", () => openLink("browser_extension_folder"));
   on("btn-copy-ext-path", "click", () => { const p = ($("bridge-ext-path")?.textContent || "").trim(); if (p && navigator?.clipboard?.writeText) void navigator.clipboard.writeText(p).then(() => { txt("btn-copy-ext-path", "Copied!"); setTimeout(() => txt("btn-copy-ext-path", "Copy Folder Path"), 1600); }); });
