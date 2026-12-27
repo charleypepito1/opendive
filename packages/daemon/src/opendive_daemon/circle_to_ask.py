@@ -9,6 +9,7 @@ padding and an in-memory amber highlight ring, queries ``ScreenQaEngine``, and e
 from __future__ import annotations
 
 import io
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -50,7 +51,7 @@ def _build_circle_prompts(question: str) -> tuple[str, str]:
         "Answer the user's specific question about the amber-highlighted region of their screen "
         "(selected text, policy, table, chart, or UI). Read exact numbers, dimensions, units, and "
         "conditions from the visible text, perform any comparison or arithmetic carefully, and state "
-        "the direct yes/no verdict and exact difference or reason in 1-2 concise sentences."
+        "the direct yes/no verdict and exact difference or reason in 1-2 concise plain-text sentences (no markdown)."
     )
     user_prompt = (
         f"{clean_q}\n"
@@ -103,6 +104,8 @@ def crop_circled_region(
 
 def _truncate_callout(text: str) -> str:
     clean = " ".join((text or "").split())
+    clean = re.sub(r"\*\*(.+?)\*\*", r"\1", clean)
+    clean = re.sub(r"`([^`]+)`", r"\1", clean)
     if len(clean) <= _CALLOUT_MAX_CHARS:
         return clean
     return clean[: _CALLOUT_MAX_CHARS - 3].rstrip() + "..."
