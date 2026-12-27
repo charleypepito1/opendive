@@ -274,7 +274,7 @@ mod macos_circle_tap {
                 unsafe {
                     (*ctx_ptr).tap_port = port;
                     let mode = if (*ctx_ptr).swallow { "active (swallows key)" } else { "listen_only" };
-                    overlay_diag_log(&format!("circle-ask macos CGEventTap attached: {} for Option+D", mode), false);
+                    overlay_diag_log(&format!("circle-ask macos CGEventTap attached: {} for Ctrl+Shift+D / Ctrl+Option+D", mode), false);
                     let source = CFMachPortCreateRunLoopSource(ptr::null(), port, 0);
                     if !source.is_null() {
                         let rl = CFRunLoopGetCurrent();

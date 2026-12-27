@@ -206,7 +206,12 @@ function makeEl(tag) {
   const listeners = new Map(), classes = new Set(), styles = new Map();
   const node = {
     tag, className: "", value: "", dataset: {}, children: [], parent: null,
-    classList: { add: c => classes.add(c), remove: c => classes.delete(c), has: c => classes.has(c) },
+    classList: {
+      add: c => classes.add(c),
+      remove: c => classes.delete(c),
+      has: c => classes.has(c),
+      toggle: (c, f) => { const on = f === undefined ? !classes.has(c) : Boolean(f); if (on) classes.add(c); else classes.delete(c); return on; },
+    },
     style: { setProperty: (k, v, p) => styles.set(k, [v, p || ""]), removeProperty: k => styles.delete(k), get: k => styles.get(k) },
     setAttribute(k, v) { this["attr:" + k] = String(v); },
     removeAttribute(k) { delete this["attr:" + k]; },
@@ -232,38 +237,62 @@ const ctx = vm.createContext({ ...win, window: win, globalThis: win, document: w
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), ctx);
 const api = win.OpenDiveCircleAsk.create(root, ev => sent.push(ev));
 
-// 1) Circle-first quick default: drag -> inline prompt pops right below circle -> Enter submits "What does this do?"
+// 1) Drag -> spotlight + auto-listen -> live partial transcript -> final spoken transcript closes overlay cleanly
 api.start();
 assert.equal(api.isActive(), true);
 assert.deepEqual(root.style.get("pointer-events"), ["auto", "important"]);
 root.dispatch("pointerdown", { clientX: 100, clientY: 120, button: 0, target: root });
 root.dispatch("pointermove", { clientX: 260, clientY: 220 });
 root.dispatch("pointerup", {});
-assert.equal(api.isActive(), true, "inline prompt should stay open after drag so user can type or press Enter");
+assert.equal(api.isActive(), true);
+assert.equal(api.isListening(), true, "should start listening automatically right after selecting");
+assert.equal(sent.length, 1);
+assert.equal(sent[0].mode, "listen");
+assert.equal(JSON.stringify(sent[0].bounds), JSON.stringify({ x: 100, y: 120, width: 160, height: 100 }));
 const bar1 = root.children.find(c => c.className.includes("od-circle-prompt"));
 const input1 = bar1.children.find(c => c.className === "od-circle-input");
-assert.ok(input1 && input1.focused, "inline question input should auto-focus right after circling");
-input1.dispatch("keydown", { key: "Enter" });
-assert.equal(api.isActive(), false);
-assert.equal(sent.length, 1);
-assert.equal(sent[0].question, "What does this do?");
-assert.equal(JSON.stringify(sent[0].bounds), JSON.stringify({ x: 100, y: 120, width: 160, height: 100 }));
+assert.ok(input1 && input1.focused);
+api.handleServerEvent({ type: "transcript_update", text: "What does this icon do", is_final: false });
+assert.equal(input1.value, "What does this icon do");
+api.handleServerEvent({ type: "transcript_update", text: "What does this icon do?", is_final: true });
+assert.equal(api.isActive(), false, "final spoken transcript should close selection overlay so daemon captures cleanly");
+assert.equal(clickthrough[clickthrough.length - 1], true);
 
-// 2) Circle-first custom typed question: drag -> type Ryanair question -> Enter submits exact question
+// 2) Drag -> typing cancels voice listening -> Enter submits exact typed Ryanair question
 api.start();
 root.dispatch("pointerdown", { clientX: 80, clientY: 200, button: 0, target: root });
 root.dispatch("pointermove", { clientX: 620, clientY: 420 });
 root.dispatch("pointerup", {});
+assert.equal(sent[sent.length - 1].mode, "listen");
 const bar2 = root.children.find(c => c.className.includes("od-circle-prompt"));
 const input2 = bar2.children.find(c => c.className === "od-circle-input");
-root.dispatch("pointerdown", { clientX: 200, clientY: 440, button: 0, target: input2 });
-root.dispatch("pointerup", {});
-assert.equal(sent.length, 1, "clicking inside inline prompt must not submit or clear selection");
 input2.value = "I have Priority. Can my 55 \u00d7 40 \u00d7 23 cm bag fly in the cabin?";
+input2.dispatch("input", {});
+assert.equal(api.isListening(), false, "typing must immediately stop voice listening");
+assert.equal(sent[sent.length - 1].mode, "cancel");
 input2.dispatch("keydown", { key: "Enter" });
-assert.equal(sent.length, 2);
-assert.equal(sent[1].question, "I have Priority. Can my 55 \u00d7 40 \u00d7 23 cm bag fly in the cabin?");
-assert.equal(JSON.stringify(sent[1].bounds), JSON.stringify({ x: 80, y: 200, width: 540, height: 220 }));
+const lastSubmit = sent[sent.length - 1];
+assert.equal(lastSubmit.mode, undefined);
+assert.equal(lastSubmit.question, "I have Priority. Can my 55 \u00d7 40 \u00d7 23 cm bag fly in the cabin?");
+assert.equal(JSON.stringify(lastSubmit.bounds), JSON.stringify({ x: 80, y: 200, width: 540, height: 220 }));
+
+// 3) Single-click icon selects 80x80 box, corner handle resize updates bounds & re-listens, Enter uses default question
+api.start();
+root.dispatch("pointerdown", { clientX: 300, clientY: 300, button: 0, target: root });
+root.dispatch("pointerup", {});
+assert.equal(JSON.stringify(sent[sent.length - 1].bounds), JSON.stringify({ x: 260, y: 260, width: 80, height: 80 }));
+assert.equal(sent[sent.length - 1].mode, "listen");
+// Drag SE corner handle (340, 340) -> (400, 380)
+root.dispatch("pointerdown", { clientX: 340, clientY: 340, button: 0, target: root });
+root.dispatch("pointermove", { clientX: 400, clientY: 380 });
+root.dispatch("pointerup", {});
+assert.equal(JSON.stringify(sent[sent.length - 1].bounds), JSON.stringify({ x: 260, y: 260, width: 140, height: 120 }));
+assert.equal(sent[sent.length - 1].mode, "listen");
+const bar3 = root.children.find(c => c.className.includes("od-circle-prompt"));
+const input3 = bar3.children.find(c => c.className === "od-circle-input");
+input3.dispatch("keydown", { key: "Enter" });
+assert.equal(sent[sent.length - 1].question, "What does this do?");
+assert.equal(JSON.stringify(sent[sent.length - 1].bounds), JSON.stringify({ x: 260, y: 260, width: 140, height: 120 }));
 assert.equal(clickthrough[clickthrough.length - 1], true);
 """
     res = subprocess.run(
@@ -296,3 +325,152 @@ assert.equal(clickthrough[clickthrough.length - 1], true);
     assert "CGEventTapCreate" in hotkey_rs and "is_circle_ask_macos_key_event" in hotkey_rs
     tray_rs = (root / "apps" / "overlay-tauri" / "src-tauri" / "src" / "tray.rs").read_text(encoding="utf-8")
     assert "Circle-to-Ask (Ctrl+Shift+D)" in tray_rs and "trigger_circle_ask" in tray_rs
+
+
+@pytest.mark.asyncio
+async def test_circle_ask_auto_listen_coordinator_and_voice_intercept() -> None:
+    """Selecting a circle arms voice listening and intercepts speech strictly for Circle-to-Ask."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from opendive_daemon.circle_to_ask import (
+        CircleListenCoordinator,
+        build_circle_voice_interceptor,
+        handle_circle_ask_client_event,
+    )
+    from opendive_protocol.config import OpenDiveConfig
+
+    coord = CircleListenCoordinator()
+    triggers: list[str] = []
+    aborts: list[str] = []
+    emitted: list[ev.ServerEvent] = []
+    broadcasts: list[int] = []
+    asked: list[str] = []
+
+    class _FakeFsm:
+        def __init__(self) -> None:
+            self.state = ev.DaemonState.IDLE
+
+    class _FakeAudio:
+        def __init__(self, fsm: _FakeFsm) -> None:
+            self._fsm = fsm
+
+        def handle_voice_trigger(self, action: str) -> None:
+            triggers.append(action)
+            if action == "arm":
+                self._fsm.state = ev.DaemonState.ARMED
+            elif action == "cancel":
+                self._fsm.state = ev.DaemonState.IDLE
+
+        def reset_arm_timer(self) -> None:
+            triggers.append("reset_timer")
+
+    fsm = _FakeFsm()
+    audio = _FakeAudio(fsm)
+    img = Image.new("RGB", (320, 200), color=(20, 20, 20))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    raw_png = buf.getvalue()
+
+    async def _fake_vision(q: str, _png: bytes) -> str:
+        asked.append(q)
+        return "That toggles dark mode."
+
+    qa = ScreenQaEngine(capture_provider=lambda _p: raw_png, vision_llm=_fake_vision)
+    daemon = SimpleNamespace(
+        fsm=fsm,
+        adapter=SimpleNamespace(get_active_window=lambda: SimpleNamespace(app_name="Brave", window_title="Docs", url="https://example.com")),
+        agent_loop=SimpleNamespace(_qa_engine=qa),
+        on_abort=lambda reason: (aborts.append(reason), setattr(fsm, "state", ev.DaemonState.IDLE)),
+    )
+    bounds = ev.ScreenRect(x=40, y=50, width=90, height=40)
+
+    # 1) mode="listen" arms mic and registers pending bounds.
+    await handle_circle_ask_client_event(
+        ev.CircleAskEvent(bounds=bounds, mode="listen"),
+        coordinator=coord,
+        daemon=daemon,
+        audio_runner=audio,
+        config=OpenDiveConfig(),
+        win_native_rpc=None,
+        screen_size=(320.0, 200.0),
+        emit=emitted.append,
+        broadcast_runtime_settings=lambda: broadcasts.append(1),
+    )
+    assert coord.is_listening() is True
+    assert triggers == ["arm"]
+    assert fsm.state == ev.DaemonState.ARMED
+
+    # 2) Spoken utterance is intercepted for Circle-to-Ask (returns True -> never hits desktop routing).
+    interceptor = build_circle_voice_interceptor(
+        coordinator=coord,
+        loop=asyncio.get_running_loop(),
+        daemon=daemon,
+        config=OpenDiveConfig(),
+        win_native_rpc=None,
+        screen_size_fn=lambda: (320.0, 200.0),
+        emit=emitted.append,
+    )
+    # Monkeypatch capture inside ScreenQaEngine via qa_engine.capture_provider? handle_circle_ask captures via capture_active_window_ram
+    # when capture_screen_png is None; verify cancel phrase path cleanly without OS capture first:
+    assert interceptor(SimpleNamespace(text="never mind")) is True
+    assert coord.is_listening() is False
+    assert aborts == ["circle_ask_voice"]
+    assert any(isinstance(e, ev.OverlayClearEvent) and e.target_id == "circle-ask-selection" for e in emitted)
+
+    # 3) Once consumed, normal utterances are NOT intercepted.
+    assert interceptor(SimpleNamespace(text="open spotify")) is False
+
+    # 4) mode="listen" followed by mode="cancel" disarms the mic cleanly.
+    await handle_circle_ask_client_event(
+        ev.CircleAskEvent(bounds=bounds, mode="listen"),
+        coordinator=coord,
+        daemon=daemon,
+        audio_runner=audio,
+        config=OpenDiveConfig(),
+        win_native_rpc=None,
+        screen_size=(320.0, 200.0),
+        emit=emitted.append,
+        broadcast_runtime_settings=lambda: broadcasts.append(1),
+    )
+    assert coord.is_listening() is True
+    await handle_circle_ask_client_event(
+        ev.CircleAskEvent(bounds=bounds, mode="cancel"),
+        coordinator=coord,
+        daemon=daemon,
+        audio_runner=audio,
+        config=OpenDiveConfig(),
+        win_native_rpc=None,
+        screen_size=(320.0, 200.0),
+        emit=emitted.append,
+        broadcast_runtime_settings=lambda: broadcasts.append(1),
+    )
+    assert coord.is_listening() is False
+    assert triggers[-1] == "cancel"
+    assert fsm.state == ev.DaemonState.IDLE
+
+    # 5) Spoken question routes into handle_circle_ask with exact circled bounds and emits callout + QaAnswerEvent.
+    from unittest.mock import patch
+
+    emitted.clear()
+    await handle_circle_ask_client_event(
+        ev.CircleAskEvent(bounds=bounds, mode="listen"),
+        coordinator=coord,
+        daemon=daemon,
+        audio_runner=audio,
+        config=OpenDiveConfig(),
+        win_native_rpc=None,
+        screen_size=(320.0, 200.0),
+        emit=emitted.append,
+        broadcast_runtime_settings=lambda: broadcasts.append(1),
+    )
+    fake_cap = SimpleNamespace(image=img)
+    with patch("opendive_daemon.agent_backends.capture_active_window_ram", return_value=fake_cap):
+        assert interceptor(SimpleNamespace(text="What does this toggle do?")) is True
+        for _ in range(40):
+            if any(isinstance(e, ev.QaAnswerEvent) for e in emitted):
+                break
+            await asyncio.sleep(0.015)
+    assert any("What does this toggle do?" in q for q in asked)
+    assert any(isinstance(e, ev.OverlayHighlightEvent) and e.target_id == "circle-ask-callout" and e.bounds == bounds for e in emitted)
+    assert any(isinstance(e, ev.QaAnswerEvent) and e.answer == "That toggles dark mode." for e in emitted)

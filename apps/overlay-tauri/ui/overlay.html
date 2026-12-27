@@ -20,7 +20,10 @@
 
     const client = new OpenDiveWsClient({
       windowRole: "overlay-canvas",
-      onEvent: event => overlay.dispatchEvent(event),
+      onEvent: event => {
+        overlay.dispatchEvent(event);
+        circleAsk?.handleServerEvent?.(event);
+      },
       onStatus: status => {
         if (status === "disconnected" || status === "unauthorized") overlay.clear();
       },

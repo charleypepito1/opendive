@@ -7,104 +7,50 @@
 }
 
 .overlay-root.circle-ask-active,
-.overlay-root.circle-ask-active > svg {
-  cursor: crosshair;
-  background: rgba(12, 12, 12, 0.16);
-}
+.overlay-root.circle-ask-active > svg { cursor: crosshair; background: transparent; }
 
 .od-circle-pill {
-  position: fixed;
-  top: 40px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 11px;
-  background: rgba(12, 12, 12, 0.94);
-  border: 1px solid rgba(224, 163, 59, 0.55);
-  color: var(--tx);
-  font: 500 12px/1.25 var(--font);
-  box-shadow: 0 10px 28px rgba(12, 12, 12, 0.58);
-  cursor: default;
-  z-index: 4;
+  position: fixed; top: 38px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 10px; padding: 6px 11px;
+  background: rgba(12, 12, 12, 0.94); border: 1px solid rgba(224, 163, 59, 0.55);
+  color: var(--tx); font: 500 12px/1.25 var(--font); box-shadow: 0 10px 28px rgba(12, 12, 12, 0.58);
+  cursor: default; z-index: 4;
 }
-
-.od-circle-pill-text {
-  color: rgba(232, 230, 227, 0.82);
-  white-space: nowrap;
-}
+.od-circle-pill-text { color: rgba(232, 230, 227, 0.82); white-space: nowrap; }
 
 .od-circle-bar,
 .od-circle-hint {
-  position: fixed;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  background: rgba(12, 12, 12, 0.97);
-  border: 1px solid rgba(224, 163, 59, 0.65);
-  color: var(--tx);
-  font: 500 13px/1.3 var(--font);
-  box-shadow: 0 14px 36px rgba(12, 12, 12, 0.68);
-  cursor: default;
-  z-index: 5;
+  position: fixed; display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+  background: rgba(12, 12, 12, 0.97); border: 1px solid rgba(224, 163, 59, 0.65);
+  color: var(--tx); font: 500 13px/1.3 var(--font); box-shadow: 0 14px 36px rgba(12, 12, 12, 0.68);
+  cursor: default; z-index: 5;
 }
-
+.od-circle-mic {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;
+  background: rgba(232, 230, 227, 0.06); border: 1px solid rgba(232, 230, 227, 0.24);
+  color: rgba(232, 230, 227, 0.78); font: 600 10px/1.2 var(--mono); letter-spacing: .07em; cursor: pointer;
+}
+.od-circle-mic.is-listening { background: rgba(224, 163, 59, 0.16); border-color: var(--amber); color: var(--amber); }
+.od-circle-mic-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; transition: transform 90ms ease-out; }
 .od-circle-ask-btn {
-  flex: none;
-  padding: 3px 10px;
-  background: var(--amber);
-  border: 1px solid var(--amber);
-  color: var(--bg);
-  font: 600 11px/1.2 var(--mono);
-  letter-spacing: .04em;
-  cursor: pointer;
+  flex: none; padding: 3px 10px; background: var(--amber); border: 1px solid var(--amber);
+  color: var(--bg); font: 600 11px/1.2 var(--mono); letter-spacing: .04em; cursor: pointer;
 }
-
-.od-circle-ask-btn:hover {
-  opacity: 0.9;
-}
-
+.od-circle-ask-btn:hover { opacity: 0.9; }
 .od-circle-badge {
-  flex: none;
-  padding: 2px 6px;
-  border: 1px solid rgba(224, 163, 59, 0.48);
-  color: var(--amber);
-  font: 600 10px/1.2 var(--mono);
-  letter-spacing: .08em;
-  white-space: nowrap;
+  flex: none; padding: 2px 6px; border: 1px solid rgba(224, 163, 59, 0.48);
+  color: var(--amber); font: 600 10px/1.2 var(--mono); letter-spacing: .08em; white-space: nowrap;
 }
-
 .od-circle-input {
-  flex: 1;
-  min-width: 0;
-  color: var(--tx);
-  font: 450 13px/1.35 var(--font);
-  cursor: text;
-  user-select: text;
-  -webkit-user-select: text;
-  outline: none;
+  flex: 1; min-width: 0; color: var(--tx); font: 450 13px/1.35 var(--font);
+  cursor: text; user-select: text; -webkit-user-select: text; outline: none;
 }
-
-.od-circle-input::placeholder {
-  color: rgba(232, 230, 227, 0.52);
-}
-
+.od-circle-input::placeholder { color: rgba(232, 230, 227, 0.52); }
 .od-circle-esc {
-  flex: none;
-  padding: 2px 7px;
-  border: 1px solid rgba(232, 230, 227, 0.22);
-  color: rgba(232, 230, 227, 0.72);
-  font: 600 10px/1.2 var(--mono);
-  letter-spacing: .06em;
-  cursor: pointer;
+  flex: none; padding: 2px 7px; border: 1px solid rgba(232, 230, 227, 0.22);
+  color: rgba(232, 230, 227, 0.72); font: 600 10px/1.2 var(--mono); letter-spacing: .06em; cursor: pointer;
 }
-
-.od-circle-esc:hover {
-  border-color: var(--amber);
-  color: var(--tx);
-}
+.od-circle-esc:hover { border-color: var(--amber); color: var(--tx); }
 
 .overlay-root, .overlay-root > svg {
   position: absolute;

@@ -416,10 +416,11 @@ class SkillDecisionEvent(StrictProtocolModel):
     decision: Literal["save", "dismiss", "undo"]
 
 class CircleAskEvent(StrictProtocolModel):
-    """Circle-to-Ask region query submitted from the overlay canvas."""
+    """Circle-to-Ask region query or voice-listen lifecycle from the overlay canvas."""
     type: Literal["circle_ask"] = "circle_ask"
     bounds: ScreenRect
     question: str = "What does this do?"
+    mode: Literal["submit", "listen", "cancel"] = "submit"
 
 ClientEvent = Annotated[
     TypedCommandEvent | ConfirmDecisionEvent | AbortRequestEvent | HudFocusChangedEvent

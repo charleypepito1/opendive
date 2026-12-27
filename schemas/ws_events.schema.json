@@ -243,10 +243,20 @@
     },
     "CircleAskEvent": {
       "additionalProperties": false,
-      "description": "Circle-to-Ask region query submitted from the overlay canvas.",
+      "description": "Circle-to-Ask region query or voice-listen lifecycle from the overlay canvas.",
       "properties": {
         "bounds": {
           "$ref": "#/$defs/ScreenRect"
+        },
+        "mode": {
+          "default": "submit",
+          "enum": [
+            "submit",
+            "listen",
+            "cancel"
+          ],
+          "title": "Mode",
+          "type": "string"
         },
         "question": {
           "default": "What does this do?",

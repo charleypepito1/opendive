@@ -59,6 +59,8 @@ class AudioPipelineRunner:
         self._frames_processed, self._last_speech_monotonic = 0, 0.0
         self._armed_since_monotonic: float | None = None
         self._confirm_since_monotonic: float | None = None
+        self.utterance_interceptor: Any | None = None
+        self.suppress_empty_toast: Any | None = None
         use_async = async_finalize if async_finalize is not None else (stream is not None or finalizer_worker is not None)
         self.finalizer_worker: _fw.SttFinalizerWorker | None = finalizer_worker
         if use_async and isinstance(self.speech_branch, _oa.SpeechBranch):
@@ -186,9 +188,12 @@ class AudioPipelineRunner:
         dbg = getattr(getattr(self.speech_branch, "transcriber", None), "last_debug", "")
         log_diag(f"audio: {log_prefix} -> aborting ARMED ({dbg})")
         self._armed_since_monotonic = None
+        silent = bool(callable(self.suppress_empty_toast) and self.suppress_empty_toast())
         self.daemon.on_abort("empty_transcript")
-        self.play_earcon("unclear")
         self.close_mic_if_trigger_only("empty_transcript")
+        if silent:
+            return
+        self.play_earcon("unclear")
         msg = "Mic returned silence - allow OpenDive in System Settings → Privacy & Security → Microphone" if "digital_silence" in dbg else "Didn't catch that - speak clearly or run `opendive doctor` to check mic"
         self._emit_error("empty-voice", "rejected", msg)
 
@@ -409,6 +414,9 @@ class AudioPipelineRunner:
     def _dispatch_utterance(self, utt: Any) -> None:
         gen = self._mic_session_gen
         try:
+            if callable(self.utterance_interceptor) and self.utterance_interceptor(utt):
+                self.play_earcon("confirm")
+                return
             pcm = getattr(utt, "audio_pcm", None)
             if self.daemon.config.audio.speaker_lock_enabled and pcm is not None:
                 from opendive_audio.speaker_lock import SpeakerLockStore

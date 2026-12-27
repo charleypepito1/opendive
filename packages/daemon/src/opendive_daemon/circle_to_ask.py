@@ -8,9 +8,13 @@ padding and an in-memory amber highlight ring, queries ``ScreenQaEngine``, and e
 
 from __future__ import annotations
 
+import asyncio
 import io
 import re
+import threading
+import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from PIL import Image, ImageDraw
@@ -25,6 +29,53 @@ _CALLOUT_MAX_CHARS = 360
 _CALLOUT_TTL_MS = 14000
 _DEFAULT_CIRCLE_QUESTION = "What does this do?"
 _TEXT_REGION_MIN_DIM_PX = 140
+_CANCEL_PHRASES = frozenset({"cancel", "never mind", "nevermind", "stop", "close", "dismiss", "abort"})
+_PENDING_TTL_S = 60.0
+
+
+@dataclass(slots=True)
+class PendingCircleSelection:
+    """Active user-circled selection waiting for a spoken question."""
+
+    bounds: ev.ScreenRect
+    probe: ContextProbe
+    created_monotonic: float
+
+
+class CircleListenCoordinator:
+    """Bind voice listening to a circled selection so speech answers the circle, not full desktop."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: PendingCircleSelection | None = None
+
+    def start_listen(self, bounds: ev.ScreenRect, probe: ContextProbe) -> None:
+        with self._lock:
+            self._pending = PendingCircleSelection(bounds=bounds, probe=probe, created_monotonic=time.monotonic())
+
+    def clear(self) -> bool:
+        with self._lock:
+            had, self._pending = self._pending is not None, None
+            return had
+
+    def is_listening(self) -> bool:
+        with self._lock:
+            if self._pending is None:
+                return False
+            if (time.monotonic() - self._pending.created_monotonic) > _PENDING_TTL_S:
+                self._pending = None
+                return False
+            return True
+
+    def consume_for_utterance(self, transcript: str) -> tuple[PendingCircleSelection | None, bool]:
+        """Atomically consume pending selection; returns ``(selection, is_cancel_phrase)``."""
+        with self._lock:
+            pending = self._pending
+            self._pending = None
+        if pending is None or (time.monotonic() - pending.created_monotonic) > _PENDING_TTL_S:
+            return None, False
+        norm = " ".join((transcript or "").strip().lower().split()).rstrip(".!?")
+        return pending, (norm in _CANCEL_PHRASES)
 
 
 def _is_default_circle_question(question: str) -> bool:
@@ -247,7 +298,142 @@ async def handle_circle_ask(
     return final_ans
 
 
+def run_circle_ask_from_voice(
+    loop: asyncio.AbstractEventLoop,
+    selection: PendingCircleSelection,
+    question: str,
+    *,
+    config: OpenDiveConfig | None = None,
+    qa_engine: ScreenQaEngine | None = None,
+    win_native_rpc: Any | None = None,
+    screen_size: tuple[float, float] | None = None,
+    emit: Callable[[ev.ServerEvent], Any] | None = None,
+    capture_delay_s: float = 0.06,
+) -> None:
+    """Schedule ``handle_circle_ask`` for a spoken question after giving the overlay a beat to hide."""
+    clean_q = (question or _DEFAULT_CIRCLE_QUESTION).strip() or _DEFAULT_CIRCLE_QUESTION
+    probe = ContextProbe(
+        utterance=clean_q,
+        active_app=selection.probe.active_app,
+        active_window_title=selection.probe.active_window_title,
+        active_url=selection.probe.active_url,
+    )
+    event = ev.CircleAskEvent(bounds=selection.bounds, question=clean_q, mode="submit")
+
+    async def _run() -> None:
+        if emit is not None:
+            emit(ev.OverlayClearEvent(target_id="circle-ask-selection"))
+            emit(ev.StatusUpdateEvent(phase="thinking", detail="Inspecting selection..."))
+        if capture_delay_s > 0:
+            await asyncio.sleep(capture_delay_s)
+        await handle_circle_ask(
+            event,
+            probe=probe,
+            config=config,
+            safety_cfg=config.safety if config is not None else None,
+            qa_engine=qa_engine,
+            win_native_rpc=win_native_rpc,
+            screen_size=screen_size,
+            emit=emit,
+        )
+
+    asyncio.run_coroutine_threadsafe(_run(), loop)
+
+
+async def handle_circle_ask_client_event(
+    event: ev.CircleAskEvent,
+    *,
+    coordinator: CircleListenCoordinator,
+    daemon: Any,
+    audio_runner: Any | None,
+    config: OpenDiveConfig,
+    win_native_rpc: Any | None,
+    screen_size: tuple[float, float] | None,
+    emit: Callable[[ev.ServerEvent], Any],
+    broadcast_runtime_settings: Callable[[], Any],
+) -> None:
+    """Dispatch Circle-to-Ask ``listen``, ``cancel``, or ``submit`` client events."""
+    win = daemon.adapter.get_active_window() if getattr(daemon, "adapter", None) is not None else None
+    probe = ContextProbe(
+        utterance=event.question,
+        active_app=win.app_name if win is not None else "",
+        active_window_title=win.window_title if win is not None else "",
+        active_url=win.url if win is not None else "",
+    )
+    if event.mode == "listen":
+        coordinator.start_listen(event.bounds, probe)
+        if audio_runner is not None:
+            if daemon.fsm.state == ev.DaemonState.IDLE:
+                await asyncio.to_thread(audio_runner.handle_voice_trigger, "arm")
+            elif daemon.fsm.state == ev.DaemonState.ARMED and hasattr(audio_runner, "reset_arm_timer"):
+                await asyncio.to_thread(audio_runner.reset_arm_timer)
+            broadcast_runtime_settings()
+        return
+
+    had_listen = coordinator.clear()
+    if had_listen and audio_runner is not None and daemon.fsm.state == ev.DaemonState.ARMED:
+        await asyncio.to_thread(audio_runner.handle_voice_trigger, "cancel")
+        broadcast_runtime_settings()
+    if event.mode == "cancel":
+        return
+
+    emit(ev.StatusUpdateEvent(phase="thinking", detail="Inspecting selection..."))
+    qa_engine = getattr(daemon.agent_loop, "_qa_engine", None) if getattr(daemon, "agent_loop", None) is not None else None
+    await handle_circle_ask(
+        event,
+        probe=probe,
+        config=config,
+        safety_cfg=config.safety,
+        qa_engine=qa_engine,
+        win_native_rpc=win_native_rpc,
+        screen_size=screen_size,
+        emit=emit,
+    )
+
+
+def build_circle_voice_interceptor(
+    *,
+    coordinator: CircleListenCoordinator,
+    loop: asyncio.AbstractEventLoop,
+    daemon: Any,
+    config: OpenDiveConfig,
+    win_native_rpc: Any | None,
+    screen_size_fn: Callable[[], tuple[float, float] | None],
+    emit: Callable[[ev.ServerEvent], Any],
+) -> Callable[[Any], bool]:
+    """Return an ``AudioPipelineRunner.utterance_interceptor`` routing speech to active circle selection."""
+
+    def _intercept(utt: Any) -> bool:
+        sel, is_cancel = coordinator.consume_for_utterance(getattr(utt, "text", ""))
+        if sel is None:
+            return False
+        if daemon.fsm.state == ev.DaemonState.ARMED:
+            daemon.on_abort("circle_ask_voice")
+        if is_cancel:
+            emit(ev.OverlayClearEvent(target_id="circle-ask-selection"))
+            return True
+        qa_engine = getattr(daemon.agent_loop, "_qa_engine", None) if getattr(daemon, "agent_loop", None) is not None else None
+        run_circle_ask_from_voice(
+            loop,
+            sel,
+            getattr(utt, "text", ""),
+            config=config,
+            qa_engine=qa_engine,
+            win_native_rpc=win_native_rpc,
+            screen_size=screen_size_fn(),
+            emit=emit,
+        )
+        return True
+
+    return _intercept
+
+
 __all__ = [
+    "CircleListenCoordinator",
+    "PendingCircleSelection",
+    "build_circle_voice_interceptor",
     "crop_circled_region",
     "handle_circle_ask",
+    "handle_circle_ask_client_event",
+    "run_circle_ask_from_voice",
 ]

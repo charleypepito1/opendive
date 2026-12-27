@@ -256,6 +256,14 @@ async def run_ws_server_loop(
     resolved_client, readiness = _sw.build_live_systemone_client(config), diagnose_router_readiness(config, auto_started=llama_mgr.auto_started)
     loop, shutdown_evt, server_holder = asyncio.get_running_loop(), asyncio.Event(), []
     audio_runner_ref: list[AudioPipelineRunner | None] = [None]
+    from opendive_daemon.circle_to_ask import (
+        CircleListenCoordinator,
+        build_circle_voice_interceptor,
+        handle_circle_ask_client_event,
+    )
+    from opendive_daemon.session_triggers import _detect_screen_size
+
+    circle_listen = CircleListenCoordinator()
     micro_acks = create_runtime_micro_acks(config, dry_run=dry_run, no_audio=no_audio, audio_runner_ref=audio_runner_ref)
 
     def _on_daemon_event(event: Any) -> None:
@@ -364,6 +372,7 @@ async def run_ws_server_loop(
             await asyncio.to_thread(daemon.confirm_red, event.action_id, approved=(event.decision == "approve"))
             broadcast_runtime_settings()
         elif isinstance(event, ev.AbortRequestEvent):
+            circle_listen.clear()
             micro_acks.stop()
             runtime_ctrl.cancel_live(event.reason)
             if event.reason == "mouse_override" and daemon.fsm.state in {ev.DaemonState.EXECUTING, ev.DaemonState.AWAITING_CONFIRM}:
@@ -401,28 +410,23 @@ async def run_ws_server_loop(
             elif event.action in {"arm", "toggle"} and daemon.fsm.state == ev.DaemonState.IDLE:
                 daemon.capture_trigger_context(ev.TriggerSource.HOTKEY)
         elif isinstance(event, ev.CircleAskEvent):
-            from opendive_daemon.circle_to_ask import handle_circle_ask
-            from opendive_daemon.session_triggers import _detect_screen_size
-            from opendive_protocol.actions import ContextProbe
-
-            win = daemon.adapter.get_active_window() if daemon.adapter is not None else None
-            probe = ContextProbe(
-                utterance=event.question,
-                active_app=win.app_name if win is not None else "",
-                active_window_title=win.window_title if win is not None else "",
-                active_url=win.url if win is not None else "",
-            )
-            qa_engine = getattr(daemon.agent_loop, "_qa_engine", None) if daemon.agent_loop is not None else None
-            await handle_circle_ask(
+            coro = handle_circle_ask_client_event(
                 event,
-                probe=probe,
+                coordinator=circle_listen,
+                daemon=daemon,
+                audio_runner=audio_runner_ref[0],
                 config=config,
-                safety_cfg=config.safety,
-                qa_engine=qa_engine,
                 win_native_rpc=win_rpc,
                 screen_size=_detect_screen_size(),
                 emit=_on_daemon_event,
+                broadcast_runtime_settings=broadcast_runtime_settings,
             )
+            if event.mode in {"listen", "cancel"}:
+                await coro
+            else:
+                t_circle = asyncio.create_task(coro)
+                bg_tasks.add(t_circle)
+                t_circle.add_done_callback(bg_tasks.discard)
         elif isinstance(event, HudFocusChangedEvent):
             # Bug 13a: Focusing the HUD or clicking "Type a command" MUST NOT arm the microphone.
             log_diag(f"hud_focus_changed: focused={event.focused}")
@@ -438,6 +442,16 @@ async def run_ws_server_loop(
         daemon.speech_branch = speech_branch
         daemon.refresh_keyterms()
         audio_runner = audio_runner_ref[0] = AudioPipelineRunner(daemon, stream=DuplexAudioStream(config.audio), clap_detector=clap_detector, speech_branch=speech_branch)
+        audio_runner.utterance_interceptor = build_circle_voice_interceptor(
+            coordinator=circle_listen,
+            loop=loop,
+            daemon=daemon,
+            config=config,
+            win_native_rpc=win_rpc,
+            screen_size_fn=_detect_screen_size,
+            emit=_on_daemon_event,
+        )
+        audio_runner.suppress_empty_toast = circle_listen.is_listening
 
     await server.start()
     if stdin_watchdog:
