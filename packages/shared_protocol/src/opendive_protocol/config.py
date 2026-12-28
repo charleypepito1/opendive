@@ -90,6 +90,8 @@ class AudioConfig(StrictProtocolModel):
     speaker_lock_enabled: bool = False
     speaker_lock_min_similarity: float = Field(default=0.72, ge=0.3, le=0.98)
     speaker_lock_auto_enroll: bool = True
+    talkback_enabled: bool = False
+    speculative_speech_enabled: bool = True
 
 
 class ClapConfig(StrictProtocolModel):

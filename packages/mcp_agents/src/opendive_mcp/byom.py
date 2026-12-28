@@ -23,6 +23,7 @@ from opendive_mcp.fast_vision import (
     parse_gemini_native_text,
     parse_hybrid_som_point,
 )
+from opendive_mcp.openrouter_routing import apply_openrouter_routing
 from opendive_router.structured_router import scrub_secrets
 
 # 68-byte valid 1x1 transparent PNG for fast vision-capability probing.
@@ -279,6 +280,7 @@ async def call_vision_grounder(
         }
         if wire_format == "ollama" and disable_thinking:
             payload["think"] = False
+        apply_openrouter_routing(payload, headers, provider=provider, model=model)
 
     started = time.perf_counter()
     async with create_pooled_async_client(timeout_s=timeout_s, transport=transport) as client:

@@ -19,6 +19,7 @@ const MENU_CIRCLE_ASK: &str = "circle-ask";
 const MENU_HIDE_HUD: &str = "hide-hud";
 const MENU_ABORT_TASK: &str = "abort-task";
 const MENU_OPEN_SETUP: &str = "open-setup";
+const MENU_CHECK_UPDATES: &str = "check-updates";
 #[cfg(target_os = "macos")]
 const MENU_GRANT_PERMS: &str = "grant-macos-perms";
 const MENU_TOGGLE_AUTOSTART: &str = "toggle-autostart";
@@ -41,6 +42,13 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         app,
         MENU_OPEN_SETUP,
         "Setup & Doctor…",
+        true,
+        None::<&str>,
+    )?;
+    let updates_item = MenuItem::with_id(
+        app,
+        MENU_CHECK_UPDATES,
+        "Check for Updates…",
         true,
         None::<&str>,
     )?;
@@ -71,6 +79,7 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             &hide_item,
             &abort_item,
             &setup_item,
+            &updates_item,
             &perms_item,
             &autostart_item,
             &separator,
@@ -86,6 +95,7 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             &hide_item,
             &abort_item,
             &setup_item,
+            &updates_item,
             &autostart_item,
             &separator,
             &quit_item,
@@ -137,6 +147,9 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
         }
         MENU_OPEN_SETUP => {
             let _ = crate::setup::open_setup_window(app);
+        }
+        MENU_CHECK_UPDATES => {
+            crate::updater::check_updates_and_notify(app);
         }
         #[cfg(target_os = "macos")]
         MENU_GRANT_PERMS => {

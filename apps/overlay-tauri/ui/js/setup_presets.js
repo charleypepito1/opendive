@@ -15,6 +15,8 @@
       ["gemini-2.5-pro", "Gemini 2.5 Pro (Complex Reasoning)"],
     ],
     openrouter: [
+      ["deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash · Fireworks Zero-Retention (Fastest)"],
+      ["anthropic/claude-haiku-4.5", "Claude Haiku 4.5 via OpenRouter (Ultra-Fast)"],
       ["google/gemini-2.5-flash", "Gemini 2.5 Flash via OpenRouter"],
       ["anthropic/claude-sonnet-4.6", "Claude Sonnet 4.6 via OpenRouter"],
       ["anthropic/claude-opus-4.6", "Claude Opus 4.6 via OpenRouter"],
@@ -134,11 +136,11 @@
       },
       {
         id: "byo_api",
-        title: "OpenRouter & Cloud APIs",
-        badge: (b.openrouter_configured || b.anthropic_configured || b.openai_configured || b.groq_configured || b.deepseek_configured) ? "Key Ready" : "Any Provider",
+        title: "OpenRouter Zero-Retention Fast Lane",
+        badge: (b.openrouter_configured || b.anthropic_configured || b.openai_configured || b.groq_configured || b.deepseek_configured) ? "Key Ready" : "ZDR · Fireworks",
         badgeCls: (b.openrouter_configured || b.anthropic_configured || b.openai_configured) ? "ok" : "",
-        roles: "Voice: Local · Everyday & Thinker: OpenRouter / OpenAI / Claude / Groq / DeepSeek",
-        desc: "Bring one OpenRouter key or any direct API key and pick any model ID.",
+        roles: "Voice: Local · Everyday & Thinker: DeepSeek V4.1 Flash / Haiku / Any OpenRouter Model",
+        desc: "Zero-retention OpenRouter routing (Fireworks US fast lane, data_collection: deny) or any direct API key.",
       },
       {
         id: "local_offline",

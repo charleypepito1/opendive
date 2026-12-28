@@ -63,6 +63,7 @@ EXPECTED_SERVER_EVENTS: frozenset[str] = frozenset(
         "undo_result",
         "skill_proposal",
         "visual_memory_status",
+        "mini_app",
     }
 )
 

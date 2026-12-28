@@ -26,6 +26,7 @@ from opendive_daemon.headless import HeadlessDaemon
 from opendive_daemon.human_tone import create_runtime_micro_acks, handle_micro_ack_event
 from opendive_daemon.local_llm_manager import LocalLlamaManager, diagnose_router_readiness
 from opendive_daemon.runtime_settings import RuntimeSettingsController
+from opendive_daemon.talkback import TalkBackController
 from opendive_daemon.telemetry import LatencyLogger
 from opendive_daemon.user_config import user_config_dir
 from opendive_daemon.ws_server import LoopbackWsServer
@@ -170,12 +171,14 @@ async def run_ws_server_loop(
 
     circle_listen = CircleListenCoordinator()
     micro_acks = create_runtime_micro_acks(config, dry_run=dry_run, no_audio=no_audio, audio_runner_ref=audio_runner_ref)
+    talkback = TalkBackController(micro_acks, enabled=config.audio.talkback_enabled)
 
     def _on_daemon_event(event: Any) -> None:
         et = getattr(event, "type", "")
         if et != "audio_level":
             log_diag(f"event_out: {et} {event.model_dump() if hasattr(event, 'model_dump') else event}")
         handle_micro_ack_event(micro_acks, event)
+        talkback.handle_event(event)
         if isinstance(event, ev.StateChangedEvent) and audio_runner_ref[0] is not None:
             ar = audio_runner_ref[0]
             if event.state == ev.DaemonState.AWAITING_CONFIRM:
@@ -236,6 +239,7 @@ async def run_ws_server_loop(
     runtime_ctrl_ref.append(runtime_ctrl)
     broadcast_runtime_settings = runtime_ctrl.broadcast_runtime_settings
     daemon._on_overlay_prefs_changed = lambda _prefs: broadcast_runtime_settings()
+    daemon._on_runtime_settings_changed = broadcast_runtime_settings  # type: ignore[attr-defined]
     daemon.refresh_keyterms()
     live_guard.start(require_attached=False)
     last_activity = [time.monotonic()]
@@ -279,6 +283,7 @@ async def run_ws_server_loop(
         elif isinstance(event, ev.AbortRequestEvent):
             circle_listen.clear()
             micro_acks.stop()
+            talkback.stop()
             runtime_ctrl.cancel_live(event.reason)
             if event.reason == "mouse_override" and daemon.fsm.state in {ev.DaemonState.EXECUTING, ev.DaemonState.AWAITING_CONFIRM}:
                 daemon.handle_mouse_takeover("mouse_override")
@@ -308,6 +313,7 @@ async def run_ws_server_loop(
             runtime_ctrl.apply_update(event)
         elif isinstance(event, ev.VoiceTriggerEvent):
             micro_acks.stop()
+            talkback.stop()
             last_activity[0] = time.monotonic()
             if audio_runner_ref[0] is not None:
                 await asyncio.to_thread(audio_runner_ref[0].handle_voice_trigger, event.action)
@@ -400,6 +406,13 @@ async def run_ws_server_loop(
     finally:
         log_diag("daemon_shutdown")
         micro_acks.stop()
+        talkback.stop()
+        if (sw := getattr(daemon, "_screen_watcher", None)) is not None:
+            with contextlib.suppress(Exception):
+                sw.stop()
+        if (sched := getattr(daemon, "_workflow_scheduler", None)) is not None:
+            with contextlib.suppress(Exception):
+                sched.stop()
         if idle_task is not None:
             idle_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

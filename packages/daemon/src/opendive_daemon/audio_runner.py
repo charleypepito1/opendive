@@ -17,6 +17,7 @@ from opendive_audio import finalizer_worker as _fw
 from opendive_daemon import audio_triggers as _at
 from opendive_daemon.diag_log import log_diag
 from opendive_daemon.headless import HeadlessDaemon
+from opendive_daemon.speculative_speech import SpeculativeSpeechCoordinator
 from opendive_protocol.config import MicPrivacyMode
 from opendive_protocol.events import (
     ActionResultEvent,
@@ -62,6 +63,7 @@ class AudioPipelineRunner:
         self._confirm_since_monotonic: float | None = None
         self.utterance_interceptor: Any | None = None
         self.suppress_empty_toast: Any | None = None
+        self.speculative_speech = SpeculativeSpeechCoordinator(daemon)
         use_async = async_finalize if async_finalize is not None else (stream is not None or finalizer_worker is not None)
         self.finalizer_worker: _fw.SttFinalizerWorker | None = finalizer_worker
         if use_async and isinstance(self.speech_branch, _oa.SpeechBranch):
@@ -148,13 +150,18 @@ class AudioPipelineRunner:
         self._armed_since_monotonic = self._last_speech_monotonic = time.monotonic()
 
     def _on_partial_transcript(self, text: str, latency_ms: float) -> None:
-        if self.daemon.on_event is not None and text.strip():
-            self.daemon.on_event(TranscriptUpdateEvent(text=text.strip(), is_final=False, source=TriggerSource.VOICE, latency_ms=max(0.0, float(latency_ms))))
+        cleaned = text.strip()
+        if not cleaned:
+            return
+        if self.daemon.on_event is not None:
+            self.daemon.on_event(TranscriptUpdateEvent(text=cleaned, is_final=False, source=TriggerSource.VOICE, latency_ms=max(0.0, float(latency_ms))))
+        self.speculative_speech.observe_partial(cleaned)
 
     def _emit_empty_transcript(self, log_prefix: str) -> None:
         dbg = getattr(getattr(self.speech_branch, "transcriber", None), "last_debug", "")
         log_diag(f"audio: {log_prefix} -> aborting ARMED ({dbg})")
         self._armed_since_monotonic = None
+        self.speculative_speech.reset()
         silent = bool(callable(self.suppress_empty_toast) and self.suppress_empty_toast())
         self.daemon.on_abort("empty_transcript")
         self.close_mic_if_trigger_only("empty_transcript")
@@ -326,7 +333,8 @@ class AudioPipelineRunner:
                     if not ver.accepted:
                         log_diag(f"speaker_lock_rejected: sim={ver.similarity} reason={ver.reason}")
                         return
-            outcome = self.daemon.on_utterance(utt.text, utt.trigger_source, stt_ms=utt.stt_ms)
+            dispatch_text = self.speculative_speech.strip_executed_prefix(utt.text)
+            outcome = self.daemon.on_utterance(dispatch_text, utt.trigger_source, stt_ms=utt.stt_ms)
             log_diag(f"dispatch_done: status={outcome.status} tier={outcome.tier} msg={outcome.message!r}")
             if outcome.status in {"executed", "dictated"}:
                 if self.daemon.config.audio.speaker_lock_enabled and self.daemon.config.audio.speaker_lock_auto_enroll and pcm is not None:
@@ -396,6 +404,7 @@ class AudioPipelineRunner:
 
     def stop(self) -> None:
         self._started = False
+        self.speculative_speech.reset()
         self._stop_event.set()
         self._mic_open_event.set()
         if self._pump_thread is not None and self._pump_thread is not threading.current_thread():

@@ -143,13 +143,13 @@ def build_parser() -> argparse.ArgumentParser:
     setup_p.add_argument("--config", type=Path, default=None, help="Override config.toml output path.")
     setup_p.add_argument("--cache-dir", type=Path, default=None, help="Override model cache directory.")
 
+    from opendive_daemon.scheduler import register_schedules_subparser
     from opendive_daemon.skills_cli import register_skills_subparser
     from opendive_daemon.workflow_bundles import register_workflows_subparser
     from opendive_daemon.writing_style import register_style_subparser
 
-    register_skills_subparser(subparsers)
-    register_workflows_subparser(subparsers)
-    register_style_subparser(subparsers)
+    for reg in (register_skills_subparser, register_workflows_subparser, register_style_subparser, register_schedules_subparser):
+        reg(subparsers)
     return parser
 
 
@@ -416,18 +416,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "skills":
         from opendive_daemon.skills_cli import run_skills_cli
-
         return run_skills_cli(args)
-
     if args.command == "workflows":
         from opendive_daemon.workflow_bundles import run_workflows_cli
-
         return run_workflows_cli(args)
-
     if args.command == "style":
         from opendive_daemon.writing_style import run_style_cli
-
         return run_style_cli(args)
+    if args.command == "schedules":
+        from opendive_daemon.scheduler import run_schedules_cli
+        return run_schedules_cli(args)
 
     parser.print_help()
     return EXIT_ERROR

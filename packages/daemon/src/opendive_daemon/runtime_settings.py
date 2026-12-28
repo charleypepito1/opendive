@@ -49,6 +49,7 @@ class RuntimeSettingsController:
             mic_privacy_mode=ar.mic_privacy_mode if ar is not None else self.daemon.config.audio.mic_privacy_mode,
             mic_hardware_open=bool(ar.mic_hardware_open) if ar is not None else False,
             live_mode_enabled=self.live_mode_enabled,
+            talkback_enabled=bool(self.daemon.config.audio.talkback_enabled),
             active_brain=self._active_brain(),
             browser_bridge_connected=bool(self.browser_bridge is not None and self.browser_bridge.is_connected),
             global_hotkey=self.daemon.config.overlay.global_hotkey,
@@ -124,6 +125,11 @@ class RuntimeSettingsController:
                 self.cancel_live("live_mode_disabled")
                 self.live_mode_enabled, self.live_client, self.live_tool_bridge = False, None, None
                 self._emit(ev.StatusUpdateEvent(phase="idle", detail="Gemini Live mode disabled"))
+        if event.talkback_enabled is not None:
+            self.daemon.config = self.daemon.config.model_copy(
+                update={"audio": self.daemon.config.audio.model_copy(update={"talkback_enabled": bool(event.talkback_enabled)})}
+            )
+            self._emit(ev.StatusUpdateEvent(phase="idle", detail="Talk-Back voice enabled" if event.talkback_enabled else "Talk-Back voice muted"))
         if event.overlay_prefs is not None:
             self.daemon.config = self.daemon.config.model_copy(
                 update={"overlay": self.daemon.config.overlay.model_copy(update={"prefs": event.overlay_prefs})}

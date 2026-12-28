@@ -36,6 +36,7 @@ function createHud(stage, client, timers = window) {
       <div id="runtime-strip" class="hud-row runtime-strip">
         <button type="button" id="btn-mic-privacy" class="rt-pill" data-active="false" title="Toggle microphone privacy mode">Mic: Trigger</button>
         <button type="button" id="btn-live-mode" class="rt-pill" data-active="false" title="Toggle realtime Gemini Live mode">Live: Off</button>
+        <button type="button" id="btn-talkback" class="rt-pill" data-active="false" title="Toggle local Kokoro voice talk-back">Voice: Off</button>
         <span id="mem-indicator" role="status" aria-live="polite" aria-atomic="true" aria-label="Visual memory unavailable" data-status="unknown">MEM -</span>
         <span id="bridge-dot" class="bridge-dot" data-connected="false" title="Chrome Bridge: Offline">Bridge</span>
       </div>
@@ -67,7 +68,7 @@ function createHud(stage, client, timers = window) {
   let state, pending, step, highlight, resultTimer, countdownTimer, stepTimer, phaseLabel, statusDetail;
   let command, answer, paused, feedback, feedbackError, finished, lastEsc, text, partial;
   let execMode = "background", scopedApp = null, allowDrive = false;
-  let rt = { mic_privacy_mode: "mic_only_on_trigger", mic_hardware_open: false, live_mode_enabled: false, active_brain: "", browser_bridge_connected: false, global_hotkey: "" };
+  let rt = { mic_privacy_mode: "mic_only_on_trigger", mic_hardware_open: false, live_mode_enabled: false, talkback_enabled: false, active_brain: "", browser_bridge_connected: false, global_hotkey: "" };
   const modeLabels = { dry_run: "DRY-RUN", background: "BG", drive: "DRIVE", guide: "GUIDE" };
   let focused = document.hasFocus(), lastEscHook = false, clickthroughTimer = null, lastWinW = 0, lastWinH = 0;
   const planCtrl = planMod?.createPlanAndHoldController(stage, client, timers, render, setHudFocus);
@@ -144,9 +145,10 @@ function createHud(stage, client, timers = window) {
     visual?.update({ active, listening, working, theme, phaseLabel, prefs: rt.overlay_prefs, step: progress });
     $("btn-mode").textContent = (modeLabels[execMode] || "BG") + (scopedApp ? ` · ${scopedApp}` : "");
     stage.dataset.mode = execMode;
-    const micBtn = $("btn-mic-privacy"), liveBtn = $("btn-live-mode"), bridgeDot = $("bridge-dot");
+    const micBtn = $("btn-mic-privacy"), liveBtn = $("btn-live-mode"), tbBtn = $("btn-talkback"), bridgeDot = $("bridge-dot");
     if (micBtn) { const on = rt.mic_privacy_mode === "standby_gated"; micBtn.textContent = on ? "Mic: Always-On" : "Mic: Trigger"; micBtn.dataset.active = String(on); }
     if (liveBtn) { liveBtn.textContent = rt.live_mode_enabled ? "Live: On" : "Live: Off"; liveBtn.dataset.active = String(Boolean(rt.live_mode_enabled)); }
+    if (tbBtn) { tbBtn.textContent = rt.talkback_enabled ? "Voice: On" : "Voice: Off"; tbBtn.dataset.active = String(Boolean(rt.talkback_enabled)); }
     if (bridgeDot) { bridgeDot.dataset.connected = String(Boolean(rt.browser_bridge_connected)); bridgeDot.textContent = rt.browser_bridge_connected ? "Bridge: On" : "Bridge"; bridgeDot.title = rt.browser_bridge_connected ? "Chrome Bridge: Connected" : "Chrome Bridge: Offline"; }
     transcript.classList.toggle("partial", partial && listening);
     const detail = working && (statusDetail || highlight?.label);
@@ -345,6 +347,7 @@ function createHud(stage, client, timers = window) {
       case "macro_suggestion": v34Ctrl?.onMacroSuggestion(event); break;
       case "skill_proposal": v34Ctrl?.onSkillProposal(event); break;
       case "undo_result": v34Ctrl?.onUndoResult(event); break; case "hotkey_conflict": v34Ctrl?.onHotkeyConflict(event); break;
+      case "mini_app": callTauri("open_mini_app", { appId: event.app_id, title: event.title, html: event.html, width: event.width ?? 380, height: event.height ?? 440 }); return;
       case "tier0_flash":
       case "action_result": {
         if (event.type === "action_result" && event.status === "cancelled" && (state === "ARMED" || state === "ROUTING" || state === "EXECUTING")) return;
@@ -406,14 +409,9 @@ function createHud(stage, client, timers = window) {
     const order = allowDrive ? ["dry_run", "background", "guide", "drive"] : ["dry_run", "background", "guide"];
     if (typeof client.sendSetMode === "function") client.sendSetMode(order[(order.indexOf(execMode) + 1) % order.length], scopedApp);
   };
-  if ($("btn-mic-privacy")) $("btn-mic-privacy").onclick = () => {
-    const next = rt.mic_privacy_mode === "standby_gated" ? "mic_only_on_trigger" : "standby_gated";
-    if (client.sendUpdateRuntimeSettings?.({ mic_privacy_mode: next })) { rt.mic_privacy_mode = next; render(); }
-  };
-  if ($("btn-live-mode")) $("btn-live-mode").onclick = () => {
-    const next = !rt.live_mode_enabled;
-    if (client.sendUpdateRuntimeSettings?.({ live_mode_enabled: next })) { rt.live_mode_enabled = next; render(); }
-  };
+  if ($("btn-mic-privacy")) $("btn-mic-privacy").onclick = () => { const next = rt.mic_privacy_mode === "standby_gated" ? "mic_only_on_trigger" : "standby_gated"; if (client.sendUpdateRuntimeSettings?.({ mic_privacy_mode: next })) { rt.mic_privacy_mode = next; render(); } };
+  if ($("btn-live-mode")) $("btn-live-mode").onclick = () => { const next = !rt.live_mode_enabled; if (client.sendUpdateRuntimeSettings?.({ live_mode_enabled: next })) { rt.live_mode_enabled = next; render(); } };
+  if ($("btn-talkback")) $("btn-talkback").onclick = () => { const next = !rt.talkback_enabled; if (client.sendUpdateRuntimeSettings?.({ talkback_enabled: next })) { rt.talkback_enabled = next; render(); } };
   $("command-close").onclick = () => { setCommand(false, { clear: true }); if (state === "ARMED") client.sendAbortRequest("user_click"); };
   $("btn-abort").onclick = () => client.sendAbortRequest("user_click");
   $("btn-approve").onclick = () => decide("approve"); $("btn-veto").onclick = () => decide("veto");

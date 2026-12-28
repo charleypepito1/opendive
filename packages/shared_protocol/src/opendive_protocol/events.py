@@ -267,12 +267,13 @@ class SurfaceCardEvent(StrictProtocolModel):
 
 
 class RuntimeSettingsEvent(StrictProtocolModel):
-    """Live runtime status & toggles shown in hud-pill (mic privacy, live mode, bridge)."""
+    """Live runtime status & toggles shown in hud-pill (mic privacy, live mode, talk-back, bridge)."""
 
     type: Literal["runtime_settings"] = "runtime_settings"
     mic_privacy_mode: Literal["mic_only_on_trigger", "standby_gated"] = "mic_only_on_trigger"
     mic_hardware_open: bool = False
     live_mode_enabled: bool = False
+    talkback_enabled: bool = False
     active_brain: str = ""
     browser_bridge_connected: bool = False
     global_hotkey: str = ""
@@ -312,12 +313,24 @@ class SkillProposalEvent(StrictProtocolModel):
     ttl_ms: int = Field(default=2000, ge=0)
 
 
+class MiniAppEvent(StrictProtocolModel):
+    """Sandboxed local-only HTML/CSS/JS mini app opened in an isolated Tauri WebView."""
+
+    type: Literal["mini_app"] = "mini_app"
+    app_id: str
+    title: str
+    html: str
+    width: int = Field(default=380, ge=220, le=960)
+    height: int = Field(default=440, ge=180, le=900)
+
+
 ServerEvent = Annotated[
     StateChangedEvent | AudioLevelEvent | TranscriptUpdateEvent | Tier0FlashEvent
     | OverlayHighlightEvent | OverlayClearEvent | ConfirmRequestEvent | QaAnswerEvent
     | BlindfoldStatusEvent | ActionResultEvent | ModeChangedEvent | StatusUpdateEvent
     | HoldStateEvent | PlanCardEvent | SurfaceCardEvent | RuntimeSettingsEvent
-    | MacroSuggestionEvent | UndoResultEvent | SkillProposalEvent | VisualMemoryStatusEvent,
+    | MacroSuggestionEvent | UndoResultEvent | SkillProposalEvent | VisualMemoryStatusEvent
+    | MiniAppEvent,
     Field(discriminator="type"),
 ]
 
@@ -338,6 +351,7 @@ WsEvent = Annotated[
     | BlindfoldStatusEvent | ActionResultEvent | ModeChangedEvent | StatusUpdateEvent
     | HoldStateEvent | PlanCardEvent | SurfaceCardEvent | RuntimeSettingsEvent
     | MacroSuggestionEvent | UndoResultEvent | SkillProposalEvent | VisualMemoryStatusEvent
+    | MiniAppEvent
     | TypedCommandEvent | ConfirmDecisionEvent | AbortRequestEvent | HudFocusChangedEvent
     | SetModeEvent | VoiceTriggerEvent | ResumeHoldEvent | RevisePlanEvent
     | UpdateRuntimeSettingsEvent | MacroDecisionEvent | SkillDecisionEvent

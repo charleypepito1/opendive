@@ -16,6 +16,7 @@ pub mod dxgi_diff_win;
 mod hotkey_util;
 pub mod hud_pos;
 pub mod job_win;
+pub mod mini_app;
 pub mod native_rpc_win;
 pub mod ocr_win;
 pub mod panel_macos;
@@ -24,6 +25,7 @@ pub mod setup;
 pub mod sidecar;
 pub mod tray;
 pub mod uia_win;
+pub mod updater;
 
 use std::env;
 use std::fs;
@@ -169,6 +171,9 @@ pub mod commands {
     #[tauri::command] pub fn open_setup_link(target: String) -> Result<(), String> { crate::setup::open_setup_link(&target) }
     #[tauri::command] pub async fn get_writing_style() -> Result<serde_json::Value, String> { tauri::async_runtime::spawn_blocking(crate::setup::get_writing_style).await.map_err(|e| format!("style load failed: {}", e))? }
     #[tauri::command] pub async fn train_writing_style(payload: serde_json::Value) -> Result<serde_json::Value, String> { tauri::async_runtime::spawn_blocking(move || crate::setup::train_writing_style(payload)).await.map_err(|e| format!("style train failed: {}", e))? }
+    #[tauri::command] pub fn open_mini_app(app: AppHandle, app_id: String, title: String, html: String, width: f64, height: f64) -> Result<String, String> { crate::mini_app::open_sandboxed_mini_app(&app, &app_id, &title, &html, width, height) }
+    #[tauri::command] pub async fn check_for_updates() -> Result<crate::updater::UpdateCheckResult, String> { tauri::async_runtime::spawn_blocking(crate::updater::check_for_updates_sync).await.map_err(|e| format!("update check failed: {}", e))? }
+    #[tauri::command] pub async fn download_verified_update(url: String, expected_sha256: String) -> Result<String, String> { tauri::async_runtime::spawn_blocking(move || crate::updater::download_verified_update_sync(&url, &expected_sha256).map(|p| p.to_string_lossy().to_string())).await.map_err(|e| format!("update download failed: {}", e))? }
 
     /// Restart the daemon sidecar with newly installed models/config, close Setup, and show HUD.
     /// Fails honestly without closing Setup or emitting `sidecar-restarted` if sidecar restart fails.
@@ -379,7 +384,8 @@ pub fn run() {
             commands::get_browser_pairing_token, commands::show_hud_pill, commands::hide_hud_pill,
             commands::trigger_circle_ask, commands::set_hud_focus, commands::set_hud_clickthrough, commands::resize_hud_pill, commands::set_hud_anchor, commands::set_escape_dismiss, commands::set_overlay_visible, commands::set_overlay_clickthrough,
             commands::scan_pc_setup, commands::test_microphone, commands::start_setup_install,
-            commands::open_setup_wizard, commands::open_setup_link, commands::finish_setup_and_launch, commands::get_writing_style, commands::train_writing_style
+            commands::open_setup_wizard, commands::open_setup_link, commands::finish_setup_and_launch, commands::get_writing_style, commands::train_writing_style,
+            commands::open_mini_app, commands::check_for_updates, commands::download_verified_update
         ])
         .setup(|app| {
             let handle = app.handle();

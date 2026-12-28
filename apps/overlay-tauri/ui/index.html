@@ -179,6 +179,13 @@
     tauriEvent?.listen("skill-proposal", ({ payload }) => {
       if (payload) hud.dispatchEvent({ type: "skill_proposal", ...payload });
     });
+    tauriEvent?.listen("update-status", ({ payload }) => {
+      if (!payload) return;
+      const msg = payload.update_available
+        ? `OpenDive v${payload.latest_version} available (verified SHA-256)`
+        : `OpenDive v${payload.current_version} is up to date`;
+      hud.dispatchEvent({ type: "action_result", action_id: "updater", status: "ok", message: msg, tier: "tier0", latency_ms: 0, model_calls: 0 });
+    });
     const tauriInvoke = window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke;
     if (typeof tauriInvoke === "function") {
       Promise.resolve(tauriInvoke("get_hotkey_conflict"))

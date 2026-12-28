@@ -75,6 +75,20 @@ def handle_discourse_precheck(
         return (None, enriched, True)
     if match.intent == DiscourseIntent.COMMIT_COMMAND:
         return (None, match.cleaned_text, False)
+    if daemon.fsm.state in {DaemonState.IDLE, DaemonState.ARMED} and not pq_active:
+        from opendive_daemon.mini_apps import try_handle_mini_app_command
+        from opendive_daemon.scheduler import try_handle_schedule_command
+        from opendive_daemon.screen_watcher import try_handle_screen_watch_command
+        from opendive_daemon.talkback import try_handle_talkback_command
+
+        for handler in (
+            try_handle_talkback_command,
+            try_handle_screen_watch_command,
+            try_handle_schedule_command,
+            try_handle_mini_app_command,
+        ):
+            if (handled := handler(daemon, text, stt_ms=stt_ms)) is not None:
+                return (handled, "", False)
     return (None, text, False)
 
 

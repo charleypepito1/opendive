@@ -19,6 +19,7 @@ import httpx
 
 from opendive_mcp import byom as _byom
 from opendive_mcp import fast_vision as _fv
+from opendive_mcp import openrouter_routing as _orr
 from opendive_mcp import streaming_actions as _sa
 from opendive_mcp import temporal_vision as _tv
 from opendive_mcp import visual_parse as _vp_parse
@@ -331,6 +332,7 @@ class VisualPlannerClient:
                 "model": ep.model, "max_tokens": 450, "temperature": 0.0,
                 "messages": [{"role": "system", "content": VISUAL_PLANNER_SYSTEM_PROMPT}, {"role": "user", "content": user_content}],
             }
+            _orr.apply_openrouter_routing(payload, headers, provider=ep.provider, model=ep.model)
             async for chunk in _sa.stream_openai_compat_steps(
                 self._get_http_client(), endpoint=ep, payload=payload, headers=headers,
                 step_model=VisualPlanStep, som_markers=som_markers, t0=t0,
@@ -414,6 +416,7 @@ class VisualPlannerClient:
                 payload["format"] = "json"
                 if ep.disable_thinking:
                     payload["think"] = False
+            _orr.apply_openrouter_routing(payload, headers, provider=ep.provider, model=ep.model)
 
         resp = await self._get_http_client().post(ep.url, json=payload, headers=headers)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0

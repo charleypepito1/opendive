@@ -578,6 +578,52 @@
       "title": "MacroSuggestionEvent",
       "type": "object"
     },
+    "MiniAppEvent": {
+      "additionalProperties": false,
+      "description": "Sandboxed local-only HTML/CSS/JS mini app opened in an isolated Tauri WebView.",
+      "properties": {
+        "app_id": {
+          "title": "App Id",
+          "type": "string"
+        },
+        "height": {
+          "default": 440,
+          "maximum": 900,
+          "minimum": 180,
+          "title": "Height",
+          "type": "integer"
+        },
+        "html": {
+          "title": "Html",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "type": {
+          "const": "mini_app",
+          "default": "mini_app",
+          "title": "Type",
+          "type": "string"
+        },
+        "width": {
+          "default": 380,
+          "maximum": 960,
+          "minimum": 220,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "app_id",
+        "title",
+        "html"
+      ],
+      "title": "MiniAppEvent",
+      "type": "object"
+    },
     "ModeChangedEvent": {
       "additionalProperties": false,
       "description": "Broadcasts active trust-ladder execution mode and optional Single-App Private scope.",
@@ -1074,7 +1120,7 @@
     },
     "RuntimeSettingsEvent": {
       "additionalProperties": false,
-      "description": "Live runtime status & toggles shown in hud-pill (mic privacy, live mode, bridge).",
+      "description": "Live runtime status & toggles shown in hud-pill (mic privacy, live mode, talk-back, bridge).",
       "properties": {
         "active_brain": {
           "default": "",
@@ -1112,6 +1158,11 @@
         },
         "overlay_prefs": {
           "$ref": "#/$defs/OverlayPrefs"
+        },
+        "talkback_enabled": {
+          "default": false,
+          "title": "Talkback Enabled",
+          "type": "boolean"
         },
         "type": {
           "const": "runtime_settings",
@@ -1632,7 +1683,7 @@
     },
     "UpdateRuntimeSettingsEvent": {
       "additionalProperties": false,
-      "description": "HUD toggle updating mic privacy mode or realtime Gemini Live mode at runtime.",
+      "description": "HUD toggle updating mic privacy mode, realtime Gemini Live, or Talk-Back voice mode.",
       "properties": {
         "live_mode_enabled": {
           "anyOf": [
@@ -1672,6 +1723,18 @@
             }
           ],
           "default": null
+        },
+        "talkback_enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Talkback Enabled"
         },
         "type": {
           "const": "update_runtime_settings",
@@ -1782,6 +1845,7 @@
           "hud_focus_changed": "#/$defs/HudFocusChangedEvent",
           "macro_decision": "#/$defs/MacroDecisionEvent",
           "macro_suggestion": "#/$defs/MacroSuggestionEvent",
+          "mini_app": "#/$defs/MiniAppEvent",
           "mode_changed": "#/$defs/ModeChangedEvent",
           "overlay_clear": "#/$defs/OverlayClearEvent",
           "overlay_highlight": "#/$defs/OverlayHighlightEvent",
@@ -1866,6 +1930,9 @@
         },
         {
           "$ref": "#/$defs/VisualMemoryStatusEvent"
+        },
+        {
+          "$ref": "#/$defs/MiniAppEvent"
         },
         {
           "$ref": "#/$defs/TypedCommandEvent"

@@ -79,11 +79,12 @@ class RevisePlanEvent(StrictProtocolModel):
 
 
 class UpdateRuntimeSettingsEvent(StrictProtocolModel):
-    """HUD toggle updating mic privacy mode or realtime Gemini Live mode at runtime."""
+    """HUD toggle updating mic privacy mode, realtime Gemini Live, or Talk-Back voice mode."""
 
     type: Literal["update_runtime_settings"] = "update_runtime_settings"
     mic_privacy_mode: Literal["mic_only_on_trigger", "standby_gated"] | None = None
     live_mode_enabled: bool | None = None
+    talkback_enabled: bool | None = None
     overlay_prefs: OverlayPrefs | None = None
 
 
