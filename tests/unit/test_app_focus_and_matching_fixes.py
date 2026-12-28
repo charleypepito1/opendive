@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Literal
+from typing import Any, Literal, cast
 
 from opendive_daemon.noca_controls import CompactStepLedger, action_signature
 from opendive_daemon.v36_runtime_wiring import execute_app_switch_action
@@ -103,3 +103,66 @@ def test_visual_planner_fast_cloud_timeout_and_short_keepalive() -> None:
     client = create_pooled_async_client(timeout_s=14.0)
     assert client.timeout.connect == 4.0
     assert client.timeout.read == 14.0
+
+
+def test_open_windows_marks_frontmost_and_gbuffer_filters_macos_menubar() -> None:
+    import sys
+
+    from PIL import Image, ImageDraw
+
+    from opendive_daemon.desktop_gbuffer import DesktopGBuffer
+    from opendive_daemon.gbuffer_live import format_gbuffer_for_vlm
+    from opendive_daemon.local_visual_tracker import (
+        extract_visual_target_template,
+        match_visual_template,
+    )
+    from opendive_daemon.v36_runtime_wiring import format_open_windows_context
+    from opendive_mcp.vision_tier3 import letterbox_pad_image
+    from opendive_protocol.events import ScreenRect
+
+    class _WinAdapter:
+        def get_active_window(self) -> ActiveWindowInfo:
+            return ActiveWindowInfo(os_name="darwin", session_type="aqua", app_name="Brave Browser")
+
+        def list_open_windows(self) -> list[str]:
+            return ["Brave Browser", "Terminal"]
+
+    ctx = format_open_windows_context(_WinAdapter())
+    assert "Brave Browser [FRONTMOST - ALREADY FOCUSED]" in ctx
+
+    gb = DesktopGBuffer()
+    gb.update_from_sources(
+        app_id="Brave Browser",
+        open_windows=["Brave Browser"],
+        ocr_elements=(
+            {"id": "o1", "label": "Window", "role": "text", "rect": {"x": 280, "y": 4, "width": 50, "height": 16}},
+            {"id": "o2", "label": "Remaining 30", "role": "text", "rect": {"x": 660, "y": 140, "width": 120, "height": 28}},
+        ),
+    )
+    img = Image.new("RGB", (1440, 900), (43, 135, 209))
+    _, tx = letterbox_pad_image(img, canvas_size=1024, window_bounds=ScreenRect(x=0.0, y=0.0, width=1440.0, height=900.0))
+    rendered = format_gbuffer_for_vlm(cast(Any, _WinAdapter()), gb, transform=tx)
+    assert "Remaining 30" in rendered
+    if sys.platform == "darwin":
+        assert '"Window"' not in rendered
+
+    # Self-calibrating tracker locks onto Target #2 even when start-screen title text disappears around Target #1.
+    bounds = ScreenRect(x=0.0, y=0.0, width=1440.0, height=900.0)
+    before = Image.new("RGB", (1440, 900), (43, 135, 209))
+    d1 = ImageDraw.Draw(before)
+    d1.rectangle((560, 310, 880, 355), fill=(255, 255, 255))  # Start-screen title above target
+    d1.rectangle((520, 515, 920, 545), fill=(240, 240, 240))  # Start-screen subtitle below target
+    for r, col in ((40, (255, 255, 255)), (27, (43, 135, 209)), (14, (255, 255, 255))):
+        d1.ellipse((720 - r, 450 - r, 720 + r, 450 + r), fill=col)
+
+    after = Image.new("RGB", (1440, 900), (43, 135, 209))
+    d2 = ImageDraw.Draw(after)
+    for r, col in ((40, (255, 255, 255)), (27, (43, 135, 209)), (14, (255, 255, 255))):
+        d2.ellipse((1040 - r, 580 - r, 1040 + r, 580 + r), fill=col)
+
+    tpl = extract_visual_target_template(label="target", app_id="brave", before_img=before, after_img=after, logical_xy=(720.0, 450.0), window_bounds=bounds)
+    assert tpl is not None
+    m = match_visual_template(after, tpl, window_bounds=bounds)
+    assert m.matched is True
+    assert abs(m.center_xy[0] - 1040.0) <= 5.0
+    assert abs(m.center_xy[1] - 580.0) <= 5.0

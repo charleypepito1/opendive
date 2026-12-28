@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -154,6 +155,9 @@ def format_gbuffer_for_vlm(
     lines, total_len = [header], len(header)
     for el in ranked:
         cx, cy = el.center
+        # Exclude macOS global top menu bar chrome (File/Edit/View/Window/Help) from OCR hints.
+        if sys.platform == "darwin" and el.source == "ocr" and cy < 28.0:
+            continue
         nx, ny = _vt.map_logical_point_to_normalized(ScreenPoint(x=cx, y=cy), transform)
         if not (0.0 <= nx <= 1000.0 and 0.0 <= ny <= 1000.0):
             continue

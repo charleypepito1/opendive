@@ -116,6 +116,10 @@ def test_command_form_tab_hotkeys_are_platform_aware(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(sys, "platform", platform_name)
+    monkeypatch.setattr(
+        "opendive_os.tab_switcher.step_browser_tab",
+        lambda *_a, **_kw: AdapterResult(ok=False, code="tab_step_unavailable", message="mock"),
+    )
     sent: list[str] = []
     monkeypatch.setattr(
         "opendive_daemon.form_executor.press_hotkey",

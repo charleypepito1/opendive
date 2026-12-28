@@ -391,13 +391,17 @@ def bootstrap_v36_live(
 
 
 def format_open_windows_context(adapter: Any | None) -> str:
-    """Format visible open desktop windows for desktop-aware visual planning."""
+    """Format visible desktop windows with the frontmost focused app clearly marked."""
     fn = getattr(adapter, "list_open_windows", None) if adapter is not None else None
     if not callable(fn):
         return ""
+    front = ""
+    with contextlib.suppress(Exception):
+        front = str(getattr(adapter.get_active_window(), "app_name", "") or "").strip() if adapter is not None else ""
     with contextlib.suppress(Exception):
         if isinstance((wins := fn()), list) and wins:
-            return "Open desktop windows:\n" + "\n".join(f"- {w}" for w in wins[:16])
+            lines = [f"- {w} [FRONTMOST - ALREADY FOCUSED]" if (front and str(w).lower() == front.lower()) else f"- {w}" for w in wins[:12]]
+            return "Visible desktop windows:\n" + "\n".join(lines)
     return ""
 
 
@@ -439,11 +443,4 @@ def execute_window_manage_action(command_name: str, target: str, adapter: Any | 
     return (bool(res.ok), str(res.message))
 
 
-__all__ = [
-    "V36LiveBundle", "attach_live_frame_gate_v36", "bootstrap_v36_live", "build_turn_outcome_from_dispatch",
-    "execute_app_switch_action", "execute_window_manage_action", "format_open_windows_context",
-    "ground_and_overlay_v36", "handle_client_v36_event", "handle_override_v36", "make_default_ring_v36",
-    "make_initial_memory_status_v36", "make_live_capture_sample_fn", "make_memory_status_event",
-    "prepare_turn_v36", "record_turn_outcome_v36", "resolve_default_skills_dir", "run_idle_housekeeping_v36",
-    "select_temporal_frames_v36", "sync_agent_loop_v36",
-]
+__all__ = ["V36LiveBundle", "attach_live_frame_gate_v36", "bootstrap_v36_live", "build_turn_outcome_from_dispatch", "execute_app_switch_action", "execute_window_manage_action", "format_open_windows_context", "ground_and_overlay_v36", "handle_client_v36_event", "handle_override_v36", "make_default_ring_v36", "make_initial_memory_status_v36", "make_live_capture_sample_fn", "make_memory_status_event", "prepare_turn_v36", "record_turn_outcome_v36", "resolve_default_skills_dir", "run_idle_housekeeping_v36", "select_temporal_frames_v36", "sync_agent_loop_v36"]

@@ -134,7 +134,10 @@ async def test_switch_tab_and_other_youtube_tab_work_even_on_legacy_extension() 
     assert bridge.tabs[0]["active"] is True
 
 
-def test_fastpath_bridge_and_clarification_reply_dispatch_switch_tab_directly() -> None:
+def test_fastpath_bridge_and_clarification_reply_dispatch_switch_tab_directly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("opendive_daemon.tab_actions.surface_macos_browser", lambda *_a, **_kw: None)
     tabs = [
         {"id": 21, "windowId": 1, "active": True, "title": "Tab A", "url": "https://a.example.com/"},
         {"id": 22, "windowId": 1, "active": False, "title": "Tab B", "url": "https://b.example.com/"},

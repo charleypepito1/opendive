@@ -211,6 +211,7 @@ async def test_agent_loop_command_form_deterministic_skips_vision(monkeypatch: p
 @pytest.mark.asyncio
 async def test_agent_loop_command_form_tier1_llm_open_url_and_ask_user(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fe, "surface_macos_browser", lambda *_a, **_kw: None)
+    monkeypatch.setattr("opendive_daemon.tab_actions.surface_macos_browser", lambda *_a, **_kw: None)
     adapter = _RecordingAdapter()
     bridge = _MockBrowserBridge()
     vision = _ForbidVisionPlanner()

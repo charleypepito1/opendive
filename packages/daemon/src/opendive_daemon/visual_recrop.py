@@ -42,9 +42,11 @@ async def request_native_recrop(
     )
     zoom_canvas, zoom_tx = _vt.crop_zoom_quadrant(base_img, rx, ry, aligned_tx)
     zoom_bytes, zoom_mime = executor._encode_frame(_vh.annotate_letterbox_for_vlm(zoom_canvas, zoom_tx))
+    live_app = executor._active_app_name()
+    eff_app = live_app if (live_app and "opendive" not in live_app.lower()) else probe.active_app
     outcome = await executor._plan_step(
         goal, frame_bytes=zoom_bytes, history=[*history, reason_note],
-        active_app=probe.active_app, image_mime=zoom_mime, transform=zoom_tx, prefer_escalation=True,
+        active_app=eff_app, image_mime=zoom_mime, transform=zoom_tx, prefer_escalation=True,
     )
     return (outcome.steps[0] if outcome.steps else outcome.step, zoom_tx)
 
@@ -105,12 +107,16 @@ async def try_recrop_after_miss(
         executor.outcome_ledger.record(_ver.OutcomeCode.TOOL_ERROR, task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", detail=r_desc)
         return (AgentRunResult(status="error", message=r_desc, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img, cur_bounds, False, False, "")
     if executor.batch_delay_s > 0:
-        await asyncio.sleep(executor.batch_delay_s)
+        await asyncio.sleep(max(executor.batch_delay_s, 0.12))
+    before_recrop_img, before_recrop_bounds = cur_img, cur_bounds
     retry_cap, retry_img = executor._capture_screen()
     r_changed, r_major, r_note = executor._verify_and_record(
         before_img=cur_img, after_cap=retry_cap, after_img=retry_img, logical_xy=r_xy,
         task_id=task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_attempt,
     )
     history[-1] = f"{history[-1]} {r_note}"
+    if r_changed and len(history) >= 2 and "[NO visual change" in history[-2]:
+        history[-2] = history[-2].replace("[NO visual change - click may have missed]", "[initial click missed; succeeded on recrop]")
     rec_hit, rec_lbl = executor._record_major_click(retry_step, step.label, r_major, verified_major_clicks, history)
+    executor._last_recrop_click = (retry_step, r_xy, before_recrop_img, before_recrop_bounds, retry_cap, retry_img) if (r_changed and r_xy is not None) else None  # type: ignore[attr-defined]
     return (None, retry_img, retry_cap.window_bounds, r_changed or (retry_step.action in _nc.SELF_EVIDENT_ACTIONS), rec_hit, rec_lbl)

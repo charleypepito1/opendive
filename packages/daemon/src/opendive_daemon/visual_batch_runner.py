@@ -389,17 +389,12 @@ async def execute_visual_batch(
         if should_verify_step_action(step, st.goal, has_trailing_done):
             if ex.batch_delay_s > 0:
                 is_media_press = step.action == "press" and (step.text or "").strip().lower() in _MEDIA_PRESS_KEYS
-                await asyncio.sleep(max(ex.batch_delay_s, 0.55) if (step.action == "open_url" or (has_trailing_done and step.action in _RECROP_CLICK_ACTIONS)) else (max(ex.batch_delay_s, 0.35) if is_media_press else (max(ex.batch_delay_s, 0.16) if has_trailing_done else ex.batch_delay_s)))
+                await asyncio.sleep(max(ex.batch_delay_s, 0.55) if (step.action == "open_url" or (has_trailing_done and step.action in _RECROP_CLICK_ACTIONS)) else (max(ex.batch_delay_s, 0.35) if is_media_press else (max(ex.batch_delay_s, 0.16) if has_trailing_done else (max(ex.batch_delay_s, 0.12) if step.action in _RECROP_CLICK_ACTIONS else ex.batch_delay_s))))
             before_click_img, before_click_bounds = cur_img, cur_bounds
             after_cap, after_img = ex._capture_screen()
             changed, major_jump, note = ex._verify_and_record(before_img=cur_img, after_cap=after_cap, after_img=after_img, logical_xy=logical_xy, task_id=st.resolved_task_id, epoch=st.epoch, step_idx=step_idx, recrop_attempt=recrop_used)
             if changed and ex.icon_cache is not None and logical_xy is not None and step.action in _RECROP_CLICK_ACTIONS:
-                _ic.maybe_learn_verified_icon_click(
-                    ex.icon_cache, app_id=out.step_pre_app or st.probe.active_app or "",
-                    label=step.label or "", before_img=before_click_img, logical_xy=logical_xy,
-                    window_bounds=(before_click_bounds.x, before_click_bounds.y, before_click_bounds.width, before_click_bounds.height) if before_click_bounds is not None else None,
-                    gbuffer_elements=ex.desktop_gbuffer.snapshot().elements if ex.desktop_gbuffer is not None else (),
-                )
+                _ic.maybe_learn_verified_icon_click(ex.icon_cache, app_id=out.step_pre_app or st.probe.active_app or "", label=step.label or "", before_img=before_click_img, logical_xy=logical_xy, window_bounds=(before_click_bounds.x, before_click_bounds.y, before_click_bounds.width, before_click_bounds.height) if before_click_bounds is not None else None, gbuffer_elements=ex.desktop_gbuffer.snapshot().elements if ex.desktop_gbuffer is not None else ())
             if changed and logical_xy is not None and step.action == "click" and not step.is_destructive_ui and (step.repeat_target or _lvt.goal_implies_repeat_target(st.goal)) and before_click_bounds is not None:
                 out.repeat_target_template = _lvt.extract_visual_target_template(label=step.label or "target", app_id=out.step_pre_app or st.probe.active_app or "", before_img=before_click_img, after_img=after_img, logical_xy=logical_xy, window_bounds=before_click_bounds)
                 out.settled_capture = (after_cap, after_img)
@@ -417,6 +412,8 @@ async def execute_visual_batch(
                 changed = changed or rec_changed
                 if rec_hit:
                     st.prev_step_was_major_click, st.last_verified_label = True, rec_lbl
+                if rec_changed and (rc := getattr(ex, "_last_recrop_click", None)) is not None and rc[0].action == "click" and not rc[0].is_destructive_ui and (rc[0].repeat_target or step.repeat_target or _lvt.goal_implies_repeat_target(st.goal)) and rc[3] is not None:
+                    out.repeat_target_template, out.settled_capture = _lvt.extract_visual_target_template(label=rc[0].label or step.label or "target", app_id=out.step_pre_app or st.probe.active_app or "", before_img=rc[2], after_img=rc[5], logical_xy=rc[1], window_bounds=rc[3]), (rc[4], rc[5])
             step_changed, step_major = changed, major_jump
             if step.action in _RECROP_CLICK_ACTIONS:
                 out.post_click_settle = True

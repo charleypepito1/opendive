@@ -178,16 +178,32 @@ def _estimate_target_box_px(
     return (x0, y0, min(w, x0 + 2 * half_w), min(h, y0 + 2 * half_h))
 
 
-def extract_visual_target_template(
-    *,
-    label: str,
-    app_id: str,
-    before_img: Image.Image,
-    after_img: Image.Image | None,
-    logical_xy: tuple[float, float],
-    window_bounds: ScreenRect,
+def _build_template_from_box(
+    b_work: NDArray[np.float32], box: tuple[int, int, int, int], *, label: str, app_id: str,
+    work_scale: float, sx: float, sy: float, cx_px: float, cy_px: float,
 ) -> VisualTargetTemplate | None:
-    """Build a DPI-normalized Sobel + double-angle template from a verified Step-1 click."""
+    wh, ww = b_work.shape
+    x0, y0, x1, y1 = box
+    tw, th = x1 - x0, y1 - y0
+    if tw < _MIN_WORK_PATCH_PX or th < _MIN_WORK_PATCH_PX or tw > _MAX_WORK_PATCH_PX or th > _MAX_WORK_PATCH_PX:
+        cw, ch = max(_MIN_WORK_PATCH_PX, min(_MAX_WORK_PATCH_PX, tw)), max(_MIN_WORK_PATCH_PX, min(_MAX_WORK_PATCH_PX, th))
+        x0, y0 = max(0, min(ww - cw, round(cx_px - cw * 0.5))), max(0, min(wh - ch, round(cy_px - ch * 0.5)))
+        x1, y1, tw, th = x0 + cw, y0 + ch, cw, ch
+    patch = b_work[y0:y1, x0:x1]
+    if patch.size == 0 or float(patch.std()) < 3.0:
+        return None
+    tpl_mag, tpl_cos2, tpl_sin2 = _ic._sobel_and_double_angle(patch)
+    edge_mask = tpl_mag >= max(float(np.percentile(tpl_mag, 65.0)), 1e-3)
+    if not np.any(edge_mask):
+        return None
+    return VisualTargetTemplate(label=(label or "target").strip()[:48], app_id=app_id.strip().lower(), work_scale=work_scale, tpl_mag=tpl_mag, tpl_cos2=tpl_cos2, tpl_sin2=tpl_sin2, edge_mask=edge_mask, logical_size=(float(tw) / sx, float(th) / sy))
+
+
+def extract_visual_target_template(
+    *, label: str, app_id: str, before_img: Image.Image, after_img: Image.Image | None,
+    logical_xy: tuple[float, float], window_bounds: ScreenRect,
+) -> VisualTargetTemplate | None:
+    """Build a DPI-normalized Sobel + double-angle template, self-calibrating against ``after_img``."""
     fw, fh = before_img.size
     if fw < 64 or fh < 64 or window_bounds.width <= 0 or window_bounds.height <= 0:
         return None
@@ -195,44 +211,29 @@ def extract_visual_target_template(
     b_work = _to_work_gray(before_img, work_scale)
     a_work = _to_work_gray(after_img, work_scale) if after_img is not None else None
     wh, ww = b_work.shape
-
-    sx = ww / float(window_bounds.width)
-    sy = wh / float(window_bounds.height)
-    cx_px = (logical_xy[0] - float(window_bounds.x)) * sx
-    cy_px = (logical_xy[1] - float(window_bounds.y)) * sy
+    sx, sy = ww / float(window_bounds.width), wh / float(window_bounds.height)
+    cx_px, cy_px = (logical_xy[0] - float(window_bounds.x)) * sx, (logical_xy[1] - float(window_bounds.y)) * sy
     if not (0.0 <= cx_px < ww and 0.0 <= cy_px < wh):
         return None
 
-    x0, y0, x1, y1 = _estimate_target_box_px(b_work, a_work, cx_px, cy_px, sx, sy)
-    tw, th = x1 - x0, y1 - y0
-    if tw < _MIN_WORK_PATCH_PX or th < _MIN_WORK_PATCH_PX or tw > _MAX_WORK_PATCH_PX or th > _MAX_WORK_PATCH_PX:
-        # Clamp oversized or tiny crops cleanly around click center.
-        cw = max(_MIN_WORK_PATCH_PX, min(_MAX_WORK_PATCH_PX, tw))
-        ch = max(_MIN_WORK_PATCH_PX, min(_MAX_WORK_PATCH_PX, th))
-        x0 = max(0, min(ww - cw, round(cx_px - cw * 0.5)))
-        y0 = max(0, min(wh - ch, round(cy_px - ch * 0.5)))
-        x1, y1 = x0 + cw, y0 + ch
-        tw, th = cw, ch
-
-    patch = b_work[y0:y1, x0:x1]
-    if patch.size == 0 or float(patch.std()) < 3.0:
+    cand_boxes: list[tuple[int, int, int, int]] = [_estimate_target_box_px(b_work, a_work, cx_px, cy_px, sx, sy)]
+    if after_img is not None:
+        for side_log in (68.0, 88.0, 108.0):
+            hw, hh = max(8, round(side_log * sx * 0.5)), max(8, round(side_log * sy * 0.5))
+            bx0, by0 = max(0, min(ww - 2 * hw, round(cx_px) - hw)), max(0, min(wh - 2 * hh, round(cy_px) - hh))
+            cand_boxes.append((bx0, by0, min(ww, bx0 + 2 * hw), min(wh, by0 + 2 * hh)))
+    cands = [t for box in dict.fromkeys(cand_boxes) if (t := _build_template_from_box(b_work, box, label=label, app_id=app_id, work_scale=work_scale, sx=sx, sy=sy, cx_px=cx_px, cy_px=cy_px)) is not None]
+    if not cands:
         return None
-    tpl_mag, tpl_cos2, tpl_sin2 = _ic._sobel_and_double_angle(patch)
-    edge_thresh = float(np.percentile(tpl_mag, 65.0))
-    edge_mask = tpl_mag >= max(edge_thresh, 1e-3)
-    if not np.any(edge_mask):
-        return None
-
-    return VisualTargetTemplate(
-        label=(label or "target").strip()[:48],
-        app_id=app_id.strip().lower(),
-        work_scale=work_scale,
-        tpl_mag=tpl_mag,
-        tpl_cos2=tpl_cos2,
-        tpl_sin2=tpl_sin2,
-        edge_mask=edge_mask,
-        logical_size=(float(tw) / sx, float(th) / sy),
-    )
+    if after_img is None or len(cands) == 1:
+        return cands[0]
+    best_tpl, best_m = cands[0], match_visual_template(after_img, cands[0], window_bounds=window_bounds)
+    for tpl in cands[1:]:
+        m = match_visual_template(after_img, tpl, window_bounds=window_bounds)
+        if m.score > best_m.score:
+            best_tpl, best_m = tpl, m
+    log_diag(f"local_track_init: ok={best_m.matched} score={best_m.score} margin={best_m.margin} ms={best_m.elapsed_ms:.1f}")
+    return best_tpl
 
 
 def match_visual_template(
@@ -412,6 +413,7 @@ async def run_local_visual_tracking_burst(
                 break
 
     elapsed_ms = (time.perf_counter() - t_burst) * 1000.0
+    log_diag(f"local_track_burst: hits={hits} ms={elapsed_ms:.1f}")
     if hits > 0:
         st.local_track_hits += hits
         avg_ms = elapsed_ms / float(hits)

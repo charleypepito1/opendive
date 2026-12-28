@@ -164,7 +164,7 @@ def frontmost_macos_app_name() -> str:
 
 
 def list_running_macos_apps() -> list[str]:
-    """Return regular GUI macOS app names via zero-TCC ``NSWorkspace.runningApplications``."""
+    """Return GUI macOS apps with visible windows (frontmost first) via zero-TCC AppKit + CGWindowList."""
     if sys.platform != "darwin" or (rt := _load_objc_runtime()) is None:
         return []
     objc, cls, sel = rt
@@ -172,17 +172,26 @@ def list_running_macos_apps() -> list[str]:
         msg_id = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
         msg_ulong = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
         msg_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_int = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
         msg_idx = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
         msg_cstr = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
         ws = msg_id(cls("NSWorkspace"), sel("sharedWorkspace"))
         apps = msg_id(ws, sel("runningApplications")) if ws else None
         if not apps:
             return []
+        vis_pids = macos_visible_window_pids()
+        front = frontmost_macos_app_name()
         names: list[str] = []
         seen: set[str] = set()
+        if front and "opendive" not in front.lower():
+            names.append(front)
+            seen.add(front.lower())
         for i in range(int(msg_ulong(apps, sel("count")))):
             app = msg_idx(apps, sel("objectAtIndex:"), i)
             if not app or int(msg_long(app, sel("activationPolicy"))) != 0:
+                continue
+            pid = int(msg_int(app, sel("processIdentifier")))
+            if vis_pids and pid not in vis_pids:
                 continue
             ns_name = msg_id(app, sel("localizedName"))
             name = (msg_cstr(ns_name, sel("UTF8String")) or b"").decode("utf-8", "ignore").strip() if ns_name else ""

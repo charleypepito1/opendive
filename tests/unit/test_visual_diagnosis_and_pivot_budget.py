@@ -46,7 +46,10 @@ class _FakeBrowserBridge:
 
 
 @pytest.mark.asyncio
-async def test_visual_executor_uses_browser_bridge_for_open_url_and_injects_live_tab() -> None:
+async def test_visual_executor_uses_browser_bridge_for_open_url_and_injects_live_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("opendive_daemon.visual_actions.surface_macos_browser", lambda *_a, **_kw: None)
     bounds = ScreenRect(x=0.0, y=0.0, width=1000.0, height=600.0)
     f1 = Image.new("RGB", (1000, 600), (20, 20, 20))
     f2 = Image.new("RGB", (1000, 600), (200, 200, 200))
