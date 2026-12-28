@@ -89,3 +89,17 @@ def test_focus_app_short_circuits_when_already_frontmost_and_blocks_loops() -> N
     pivot = ledger.check_repeated_action_pivot(s2)
     assert pivot is not None
     assert "Do NOT call focus_app" in pivot
+
+
+def test_visual_planner_fast_cloud_timeout_and_short_keepalive() -> None:
+    from opendive_mcp.fast_vision import create_pooled_async_client
+    from opendive_mcp.visual_planner import VisualPlannerClient
+    from opendive_mcp.visual_schema import VisionEndpoint
+
+    gem = VisionEndpoint("gemini", "gemini-helium", "https://example.test/v1", "k", "gemini_native")
+    oll = VisionEndpoint("ollama", "qwen3-vl", "http://127.0.0.1:11434/v1/chat/completions", None, "ollama")
+    assert VisualPlannerClient(gem).timeout_s == 14.0
+    assert VisualPlannerClient(oll).timeout_s == 35.0
+    client = create_pooled_async_client(timeout_s=14.0)
+    assert client.timeout.connect == 4.0
+    assert client.timeout.read == 14.0

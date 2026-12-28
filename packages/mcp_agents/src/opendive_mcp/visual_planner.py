@@ -204,10 +204,12 @@ class VisualPlannerClient:
     """Thin-HTTP + Codex-CLI multimodal Vision+AX planner driving universal desktop actions."""
 
     def __init__(
-        self, endpoint: VisionEndpoint, *, timeout_s: float = 35.0,
+        self, endpoint: VisionEndpoint, *, timeout_s: float | None = None,
         transport: httpx.AsyncBaseTransport | None = None, use_app_server: bool = True,
     ) -> None:
-        self.endpoint, self.timeout_s = endpoint, timeout_s
+        fast_cloud = endpoint.wire_format in {"gemini_native", "openai", "anthropic"} and endpoint.provider not in {"ollama", "lm_studio", "llama_server"}
+        self.endpoint = endpoint
+        self.timeout_s = float(timeout_s) if timeout_s is not None else (14.0 if fast_cloud else 35.0)
         self._transport, self._use_app_server = transport, use_app_server
         self._http_client: httpx.AsyncClient | None = None
 
@@ -268,6 +270,8 @@ class VisualPlannerClient:
                 except PermissionError as auth_exc:
                     raise RuntimeError(str(auth_exc)) from None
                 except Exception as exc:
+                    if isinstance(exc, (httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ConnectError)):
+                        await self.close()
                     last_err = exc
                     break
         raise last_err or RuntimeError("Gemini native vision planner failed")
@@ -418,7 +422,11 @@ class VisualPlannerClient:
                     payload["think"] = False
             _orr.apply_openrouter_routing(payload, headers, provider=ep.provider, model=ep.model)
 
-        resp = await self._get_http_client().post(ep.url, json=payload, headers=headers)
+        try:
+            resp = await self._get_http_client().post(ep.url, json=payload, headers=headers)
+        except (httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ConnectError):
+            await self.close()
+            raise
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         if resp.status_code >= 400:
             raise RuntimeError(scrub_secrets(f"Vision planner HTTP {resp.status_code}: {resp.text[:240]}"))

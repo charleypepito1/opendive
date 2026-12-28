@@ -152,8 +152,10 @@ def create_pooled_async_client(
     if transport is not None:
         return httpx.AsyncClient(timeout=timeout_s, transport=transport)
     has_h2 = importlib.util.find_spec("h2") is not None
-    limits = httpx.Limits(max_keepalive_connections=8, max_connections=16, keepalive_expiry=60.0)
-    return httpx.AsyncClient(timeout=timeout_s, http2=has_h2, limits=limits)
+    # Keep expiry under upstream idle close (~30-55s) so pooled HTTP/2 sockets never silently wedge.
+    limits = httpx.Limits(max_keepalive_connections=8, max_connections=16, keepalive_expiry=18.0)
+    timeout = httpx.Timeout(connect=4.0, read=float(timeout_s), write=8.0, pool=4.0)
+    return httpx.AsyncClient(timeout=timeout, http2=has_h2, limits=limits)
 
 
 def encode_fast_vision_jpeg(

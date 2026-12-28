@@ -89,20 +89,26 @@ async def run_direct_hit_stage_for_loop(
         return (dh_res, v37_esc, active_probe)
 
     if use_tiny_router and tiny_router is not None:
-        snap = loop.desktop_gbuffer.snapshot()
-        tr_res = await tiny_router.try_route_and_execute(
-            utterance,
-            active_probe,
-            gbuffer=loop.desktop_gbuffer,
-            snap=snap,
-            config=loop.config,
-            adapter=loop._adapter,
-            win_native_rpc=loop.win_native_rpc,
-            mode=mode,
-            emit=loop._emit,
+        from opendive_daemon.fastpath_guards import (
+            decompose_multi_step_plan,
+            is_interactive_game_goal,
         )
-        if tr_res is not None:
-            return (tr_res, None, active_probe)
+
+        if not is_interactive_game_goal(utterance) and len(decompose_multi_step_plan(utterance)) < 2:
+            snap = loop.desktop_gbuffer.snapshot()
+            tr_res = await tiny_router.try_route_and_execute(
+                utterance,
+                active_probe,
+                gbuffer=loop.desktop_gbuffer,
+                snap=snap,
+                config=loop.config,
+                adapter=loop._adapter,
+                win_native_rpc=loop.win_native_rpc,
+                mode=mode,
+                emit=loop._emit,
+            )
+            if tr_res is not None:
+                return (tr_res, None, active_probe)
 
     return (dh_res, v37_esc, active_probe)
 
