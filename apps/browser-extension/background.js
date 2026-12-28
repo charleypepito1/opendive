@@ -226,7 +226,8 @@ async function handleRpc(method, params = {}) {
     const ref = params.ref != null ? String(params.ref).trim() : "";
     const fp = params.pin?.elementFingerprint ?? params.pin?.element_fingerprint ?? null;
     const tid = Number.isInteger(params.tabId) ? params.tabId : (Number.isInteger(params.tab_id) ? params.tab_id : null);
-    const run = await runInTab(domMap.clickInteractiveInPage, [query, fp, ref], params.pin ?? null, tid);
+    const clickOpts = { allowDestructive: Boolean(params.allowDestructive ?? params.allow_destructive) };
+    const run = await runInTab(domMap.clickInteractiveInPage, [query, fp, ref, clickOpts], params.pin ?? null, tid);
     if (run.failure) return run.failure;
     return { ...(run.result || { clicked: false }), documentId: run.documentId, frameId: run.frameId, pin: run.pin || null, tab: run.tab };
   }

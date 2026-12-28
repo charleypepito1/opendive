@@ -30,7 +30,7 @@ from opendive_protocol.systemone import (
     SystemOneResult,
 )
 from opendive_router.safety_gate import is_destructive_utterance
-from opendive_router.systemone_client import SystemOneCallOutcome
+from opendive_router.systemone_client import SystemOneCallOutcome, SystemOneError
 
 INTENT_CHOICES: tuple[str, ...] = tuple(DEFAULT_INTENT_CRITERIA.keys())
 
@@ -67,8 +67,13 @@ STRUCTURED_ROUTER_PROMPT = (
 )
 
 
+_SECRET_PATTERN_RE = re.compile(
+    r"\b(?:AIza[0-9A-Za-z_-]{20,}|sk-(?:ant-|proj-|or-v1-)?[0-9A-Za-z_-]{20,}|gh[pou]_[0-9A-Za-z]{20,}|gsk_[0-9A-Za-z]{20,})\b"
+)
+
+
 def scrub_secrets(text: str, env: Mapping[str, str] | None = None) -> str:
-    """Scrub any known API key values from error strings and logs."""
+    """Scrub known API key env values and common provider token patterns from errors and logs."""
     if not text:
         return text
     source = os.environ if env is None else env
@@ -77,7 +82,7 @@ def scrub_secrets(text: str, env: Mapping[str, str] | None = None) -> str:
         val = source.get(key_name, "").strip()
         if len(val) >= 8 and val in cleaned:
             cleaned = cleaned.replace(val, f"[REDACTED:{key_name}]")
-    return cleaned
+    return _SECRET_PATTERN_RE.sub("[REDACTED:API_KEY]", cleaned)
 
 
 def _extract_json_object(raw: str) -> dict[str, Any]:
@@ -322,7 +327,7 @@ class StructuredChatRouter:
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 attempts=attempts,
             )
-        raise RuntimeError(f"StructuredChatRouter failed: {attempts}")
+        raise SystemOneError(f"StructuredChatRouter failed: {attempts}")
 
     def route_sync(self, probe: ContextProbe) -> SystemOneCallOutcome:
         try:

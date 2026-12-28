@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import json
 import statistics
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 import psutil
+
+from opendive_router.structured_router import scrub_secrets
 
 TimingStatus = Literal["measured", "missing"]
 
@@ -86,6 +89,7 @@ class LatencyLogger:
     def __init__(self, path: Path | str | None = None) -> None:
         self.path: Path | None = Path(path) if path is not None else None
         self.records: list[LatencyRecord] = []
+        self._lock = threading.Lock()
 
     def log(
         self,
@@ -108,7 +112,7 @@ class LatencyLogger:
         record = LatencyRecord(
             timestamp_ms=int(time.time() * 1000),
             stage=stage,
-            utterance=utterance,
+            utterance=scrub_secrets(utterance),
             tier=tier,
             rss_mb=current_rss_mb() if rss_mb is None else round(rss_mb, 2),
             total_ms=_round_opt(total_ms),
@@ -122,12 +126,13 @@ class LatencyLogger:
             app_response_ms=_round_opt(app_response_ms),
             feedback_ms=_round_opt(feedback_ms),
         )
-        self.records.append(record)
-        if self.path is not None:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record.to_dict(), separators=(",", ":")) + "\n")
-                fh.flush()
+        with self._lock:
+            self.records.append(record)
+            if self.path is not None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self.path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(record.to_dict(), separators=(",", ":")) + "\n")
+                    fh.flush()
         return record
 
 

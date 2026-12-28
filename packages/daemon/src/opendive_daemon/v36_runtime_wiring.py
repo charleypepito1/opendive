@@ -329,6 +329,22 @@ def attach_live_frame_gate_v36(
     return (gate, _detach)
 
 
+def make_live_frame_blindfold_fn(config: OpenDiveConfig) -> Callable[[Any], bool]:
+    """Build a ``LiveFrameGate`` blindfold predicate checking each keyframe's app/title/URL."""
+    check = _make_watcher_blindfold_fn(config)
+
+    def _gate_check(item: Any) -> bool:
+        return check(
+            str(getattr(item, "app_id", "") or ""),
+            str(getattr(item, "window_title", "") or ""),
+            str(getattr(item, "url", "") or ""),
+            bool(getattr(item, "is_incognito", False)),
+            bool(getattr(item, "has_password_field", False)),
+        )
+
+    return _gate_check
+
+
 def _make_watcher_blindfold_fn(config: OpenDiveConfig) -> Callable[[str, str, str, bool, bool], bool]:
     bf_cfg = blindfold_config_from_safety(config.safety)
 

@@ -227,6 +227,7 @@ class WarmWhisperServerTranscriber(_ChunkBufferMixin):
                     return True
             time.sleep(0.1)
         self.last_debug = "whisper_server_startup_timeout"
+        self.close()
         return False
 
     def set_keyterms(self, terms: Sequence[str]) -> None:
@@ -258,6 +259,8 @@ class WarmWhisperServerTranscriber(_ChunkBufferMixin):
                 self._signal_proc_group(proc, signal.SIGKILL)
                 with contextlib.suppress(OSError):
                     proc.kill()
+                with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    proc.wait(timeout=1.0)
         if self._owns_client:
             with contextlib.suppress(Exception):
                 self._client.close()

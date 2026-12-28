@@ -106,8 +106,10 @@ class CompiledStep(BaseModel):
         _check_safe_string(self.target, allow_url=False)
         _check_safe_string(self.value, allow_url=False)
         if self.action == "press_hotkey":
-            norm = "+".join(p.strip().title() for p in self.target.split("+") if p.strip())
-            if not norm or norm in BLOCKED_CHORDS or norm.lower() in {"cmd+v", "ctrl+v"}:
+            mod_alias = {"command": "cmd", "meta": "cmd", "super": "cmd", "control": "ctrl", "option": "alt"}
+            parts = [mod_alias.get(p.strip().lower(), p.strip().lower()) for p in self.target.split("+") if p.strip()]
+            norm = "+".join(p.title() for p in parts)
+            if not parts or norm in BLOCKED_CHORDS or "+".join(parts) in {"cmd+v", "ctrl+v"}:
                 raise ValueError(f"Blocked or unsafe hotkey in compiled workflow: {self.target!r}")
         if _sg.is_destructive_target(self.target, action=self.action, submit=self.submit):
             raise ValueError(f"Destructive target cannot be compiled: {self.target!r}")
@@ -371,7 +373,10 @@ async def _run_compiled_step(
         return (False, "blocked_by_safety_gate")
 
     act = step.action
+    bf_cfg = _sg.blindfold_config_from_safety(config.safety)
     if act == "open_url":
+        if _sg.check_blindfold(ContextProbe(utterance=target, active_url=target), bf_cfg).blocked:
+            return (False, "blocked_by_blindfold")
         if browser_bridge is not None and getattr(browser_bridge, "is_connected", False):
             res = await browser_bridge.call("open_url", {"url": target}, timeout_s=1.5, safety=config.safety, probe=probe)
             if isinstance(res, dict) and res.get("ok") is not False:
@@ -381,6 +386,8 @@ async def _run_compiled_step(
         r = await asyncio.to_thread(adapter.open_url, target)
         return (r.ok, r.message)
     if act in {"open_app", "focus_app"}:
+        if _sg.check_blindfold(ContextProbe(utterance=target, active_app=target), bf_cfg).blocked:
+            return (False, "blocked_by_blindfold")
         return await asyncio.to_thread(_v36.execute_app_switch_action, act, target, adapter)
     if act == "window_manage":
         return await asyncio.to_thread(_v36.execute_window_manage_action, target, value, adapter)
@@ -410,6 +417,29 @@ async def _run_compiled_step(
                 if isinstance(res, dict) and (res.get("ok") or res.get("typed")):
                     return (True, f"Typed '{value[:32]}' via DOM")
         return (False, f"dom_type_missed:{target}")
+    if act in {"click_xy", "type_xy"} and step.rel_x is not None and step.rel_y is not None:
+        from opendive_mcp.vision_tier3 import capture_active_window_ram
+
+        cap = await asyncio.to_thread(capture_active_window_ram, None)
+        b = getattr(cap, "window_bounds", None)
+        if b is None or b.width <= 0 or b.height <= 0:
+            return (False, f"{act}_missing_bounds")
+        cx, cy = b.x + step.rel_x * b.width, b.y + step.rel_y * b.height
+        click_res = await asyncio.to_thread(_na.click_point, cx, cy)
+        if not click_res.ok:
+            return (False, click_res.message)
+        if act == "click_xy":
+            return (True, f"Clicked ({cx:.0f},{cy:.0f})")
+        if adapter is None:
+            return (False, "no_adapter")
+        await asyncio.sleep(0.05)
+        t_res = await asyncio.to_thread(adapter.inject_text, value)
+        if not t_res.ok:
+            return (False, t_res.message)
+        if step.submit:
+            await asyncio.sleep(0.04)
+            await asyncio.to_thread(_na.press_hotkey, "enter")
+        return (True, f"Typed '{value[:32]}' at ({cx:.0f},{cy:.0f})")
     return (False, f"unsupported_replay_step:{act}")
 
 
@@ -435,6 +465,12 @@ async def replay_compiled_workflow(
     for idx, step in enumerate(workflow.steps, start=1):
         if abort_check is not None and abort_check():
             return AgentRunResult(status="aborted", message="Aborted by user", tier=ExecutionTier.TIER0, steps_taken=idx - 1, history=history)
+        if adapter is not None:
+            with contextlib.suppress(Exception):
+                live_w = await asyncio.to_thread(adapter.get_active_window)
+                live_p = ContextProbe(utterance=probe.utterance, active_app=live_w.app_name, active_window_title=live_w.window_title, active_url=live_w.url)
+                if _sg.check_blindfold(live_p, _sg.blindfold_config_from_safety(config.safety)).blocked:
+                    return AgentRunResult(status="blocked", message="Blocked by sensitive_app_blindfold", tier=ExecutionTier.TIER0, steps_taken=idx - 1, history=history)
         emit(_ev.StatusUpdateEvent(phase="acting", detail=f"Replaying step {idx}/{len(workflow.steps)} ($0)", step_index=idx, total_steps=len(workflow.steps)))
         ok, desc = await _run_compiled_step(step, params, probe=probe, config=config, adapter=adapter, browser_bridge=browser_bridge)
         if not ok:

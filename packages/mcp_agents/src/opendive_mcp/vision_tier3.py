@@ -97,10 +97,11 @@ def _capture_via_mss(mss_module: Any | None, window_bounds: ScreenRect | None) -
             raise ScreenCaptureError("mss screen capture backend is not installed on this platform") from exc
     with mod.mss() as sct:
         if window_bounds is not None and window_bounds.width > 0 and window_bounds.height > 0:
+            scale = window_bounds.display_scale or 1.0
             region = {
-                "left": round(window_bounds.x), "top": round(window_bounds.y),
-                "width": round(window_bounds.width * window_bounds.display_scale),
-                "height": round(window_bounds.height * window_bounds.display_scale),
+                "left": round(window_bounds.x * scale), "top": round(window_bounds.y * scale),
+                "width": round(window_bounds.width * scale),
+                "height": round(window_bounds.height * scale),
             }
         else:
             monitors = getattr(sct, "monitors", [])
@@ -124,7 +125,7 @@ def _capture_via_pil_imagegrab(window_bounds: ScreenRect | None) -> Image.Image:
     try:
         if window_bounds is not None and window_bounds.width > 0 and window_bounds.height > 0:
             scale = window_bounds.display_scale or 1.0
-            left, top = round(window_bounds.x), round(window_bounds.y)
+            left, top = round(window_bounds.x * scale), round(window_bounds.y * scale)
             bbox = (left, top, left + max(1, round(window_bounds.width * scale)), top + max(1, round(window_bounds.height * scale)))
             shot = ImageGrab.grab(bbox=bbox, all_screens=True)
         else:

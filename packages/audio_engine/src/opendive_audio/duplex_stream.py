@@ -264,23 +264,23 @@ class DuplexAudioStream:
             raise
 
     def _open_stream_locked(self, *, force_requery: bool = False) -> tuple[AudioDeviceInfo, AudioDeviceInfo]:
-        if self._cached_devices is None or force_requery or self._rate_watcher.changed_event.is_set():
-            in_dev, out_dev = self._resolve_devices_locked()
-        else:
-            in_dev, out_dev = self._cached_devices
-        try:
+        cached = self._cached_devices
+        in_dev, out_dev = self._resolve_devices_locked() if (cached is None or force_requery or self._rate_watcher.changed_event.is_set()) else cached
+        stream: Any = None
+        for attempt in range(2):
             stream = self._stream_factory(self.sample_rate, self.channels, self.blocksize, (in_dev.index, out_dev.index), self._audio_callback)
-            stream.start()
-        except Exception:
-            if force_requery:
-                self._cached_devices = None
-                raise
-            in_dev, out_dev = self._resolve_devices_locked()
-            stream = self._stream_factory(self.sample_rate, self.channels, self.blocksize, (in_dev.index, out_dev.index), self._audio_callback)
-            stream.start()
-        now = self._clock()
+            try:
+                stream.start()
+                break
+            except Exception:
+                with contextlib.suppress(Exception):
+                    stream.close()
+                if force_requery or attempt == 1:
+                    self._cached_devices = None
+                    raise
+                in_dev, out_dev = self._resolve_devices_locked()
         self._stream, self.selected_devices = stream, (in_dev, out_dev)
-        self.last_nonzero_monotonic = self.last_callback_monotonic = now
+        self.last_nonzero_monotonic = self.last_callback_monotonic = self._clock()
         return in_dev, out_dev
 
     def _close_stream_locked(self) -> None:
@@ -324,6 +324,8 @@ class DuplexAudioStream:
     def reopen(self) -> tuple[AudioDeviceInfo, AudioDeviceInfo]:
         """Cleanly close and reopen the audio stream (invoked by the watchdog)."""
         with self._lock:
+            if self._stop_event.is_set():
+                return self.selected_devices or self._resolve_devices_locked()
             self._close_stream_locked()
             pair = self._open_stream_locked(force_requery=True)
             self.reopen_count += 1
@@ -334,11 +336,7 @@ class DuplexAudioStream:
         if not self._running:
             return False
         current = self._clock() if now is None else now
-        if not (
-            self._rate_watcher.changed_event.is_set()
-            or (current - self.last_nonzero_monotonic) >= self.watchdog_timeout_s
-            or (current - self.last_callback_monotonic) >= self.watchdog_timeout_s
-        ):
+        if not (self._rate_watcher.changed_event.is_set() or (current - self.last_nonzero_monotonic) >= self.watchdog_timeout_s or (current - self.last_callback_monotonic) >= self.watchdog_timeout_s):
             return False
         self._rate_watcher.changed_event.clear()
         self.reopen()

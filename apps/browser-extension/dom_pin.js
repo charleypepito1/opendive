@@ -140,7 +140,10 @@ function verifyPinnedDocumentInPage(pin) {
     try { el = document.querySelector(String(pin.selector)); } catch { el = null; }
     if (!el) return { ok: false, errorCode: "target_stale", detail: "element_missing", current };
     const norm = (v, m = 80) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, m);
-    const actual = { tag: String(el.tagName || "").toLowerCase(), role: norm(el.getAttribute?.("role"), 40).toLowerCase(), id: norm(el.id, 80), name: norm(el.getAttribute?.("name"), 80), text: norm(el.innerText ?? el.textContent, 80), ariaLabel: norm(el.getAttribute?.("aria-label"), 80) };
+    const tag = String(el.tagName || "").toLowerCase();
+    const ariaLabel = norm(el.getAttribute?.("aria-label"), 80);
+    const labelText = norm(el.innerText ?? el.textContent, 80) || ariaLabel || norm(el.getAttribute?.("title") || el.getAttribute?.("placeholder") || el.getAttribute?.("name") || tag, 80);
+    const actual = { tag, role: norm(el.getAttribute?.("role"), 40).toLowerCase(), id: norm(el.id, 80), name: norm(el.getAttribute?.("name"), 80), text: labelText, ariaLabel };
     for (const k of ["tag", "role", "id", "name", "text", "ariaLabel"]) {
       if (fp[k] && actual[k] !== String(fp[k])) return { ok: false, errorCode: "target_stale", detail: `element_fingerprint_mismatch:${k}`, current };
     }
@@ -204,10 +207,13 @@ function domTypeTextInPage(params) {
   const fp = pin?.elementFingerprint ?? pin?.element_fingerprint;
   if (fp && typeof fp === "object") {
     const norm = (v, m = 80) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, m);
+    const tag = String(el.tagName || "").toLowerCase();
+    const ariaLabel = norm(el.getAttribute?.("aria-label"), 80);
+    const labelText = norm(el.innerText ?? el.textContent, 80) || ariaLabel || norm(el.getAttribute?.("title") || el.getAttribute?.("placeholder") || el.getAttribute?.("name") || tag, 80);
     const actual = {
-      tag: String(el.tagName || "").toLowerCase(), role: norm(el.getAttribute?.("role"), 40).toLowerCase(),
+      tag, role: norm(el.getAttribute?.("role"), 40).toLowerCase(),
       id: norm(el.id, 80), name: norm(el.getAttribute?.("name"), 80),
-      text: norm(el.innerText ?? el.textContent, 80), ariaLabel: norm(el.getAttribute?.("aria-label"), 80),
+      text: labelText, ariaLabel,
     };
     for (const k of ["tag", "role", "id", "name", "text", "ariaLabel"]) {
       if (fp[k] && actual[k] !== String(fp[k])) {

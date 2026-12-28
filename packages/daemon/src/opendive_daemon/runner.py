@@ -147,7 +147,13 @@ class RuntimeSettingsController:
                     self.live_client = GeminiLiveClient(api_key, initial_epoch=ep.epoch)
                     self.live_tool_bridge = SafeLiveToolBridge(self.live_client, self._live_tool_handler, gate_check=self.daemon.control_plane.gate.authorize, task_id="gemini-live")
                     self._detach_live_gate()
-                    if (attached := _v36.attach_live_frame_gate_v36(self._keyframe_ring, self.live_client, loop=self._loop)) is not None:
+                    redactor = getattr(self.daemon.agent_loop, "visual_redactor", None) if self.daemon.agent_loop is not None else None
+                    redactor_fn = redactor.redact_image if (redactor is not None and getattr(redactor, "ready", False) and self.daemon.config.safety.relax_blindfold_with_visual_redactor) else None
+                    if (attached := _v36.attach_live_frame_gate_v36(
+                        self._keyframe_ring, self.live_client, loop=self._loop,
+                        blindfold_fn=_v36.make_live_frame_blindfold_fn(self.daemon.config),
+                        redactor_fn=redactor_fn,
+                    )) is not None:
                         self.live_frame_gate, self._live_gate_detach = attached
                     self.live_mode_enabled = True
                     self._emit(ev.StatusUpdateEvent(phase="live", detail="Gemini Live mode enabled"))
@@ -356,7 +362,7 @@ async def run_ws_server_loop(
                 try:
                     await asyncio.to_thread(daemon.on_utterance, cmd_text, src)
                 except Exception as exc:
-                    _on_daemon_event(daemon.fsm.abort("command_error"))
+                    daemon.on_abort("command_error")
                     _on_daemon_event(ev.ActionResultEvent(action_id="err-typed", status="error", message=f"Command error: {exc}", tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
 
             # Run off the WS receive coroutine so double_esc / user_click AbortRequestEvent is never blocked.

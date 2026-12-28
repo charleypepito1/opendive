@@ -99,7 +99,6 @@ on run argv
   set needle to item 1 of argv
   set preferOther to "0"
   if (count of argv) >= 2 then set preferOther to item 2 of argv
-  set lowerNeedle to do shell script "printf %s " & quoted form of needle & " | tr '[:upper:]' '[:lower:]'"
   set chromiumApps to {"Brave Browser", "Google Chrome", "Microsoft Edge", "Arc"}
   repeat with appName in chromiumApps
     if application appName is running then
@@ -112,8 +111,7 @@ on run argv
           set idx to 1
           repeat with t in tabs of w
             set ttl to (title of t as text) & " " & (URL of t as text)
-            set low to do shell script "printf %s " & quoted form of ttl & " | tr '[:upper:]' '[:lower:]'"
-            if low contains lowerNeedle then
+            if ttl contains needle then
               if idx is not curIdx then
                 set active tab index of w to idx
                 set index of w to 1
@@ -143,8 +141,7 @@ on run argv
         set curTab to current tab of w
         repeat with t in tabs of w
           set ttl to (name of t as text) & " " & (URL of t as text)
-          set low to do shell script "printf %s " & quoted form of ttl & " | tr '[:upper:]' '[:lower:]'"
-          if low contains lowerNeedle then
+          if ttl contains needle then
             if (preferOther is not "1") or (t is not curTab) then
               set current tab of w to t
               set index of w to 1
@@ -308,6 +305,8 @@ def scroll_viewport(direction: str = "down", amount: int = 960) -> AdapterResult
 
     if sys.platform == "darwin":
         try:
+            from opendive_os.macos_input import make_macos_event_source, stamp_macos_event
+
             cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
             cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
             create = cg.CGEventCreateScrollWheelEvent
@@ -317,19 +316,30 @@ def scroll_viewport(direction: str = "down", amount: int = 960) -> AdapterResult
             post.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
             release = cf.CFRelease
             release.argtypes = [ctypes.c_void_p]
+            src = make_macos_event_source()
             lines = -max(3, ticks * 2) if down else max(3, ticks * 2)
-            ev = create(None, 1, 1, lines)
-            if ev:
-                post(0, ev)
-                release(ev)
-                return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'}")
+            try:
+                ev = create(src, 1, 1, lines)
+                if ev:
+                    stamp_macos_event(ev)
+                    post(0, ev)
+                    release(ev)
+                    return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'}")
+            finally:
+                if src:
+                    release(src)
         except Exception as exc:
             return AdapterResult(ok=False, code="scroll_error", message=f"Scroll failed: {exc}")
 
     if shutil.which("xdotool"):
         btn = "5" if down else "4"
-        subprocess.run(["xdotool", "click", "--repeat", str(ticks), btn], check=False, timeout=2.0)
-        return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'}")
+        try:
+            res = subprocess.run(["xdotool", "click", "--repeat", str(ticks), "--", btn], check=False, timeout=2.0)
+            if res.returncode == 0:
+                return AdapterResult(ok=True, code="ok", message=f"Scrolled {'down' if down else 'up'}")
+            return AdapterResult(ok=False, code="scroll_error", message=f"xdotool exited with {res.returncode}")
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return AdapterResult(ok=False, code="scroll_error", message=f"Scroll failed: {exc}")
     return AdapterResult(ok=False, code="scroll_unavailable", message="No scroll backend available")
 
 
@@ -343,17 +353,18 @@ def send_viewport_shortcut(command: str) -> AdapterResult:
     }
     if sys.platform == "win32" and command in key_map_win:
         try:
-            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            user32, tag = ctypes.windll.user32, ctypes.c_size_t(0x4F444956)  # type: ignore[attr-defined]
             keyup = 0x0002
             mod1, mod2, vk = key_map_win[command]
-            user32.keybd_event(mod1, 0, 0, 0)
-            if mod2:
-                user32.keybd_event(mod2, 0, 0, 0)
-            user32.keybd_event(vk, 0, 0, 0)
-            user32.keybd_event(vk, 0, keyup, 0)
-            if mod2:
-                user32.keybd_event(mod2, 0, keyup, 0)
-            user32.keybd_event(mod1, 0, keyup, 0)
+            pressed: list[int] = []
+            try:
+                for code in (mod1, mod2, vk):
+                    if code is not None:
+                        user32.keybd_event(code, 0, 0, tag)
+                        pressed.append(code)
+            finally:
+                for code in reversed(pressed):
+                    user32.keybd_event(code, 0, keyup, tag)
             return AdapterResult(ok=True, code="ok", message=f"Ran {command.replace('_', ' ')}")
         except Exception as exc:
             return AdapterResult(ok=False, code="shortcut_error", message=f"Shortcut failed: {exc}")

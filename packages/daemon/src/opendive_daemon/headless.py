@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -223,7 +224,7 @@ class HeadlessDaemon:
         if self.fsm.state == DaemonState.IDLE:
             return None
         if self.active_cowork is not None:
-            self._emit(ev.StatusUpdateEvent(phase="cowork_end", detail=""))
+            _st_tr.clear_cowork(self, emit_end=True)
         self.pending_confirmation = None
         self._pending_gated_step = self._pending_direct_action = None
         self._pending_approval_id = None
@@ -295,7 +296,7 @@ class HeadlessDaemon:
         if action == "cancel":
             released = self.control_plane.cancel_hold(task_id=task_id, expected_epoch=epoch)
             if self.active_cowork is not None:
-                self._emit(ev.StatusUpdateEvent(phase="cowork_end", detail=""))
+                _st_tr.clear_cowork(self, emit_end=True)
             self.pending_confirmation = None
             self._pending_gated_step = self._pending_direct_action = None
             self._pending_approval_id = None
@@ -327,6 +328,8 @@ class HeadlessDaemon:
         if not soft.next_steps:
             self._emit(self.fsm.complete("soft_takeover_complete"))
             return DispatchOutcome(status="executed", state=self.fsm.state, action_id=task_id, message="soft_takeover_all_steps_satisfied")
+        # No active worker owns _remaining_steps after a hold resume; return to IDLE so FSM never wedges in EXECUTING.
+        self._emit(self.fsm.complete("soft_takeover_resumed"))
         return DispatchOutcome(
             status="executed", state=self.fsm.state, action_id=task_id,
             message=f"resumed:{len(soft.next_steps)}_remaining:{len(soft.skipped_steps)}_skipped",
@@ -427,22 +430,30 @@ class HeadlessDaemon:
 
         started = time.perf_counter()
         effective_source = trigger_source
-        if self.fsm.state == DaemonState.ARMED and trigger_source == TriggerSource.VOICE and self._armed_trigger is not None:
-            effective_source = self._armed_trigger
-        if self.fsm.state == DaemonState.IDLE:
-            self._emit(self.fsm.arm(effective_source, reason=f"utterance:{effective_source}"))
-        if self.fsm.state == DaemonState.ARMED:
-            self._armed_trigger = None
-            self._emit(self.fsm.begin_routing("utterance_received"))
-        elif self.fsm.state == DaemonState.EXECUTING:
-            if (queued_body := _tq.extract_queue_prefix(cleaned)) is not None:
-                pos = self.task_queue.enqueue(queued_body, effective_source)
-                self._emit(ev.StatusUpdateEvent(phase="acting", detail=f"Queued (#{pos}): {queued_body[:52]}"))
-                return DispatchOutcome(status="executed", state=self.fsm.state, tier="queue", message=f"Queued (#{pos}): {queued_body}")
-            if self.agent_loop is not None:
-                self.agent_loop.steerer.steering_history.append(cleaned)
-                self.agent_loop.steerer.cancelled_event.set()
-            self._emit(self.fsm.steer_mid_task("spoken_steer"))
+        lock = getattr(self, "_state_lock", None)
+        if lock is None:
+            lock = self._state_lock = threading.RLock()
+        with lock:
+            if self.fsm.state == DaemonState.ROUTING:
+                pos = self.task_queue.enqueue(cleaned, effective_source)
+                self._emit(ev.StatusUpdateEvent(phase="thinking", detail=f"Queued (#{pos}): {cleaned[:52]}"))
+                return DispatchOutcome(status="executed", state=self.fsm.state, tier="queue", message=f"Queued (#{pos}): {cleaned}")
+            if self.fsm.state == DaemonState.ARMED and trigger_source == TriggerSource.VOICE and self._armed_trigger is not None:
+                effective_source = self._armed_trigger
+            if self.fsm.state == DaemonState.IDLE:
+                self._emit(self.fsm.arm(effective_source, reason=f"utterance:{effective_source}"))
+            if self.fsm.state == DaemonState.ARMED:
+                self._armed_trigger = None
+                self._emit(self.fsm.begin_routing("utterance_received"))
+            elif self.fsm.state == DaemonState.EXECUTING:
+                if (queued_body := _tq.extract_queue_prefix(cleaned)) is not None:
+                    pos = self.task_queue.enqueue(queued_body, effective_source)
+                    self._emit(ev.StatusUpdateEvent(phase="acting", detail=f"Queued (#{pos}): {queued_body[:52]}"))
+                    return DispatchOutcome(status="executed", state=self.fsm.state, tier="queue", message=f"Queued (#{pos}): {queued_body}")
+                if self.agent_loop is not None:
+                    self.agent_loop.steerer.steering_history.append(cleaned)
+                    self.agent_loop.steerer.cancelled_event.set()
+                self._emit(self.fsm.steer_mid_task("spoken_steer"))
 
         if not self._draining_queue and self._pending_question is None and not skip_fastpath:
             cleaned, cowork = _st_tr.extract_and_register_cowork(self, cleaned)

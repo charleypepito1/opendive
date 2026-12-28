@@ -273,7 +273,7 @@ def build_multiframe_request(
             "maxOutputTokens": max(1, int(max_output_tokens)),
         }
     else:
-        level = "LOW" if ("gemini-3.7" in low_model or "gemini-3.8" in low_model) else "MINIMAL"
+        level = "LOW" if any(k in low_model for k in ("helium", "gemini-3.6", "gemini-3.7", "gemini-3.8")) else "MINIMAL"
         gen_cfg = {
             "thinkingConfig": {"thinkingLevel": level},
             "responseMimeType": "application/json",

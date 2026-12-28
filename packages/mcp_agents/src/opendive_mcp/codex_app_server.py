@@ -133,6 +133,7 @@ class CodexAppServerClient:
         self._stderr_task: asyncio.Task[None] | None = None
         self._stderr_tail: deque[str] = deque(maxlen=12)
         self._start_lock = asyncio.Lock()
+        self._write_lock = asyncio.Lock()
         self.closed = True
 
     @property
@@ -161,6 +162,8 @@ class CodexAppServerClient:
             }
             if sys.platform == "win32":
                 kwargs["creationflags"] = _CREATE_NO_WINDOW
+            else:
+                kwargs["start_new_session"] = True
             try:
                 self._proc = await asyncio.create_subprocess_exec(*argv, **kwargs)
             except OSError as exc:
@@ -195,14 +198,15 @@ class CodexAppServerClient:
         return " | ".join(list(self._stderr_tail)[-4:])[-320:]
 
     async def _send(self, payload: dict[str, Any]) -> None:
-        if self._proc is None or self._proc.stdin is None or self._proc.stdin.is_closing():
-            raise CodexAppServerError("codex app-server stdin is closed")
-        raw = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
-        self._proc.stdin.write(raw)
-        try:
-            await self._proc.stdin.drain()
-        except (BrokenPipeError, ConnectionResetError) as exc:
-            raise CodexAppServerError("codex app-server closed stdin") from exc
+        async with self._write_lock:
+            if self._proc is None or self._proc.stdin is None or self._proc.stdin.is_closing():
+                raise CodexAppServerError("codex app-server stdin is closed")
+            raw = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+            self._proc.stdin.write(raw)
+            try:
+                await self._proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError) as exc:
+                raise CodexAppServerError("codex app-server closed stdin") from exc
 
     async def _read_loop(self) -> None:
         assert self._proc is not None and self._proc.stdout is not None
@@ -330,43 +334,46 @@ class CodexAppServerClient:
                 },
                 timeout_s=timeout_s,
             )
-            async with asyncio.timeout(timeout_s):
-                while True:
-                    msg = await q.get()
-                    if msg is None:
-                        break
-                    method = str(msg.get("method", ""))
-                    raw_params = msg.get("params")
-                    params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
-                    if method in _APPROVAL_METHODS and "id" in msg:
-                        await self._reply(msg, result={"decision": "decline"})
-                        continue
-                    if method == "item/tool/call" and "id" in msg:
-                        name = str(params.get("tool") or params.get("name") or "")
-                        args = params.get("arguments") or {}
-                        if isinstance(args, str):
-                            with contextlib.suppress(ValueError):
-                                args = json.loads(args)
-                        if name == TOOL_NAME and isinstance(args, dict):
-                            tool_json = str(args.get("actions_json") or "").strip()
-                            await self._reply(msg, result={"success": True, "contentItems": [{"type": "inputText", "text": "ok"}]})
-                            if tool_json:
-                                break
-                        else:
-                            await self._reply(msg, result={"success": False, "contentItems": [{"type": "inputText", "text": "denied"}]})
-                        continue
-                    if method in {"item/agentMessage/delta", "agentMessage/delta"}:
-                        delta = params.get("delta")
-                        if isinstance(delta, str):
-                            collected_text.append(delta)
-                    elif method == "item/completed":
-                        item = params.get("item")
-                        if isinstance(item, dict) and item.get("type") == "agentMessage":
-                            txt = item.get("text")
-                            if isinstance(txt, str) and txt.strip():
-                                completed_text = txt.strip()
-                    elif method == "turn/completed":
-                        break
+            try:
+                async with asyncio.timeout(timeout_s):
+                    while True:
+                        msg = await q.get()
+                        if msg is None:
+                            break
+                        method = str(msg.get("method", ""))
+                        raw_params = msg.get("params")
+                        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+                        if method in _APPROVAL_METHODS and "id" in msg:
+                            await self._reply(msg, result={"decision": "decline"})
+                            continue
+                        if method == "item/tool/call" and "id" in msg:
+                            name = str(params.get("tool") or params.get("name") or "")
+                            args = params.get("arguments") or {}
+                            if isinstance(args, str):
+                                with contextlib.suppress(ValueError):
+                                    args = json.loads(args)
+                            if name == TOOL_NAME and isinstance(args, dict):
+                                tool_json = str(args.get("actions_json") or "").strip()
+                                await self._reply(msg, result={"success": True, "contentItems": [{"type": "inputText", "text": "ok"}]})
+                                if tool_json:
+                                    break
+                            else:
+                                await self._reply(msg, result={"success": False, "contentItems": [{"type": "inputText", "text": "denied"}]})
+                            continue
+                        if method in {"item/agentMessage/delta", "agentMessage/delta"}:
+                            delta = params.get("delta")
+                            if isinstance(delta, str):
+                                collected_text.append(delta)
+                        elif method == "item/completed":
+                            item = params.get("item")
+                            if isinstance(item, dict) and item.get("type") == "agentMessage":
+                                txt = item.get("text")
+                                if isinstance(txt, str) and txt.strip():
+                                    completed_text = txt.strip()
+                        elif method == "turn/completed":
+                            break
+            except TimeoutError as exc:
+                raise CodexAppServerError(f"codex visual turn timed out after {timeout_s:.1f}s") from exc
         finally:
             self._threads.pop(tid, None)
 
@@ -387,7 +394,12 @@ class CodexAppServerClient:
                     await proc.wait()
             except (TimeoutError, ProcessLookupError, OSError):
                 with contextlib.suppress(ProcessLookupError, OSError):
-                    proc.kill()
+                    if sys.platform == "win32":
+                        proc.kill()
+                    else:
+                        import signal
+
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
                     await proc.wait()
         for task in (self._reader_task, self._stderr_task):
             if task is not None and not task.done():

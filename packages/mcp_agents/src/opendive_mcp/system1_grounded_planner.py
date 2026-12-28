@@ -250,9 +250,11 @@ class System1GroundedPlanner:
         if ep.wire_format == "gemini_native":
             if ep.api_key:
                 headers["x-goog-api-key"] = ep.api_key
-            cfg: dict[str, Any] = {"responseMimeType": "application/json", "maxOutputTokens": 320}
+            low_m = ep.model.lower()
+            needs_low_think = any(k in low_m for k in ("helium", "gemini-3.6", "gemini-3.7", "gemini-3.8"))
+            cfg: dict[str, Any] = {"responseMimeType": "application/json", "maxOutputTokens": 640 if needs_low_think else 320}
             if is_gemini_next_gen_model(ep.model):
-                cfg["thinkingConfig"] = {"thinkingLevel": "minimal"}
+                cfg["thinkingConfig"] = {"thinkingLevel": "LOW" if needs_low_think else "MINIMAL"}
             elif "2.5" in ep.model:
                 cfg["thinkingConfig"] = {"thinkingBudget": 0}
             payload = {

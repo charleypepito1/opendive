@@ -228,8 +228,8 @@ class LinuxAdapter:
 
     def open_app(self, app_name_or_path: str) -> AdapterResult:
         query = app_name_or_path.strip()
-        if not query:
-            return AdapterResult(ok=False, code="invalid_target", message="Application name is empty")
+        if not query or query.startswith("-"):
+            return AdapterResult(ok=False, code="invalid_target", message="Invalid application name")
         needle = query.lower()
         matched = next(
             (e for e in self.list_installed_apps() if e.name.lower() == needle or (e.bundle_id and e.bundle_id.lower() == needle) or e.path == query or needle in e.aliases),
@@ -237,18 +237,30 @@ class LinuxAdapter:
         )
         if matched is not None or query.endswith(".desktop"):
             desktop_id = matched.bundle_id if matched and matched.bundle_id else Path(query).stem
-            if gtk_launch := self._which("gtk-launch"):
+            if (gtk_launch := self._which("gtk-launch")) and not desktop_id.startswith("-"):
                 res = self._run_safe([gtk_launch, desktop_id])
                 if res is not None and res.returncode == 0:
                     return AdapterResult(ok=True, message=f"Launched {desktop_id}", data={"backend": "gtk-launch", "target": desktop_id})
             desktop_path = Path(matched.path if matched else query)
             if desktop_path.is_file() and (parsed := _parse_desktop_file(desktop_path)) is not None and (argv := _exec_line_to_argv(parsed[1])):
+                if self._runner is _default_runner:
+                    try:
+                        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                        return AdapterResult(ok=True, message=f"Launched {parsed[0]}", data={"backend": "desktop-exec", "argv": argv})
+                    except OSError:
+                        return AdapterResult(ok=False, code="launch_failed", message=f"Failed to execute desktop entry: {parsed[0]}")
                 res = self._run_safe(argv)
                 if res is not None and res.returncode == 0:
                     return AdapterResult(ok=True, message=f"Launched {parsed[0]}", data={"backend": "desktop-exec", "argv": argv})
                 return AdapterResult(ok=False, code="launch_failed", message=f"Failed to execute desktop entry: {parsed[0]}")
         binary = query if Path(query).is_file() else self._which(query)
         if binary:
+            if self._runner is _default_runner:
+                try:
+                    subprocess.Popen([binary], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                    return AdapterResult(ok=True, message=f"Launched {query}", data={"backend": "binary", "target": binary})
+                except OSError:
+                    return AdapterResult(ok=False, code="launch_failed", message=f"Failed to launch binary: {query}")
             res = self._run_safe([binary])
             if res is not None and res.returncode == 0:
                 return AdapterResult(ok=True, message=f"Launched {query}", data={"backend": "binary", "target": binary})
@@ -307,8 +319,8 @@ class LinuxAdapter:
 
     def focus_app(self, app_name: str) -> AdapterResult:
         query = app_name.strip()
-        if not query:
-            return AdapterResult(ok=False, code="invalid_target", message="App name is empty")
+        if not query or query.startswith("-"):
+            return AdapterResult(ok=False, code="invalid_target", message="App name is empty or invalid")
         session, safe = self.detect_session_type(), _sanitize_ipc_token(query)
         if session == "wayland":
             if hyprctl := self._which("hyprctl"):
@@ -319,7 +331,7 @@ class LinuxAdapter:
             if wmctrl := self._which("wmctrl"):
                 return self._run_action([wmctrl, "-a", query], "wmctrl", f"Focused {query}")
             if xdotool := self._which("xdotool"):
-                return self._run_action([xdotool, "search", "--name", query, "windowactivate"], "xdotool", f"Focused {query}")
+                return self._run_action([xdotool, "search", "--name", "--", query, "windowactivate"], "xdotool", f"Focused {query}")
         return AdapterResult(ok=False, code="missing_tool", message=f"No window focus tool available for session '{session}'")
 
     def window_manage(self, command: WindowCommand, target: str | None = None) -> AdapterResult:

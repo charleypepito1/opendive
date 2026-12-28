@@ -44,6 +44,10 @@ class McpProcessError(McpError):
     """Raised when the supervised MCP subprocess is unavailable or times out."""
 
 
+class McpTimeoutError(McpProcessError):
+    """Raised when an MCP JSON-RPC request exceeds its timeout."""
+
+
 @dataclass(slots=True)
 class McpToolInfo:
     name: str
@@ -234,6 +238,11 @@ class McpStdioSupervisor:
                         fut = self._pending.pop(msg["id"], None)
                         if fut is not None and not fut.done():
                             fut.set_result(msg)
+        except (ValueError, asyncio.LimitOverrunError) as exc:
+            if not self._stopping:
+                self._fail_pending(McpProcessError(f"MCP '{self.name}' stdout framing error: {exc}"))
+                with contextlib.suppress(Exception):
+                    proc.terminate()
         finally:
             if not self._stopping:
                 self._fail_pending(McpProcessError(f"MCP '{self.name}' closed stdout unexpectedly"))
@@ -272,7 +281,7 @@ class McpStdioSupervisor:
             msg = await asyncio.wait_for(fut, timeout=timeout_s or self._request_timeout_s)
         except TimeoutError as exc:
             self._pending.pop(req_id, None)
-            raise McpProcessError(f"MCP request '{method}' timed out") from exc
+            raise McpTimeoutError(f"MCP request '{method}' timed out") from exc
         except Exception:
             self._pending.pop(req_id, None)
             raise
@@ -289,6 +298,12 @@ class McpStdioSupervisor:
     ) -> dict[str, Any]:
         await self._ensure_running()
         try:
+            return await self._request_raw(method, params, timeout_s=timeout_s)
+        except McpTimeoutError:
+            # Never auto-retry non-idempotent tool calls after a timeout while the child may still execute.
+            if method == "tools/call" or self._stopping or not self._auto_restart:
+                raise
+            await self._ensure_running()
             return await self._request_raw(method, params, timeout_s=timeout_s)
         except McpProcessError:
             if self._stopping or not self._auto_restart:

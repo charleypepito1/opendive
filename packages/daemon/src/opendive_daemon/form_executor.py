@@ -168,6 +168,8 @@ async def _exec_browser_action(
         url = str(form.params.get("url") or form.target).strip()
         if not url:
             return None
+        if _sg.check_blindfold(ContextProbe(utterance=form.utterance, active_url=url), _sg.blindfold_config_from_safety(safety)).blocked:
+            return (False, "sensitive_app_blindfold: blocked_target_url")
         if bridge_ok:
             from opendive_daemon.tab_actions import open_or_focus_site_via_bridge
 
@@ -232,9 +234,12 @@ async def _exec_browser_action(
         if not bridge_ok or not _is_browser_probe(probe):
             return None
         assert browser_bridge is not None
+        typed = str(form.params.get("text") or form.target)
+        if _sg.is_denied_shell_text(typed):
+            return (False, "Blocked by DENY_TEXT safety policy")
         sel, qry = form.params.get("selector"), form.params.get("query")
         res = await browser_bridge.type_text(
-            str(form.params.get("text") or form.target),
+            typed,
             selector=sel if isinstance(sel, str) else None, query=qry if isinstance(qry, str) else None,
             replace=bool(form.params.get("replace", False)), submit=bool(form.params.get("submit", False)),
             probe=probe, safety=safety,
@@ -287,6 +292,8 @@ async def execute_command_form(
         if form.action in {CommandAction.OPEN_APP, CommandAction.FOCUS_APP} and adapter is not None:
             target = str(form.params.get("path") or form.params.get("app_name") or form.target or form.window).strip()
             if target:
+                if _sg.check_blindfold(ContextProbe(utterance=form.utterance, active_app=target), _sg.blindfold_config_from_safety(safety)).blocked:
+                    return (False, "sensitive_app_blindfold: blocked_target_app")
                 _emit_form_cue(emit, style="focus", label=target, target_id="form-focus")
                 os_res = await (asyncio.to_thread(adapter.open_app, target) if form.action == CommandAction.OPEN_APP else asyncio.to_thread(adapter.focus_app, target))
                 return (os_res.ok, os_res.message)
@@ -317,6 +324,8 @@ async def execute_command_form(
             return (v_res.ok, v_res.message)
 
         if form.action == CommandAction.DICTATE and adapter is not None and (txt := str(form.params.get("text") or form.target)):
+            if _sg.is_denied_shell_text(txt):
+                return (False, "Blocked by DENY_TEXT safety policy")
             d_res = await asyncio.to_thread(adapter.inject_text, txt)
             return (d_res.ok, d_res.message)
 

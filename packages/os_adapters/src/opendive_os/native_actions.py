@@ -413,11 +413,15 @@ def press_hotkey(combo: str) -> AdapterResult:
         vks = [vk for p in parts if (vk := _resolve_win_vk(p)) is not None]
         try:
             user32, tag = ctypes.windll.user32, ctypes.c_size_t(_mi.OPENDIVE_EVENT_TAG)  # type: ignore[attr-defined]
-            for vk in vks:
-                user32.keybd_event(vk, 0, 0, tag)
-            time.sleep(0.02)
-            for vk in reversed(vks):
-                user32.keybd_event(vk, 0, 0x0002, tag)
+            pressed: list[int] = []
+            try:
+                for vk in vks:
+                    user32.keybd_event(vk, 0, 0, tag)
+                    pressed.append(vk)
+                time.sleep(0.02)
+            finally:
+                for vk in reversed(pressed):
+                    user32.keybd_event(vk, 0, 0x0002, tag)
             return AdapterResult(ok=True, code="ok", message=f"Pressed {combo}")
         except Exception as exc:
             return AdapterResult(ok=False, code="hotkey_error", message=f"Hotkey failed: {exc}")
@@ -471,7 +475,8 @@ def slow_scroll(direction: str = "down", *, steps: int = 12, step_amount: int = 
         deadline = time.monotonic() + delay
         if abort_check is not None and abort_check():
             return AdapterResult(ok=True, code="aborted", message=f"Stopped slow scroll after {idx} steps")
-        res = _scroll_macos_tagged(direction, step_amount, x=sx if idx == 0 else None, y=sy if idx == 0 else None, abort_check=abort_check) if sys.platform == "darwin" else _scroll_wheel(direction, step_amount, abort_check)
+        step_x, step_y = (sx, sy) if idx == 0 else (None, None)
+        res = _run_macos_action("scroll_error", "Scroll", lambda px=step_x, py=step_y: _scroll_macos_tagged(direction, step_amount, x=px, y=py, abort_check=abort_check)) if sys.platform == "darwin" else _scroll_wheel(direction, step_amount, abort_check)
         if not res.ok or res.code == "aborted":
             return res
         while (remaining := deadline - time.monotonic()) > 0:

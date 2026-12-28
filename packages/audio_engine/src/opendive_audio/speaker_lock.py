@@ -139,6 +139,10 @@ def extract_voiceprint(pcm: NDArray[np.floating[Any]], sample_rate: int = 16000)
     return (feat / norm).astype(np.float32)
 
 
+_ONNX_SESSION_CACHE: dict[tuple[str, int], Any] = {}
+_ONNX_SESSION_LOCK = threading.Lock()
+
+
 def _try_onnx_voiceprint(pcm: NDArray[np.floating[Any]], model_path: Path | None) -> NDArray[np.float32] | None:
     """Optional Gate-S ORT speaker encoder (single-threaded, arena off) when ``campplus.onnx`` is installed."""
     if model_path is None or not model_path.is_file():
@@ -147,12 +151,17 @@ def _try_onnx_voiceprint(pcm: NDArray[np.floating[Any]], model_path: Path | None
         import onnxruntime as ort  # type: ignore[import-untyped]
     except Exception:
         return None
-    opts = ort.SessionOptions()
-    opts.intra_op_num_threads = 1
-    opts.inter_op_num_threads = 1
-    opts.enable_cpu_mem_arena = False
     try:
-        sess = ort.InferenceSession(str(model_path), sess_options=opts, providers=["CPUExecutionProvider"])
+        cache_key = (str(model_path), model_path.stat().st_mtime_ns)
+        with _ONNX_SESSION_LOCK:
+            sess = _ONNX_SESSION_CACHE.get(cache_key)
+            if sess is None:
+                opts = ort.SessionOptions()
+                opts.intra_op_num_threads = 1
+                opts.inter_op_num_threads = 1
+                opts.enable_cpu_mem_arena = False
+                sess = ort.InferenceSession(str(model_path), sess_options=opts, providers=["CPUExecutionProvider"])
+                _ONNX_SESSION_CACHE[cache_key] = sess
         inp = sess.get_inputs()[0]
         arr = np.asarray(pcm, dtype=np.float32).reshape(1, -1)
         out = sess.run(None, {inp.name: arr})[0]

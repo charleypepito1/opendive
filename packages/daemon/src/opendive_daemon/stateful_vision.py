@@ -227,6 +227,7 @@ class WorldStateTracker:
         self.last_step_was_action: bool = False
         self.last_action_kind: str = ""
         self.churn_governor: TileChurnGovernor = TileChurnGovernor()
+        self._last_churn_frame_id: int | None = None
 
     def clear(self) -> None:
         """Wipe all retained frames, DOM snapshots, and state summaries (Blindfold safe)."""
@@ -243,6 +244,7 @@ class WorldStateTracker:
         self.text_only_streak = 0
         self.last_step_failed_or_missed = False
         self.last_step_was_action = False
+        self._last_churn_frame_id = None
         self.last_action_kind = ""
         self.churn_governor.reset()
 
@@ -321,6 +323,8 @@ class WorldStateTracker:
         if not allow_roi or self.last_action_kind == "drag":
             return ("full", None)
         roi_box = compute_changed_roi_box(self.prev_frame, curr_frame, churn_governor=self.churn_governor)
+        if self.prev_frame is not None and self.prev_frame.size == curr_frame.size:
+            self._last_churn_frame_id = id(curr_frame)
         if roi_box is not None and self.next_obs_hint in {"auto", "roi"}:
             return ("roi", roi_box)
         return ("full", None)
@@ -345,9 +349,10 @@ class WorldStateTracker:
         self.next_obs_hint = "auto"
         self.last_step_failed_or_missed = False
         self.text_only_streak = (self.text_only_streak + 1) if mode == "text_only" else 0
-        if mode != "roi":
-            # Keep churn baseline aligned with the latest full/text frame.
+        # Avoid feeding the same frame to churn_governor twice if decide_mode already updated it.
+        if mode != "roi" and id(curr_frame) != getattr(self, "_last_churn_frame_id", None):
             self.churn_governor.update(_frame_sig_32(curr_frame), screen_size=curr_frame.size)
+            self._last_churn_frame_id = id(curr_frame)
 
 
 _SINGLE_MOVE_MARKERS: tuple[str, ...] = ("one move", "a move", "next move", "single move", "1 move")

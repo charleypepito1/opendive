@@ -243,7 +243,12 @@ class TinyRouterRuntime:
                     proc.wait(timeout=1.5)
             if proc.poll() is None:
                 with contextlib.suppress(Exception):
-                    proc.kill()
+                    if os.name == "nt":
+                        proc.kill()
+                    else:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                with contextlib.suppress(Exception):
+                    proc.wait(timeout=1.0)
 
     def record_habit(self, active_app: str, utterance: str, decision: TinyRouterDecision, *, blindfold_active: bool = False) -> None:
         """Cache verified read-only ``nav``/``app``/``focus`` habits in RAM (SPECMEM-style LRU)."""
@@ -398,6 +403,8 @@ class TinyRouterRuntime:
             return _ok(f"Typed '{dec.target}' into '{el.label}' via local router ({dec.latency_ms:.0f} ms)", tb)
 
         if dec.action == "nav" and dec.target.startswith(("http://", "https://")) and adapter is not None:
+            if _sg.check_blindfold(ContextProbe(utterance=utterance, active_url=dec.target), _sg.blindfold_config_from_safety(config.safety)).blocked:
+                return None
             if not (await asyncio.to_thread(adapter.open_url, dec.target)).ok:
                 return None
             self.record_habit(active_app, utterance, dec)
@@ -405,6 +412,8 @@ class TinyRouterRuntime:
             return _ok(f"Opened {dec.target} via local router ({dec.latency_ms:.0f} ms)")
 
         if dec.action in {"app", "focus"} and dec.target and adapter is not None:
+            if _sg.check_blindfold(ContextProbe(utterance=utterance, active_app=dec.target), _sg.blindfold_config_from_safety(config.safety)).blocked:
+                return None
             res = await asyncio.to_thread(adapter.focus_app, dec.target) if dec.action == "focus" else await asyncio.to_thread(adapter.open_app, dec.target)
             if not res.ok:
                 return None

@@ -232,19 +232,23 @@ def resolve_vision_planner_endpoint(
     if override and (explicit := _resolve_explicit_override(override, source)) is not None:
         return explicit
     fallback_override = "" if ":" in override else override
+    _low_fb = fallback_override.lower()
+    fb_openai = fallback_override if (fallback_override and not _low_fb.startswith(("gemini", "claude"))) else ""
+    fb_gemini = fallback_override if (fallback_override and not _low_fb.startswith(("gpt-", "claude", "o1", "o3", "o4"))) else ""
+    fb_anthropic = fallback_override if (fallback_override and not _low_fb.startswith(("gemini", "gpt-", "o1", "o3", "o4"))) else ""
 
     if key := source.get("OPENAI_API_KEY", "").strip():
-        return VisionEndpoint("openai", fallback_override or (byom_m if byom_p == "openai" and byom_m else DEFAULT_OPENAI_VISION_MODEL), _byom.DEFAULT_OPENAI_URL, key, "openai")
+        return VisionEndpoint("openai", fb_openai or (byom_m if byom_p == "openai" and byom_m else DEFAULT_OPENAI_VISION_MODEL), _byom.DEFAULT_OPENAI_URL, key, "openai")
     gem_key = source.get("GEMINI_PAID_API_KEY", "").strip() or source.get("GEMINI_API_KEY", "").strip()
     prefer_gemini = bool(cfg.router.provider_order) and cfg.router.provider_order[0].strip().lower() == "gemini"
     if prefer_gemini and len(gem_key) >= 20 and "placeholder" not in gem_key.lower():
-        return _gemini_endpoint(fallback_override or (byom_m if byom_p == "gemini" and byom_m else DEFAULT_GEMINI_HELIUM_MODEL), gem_key)
+        return _gemini_endpoint(fb_gemini or (byom_m if byom_p == "gemini" and byom_m else DEFAULT_GEMINI_HELIUM_MODEL), gem_key)
     if (codex_bin := find_codex_binary()) is not None:
-        return VisionEndpoint("chatgpt", fallback_override or (byom_m if byom_p in {"chatgpt", "codex"} and byom_m else DEFAULT_CODEX_VISION_MODEL), str(codex_bin), None, "codex_cli")
+        return VisionEndpoint("chatgpt", fb_openai or (byom_m if byom_p in {"chatgpt", "codex"} and byom_m else DEFAULT_CODEX_VISION_MODEL), str(codex_bin), None, "codex_cli")
     if key := source.get("ANTHROPIC_API_KEY", "").strip():
-        return VisionEndpoint("anthropic", fallback_override or (byom_m if byom_p == "anthropic" and byom_m else DEFAULT_ANTHROPIC_VISION_MODEL), _byom.DEFAULT_ANTHROPIC_URL, key, "anthropic")
+        return VisionEndpoint("anthropic", fb_anthropic or (byom_m if byom_p == "anthropic" and byom_m else DEFAULT_ANTHROPIC_VISION_MODEL), _byom.DEFAULT_ANTHROPIC_URL, key, "anthropic")
     if gem_key:
-        return _gemini_endpoint(fallback_override or (byom_m if byom_p == "gemini" and byom_m else DEFAULT_GEMINI_VISION_MODEL), gem_key)
+        return _gemini_endpoint(fb_gemini or (byom_m if byom_p == "gemini" and byom_m else DEFAULT_GEMINI_VISION_MODEL), gem_key)
     if key := source.get("OPENROUTER_API_KEY", "").strip():
         return VisionEndpoint("openrouter", fallback_override or DEFAULT_OPENROUTER_VISION_MODEL, _byom.DEFAULT_OPENROUTER_URL, key, "openai")
 
@@ -368,7 +372,7 @@ class VisualPlannerClient:
                         steps = _parse_visual_steps_json(raw_text, som_markers=som_markers)
                     except ValueError as parse_exc:
                         last_err = parse_exc
-                        if finish_reason == "MAX_TOKENS" and out_tokens < 2048:
+                        if finish_reason == "MAX_TOKENS" and out_tokens < token_tiers[-1]:
                             continue
                         break
                     return VisualPlanOutcome(step=steps[0], steps=steps, provider=ep.provider, model=active_model, latency_ms=(time.perf_counter() - t0) * 1000.0)

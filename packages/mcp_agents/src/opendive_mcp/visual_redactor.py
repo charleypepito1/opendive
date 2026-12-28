@@ -139,8 +139,16 @@ def parse_onnx_redaction_outputs(
         arr = np.asarray(raw, dtype=np.float32)
         if arr.size == 0:
             continue
-        # Segmentation probability mask: [1, 1, H, W] or [1, H, W] or [H, W]
-        if arr.ndim in (2, 3, 4) and min(arr.shape[-2:]) >= 16 and (arr.ndim == 2 or arr.shape[0] == 1) and (arr.ndim < 4 or arr.shape[1] == 1):
+        # Segmentation probability mask: [1, 1, H, W] or spatial [1, H, W] / [H, W] (never YOLO [1, 4+C, N] with N >> 4+C).
+        h_dim, w_dim = (arr.shape[-2], arr.shape[-1]) if arr.ndim >= 2 else (0, 0)
+        is_seg_mask = (
+            arr.ndim in (2, 3, 4)
+            and min(h_dim, w_dim) >= 16
+            and (arr.ndim == 2 or arr.shape[0] == 1)
+            and (arr.ndim < 4 or arr.shape[1] == 1)
+            and (arr.ndim == 4 or max(h_dim, w_dim) <= min(h_dim, w_dim) * 4)
+        )
+        if is_seg_mask:
             mask = np.squeeze(arr)
             if mask.ndim == 2:
                 ys, xs = np.where(mask >= confidence)

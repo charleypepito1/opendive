@@ -36,10 +36,12 @@ _HELP_VERSION_FLAGS: frozenset[str] = frozenset({"-h", "--help", "-v", "-V", "--
 _BLOCKED_FIND_FLAGS: frozenset[str] = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
 _BLOCKED_PATH_PARTS: frozenset[str] = frozenset({
     ".secrets", ".ssh", ".aws", ".gnupg", ".kube",
+    ".codex", ".claude", ".anthropic",
     "keychains", "cookies", "login data", "web data", "local state",
 })
 _BLOCKED_FILENAMES: frozenset[str] = frozenset({
-    ".env", "secrets.env", ".netrc", "id_rsa", "id_ed25519", "id_ecdsa", "credentials", "credentials.json",
+    ".env", "secrets.env", ".netrc", "id_rsa", "id_ed25519", "id_ecdsa",
+    "credentials", "credentials.json", "auth.json", "hosts.yml",
 })
 _BLOCKED_EXTS: frozenset[str] = frozenset({".pem", ".key", ".p12", ".pfx", ".kdbx", ".keychain", ".keychain-db"})
 _ACF_NAME_RE = re.compile(r'"name"\s+"([^"]+)"')
@@ -70,6 +72,8 @@ def is_sensitive_path(raw: str) -> bool:
         return True
     parts = [p.lower() for p in resolved.parts]
     if any(p in _BLOCKED_PATH_PARTS for p in parts):
+        return True
+    if any(parts[i] == ".config" and parts[i + 1] == "gh" for i in range(len(parts) - 1)):
         return True
     name = resolved.name.lower()
     return bool(name in _BLOCKED_FILENAMES or name.startswith(".env.") or resolved.suffix.lower() in _BLOCKED_EXTS)

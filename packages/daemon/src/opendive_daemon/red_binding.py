@@ -387,22 +387,7 @@ def execute_pending_direct_action(
                                 before_cap.image, after_cap.image,
                                 focus_xy=effective_xy, window_bounds=after_cap.window_bounds,
                             )
-                            retryable_input = vstep.action == "type" or (
-                                vstep.action == "press" and (vstep.text or "").strip().lower() in {"enter", "return"}
-                            )
-                            if not verif.changed and retryable_input:
-                                await asyncio.to_thread(_restore_target_app_focus_for_red, daemon.adapter, pending.probe.active_app)
-                                ok_v, msg_v = await asyncio.to_thread(
-                                    _ve._execute_visual_action, vstep,
-                                    logical_xy=effective_xy, end_xy=action.end_xy,
-                                    adapter=daemon.adapter, abort_check=abort_fn,
-                                )
-                                await asyncio.sleep(0.22)
-                                if (after_cap2 := await asyncio.to_thread(_cap_now)) is not None:
-                                    verif = _ver.verify_visual_transition(
-                                        before_cap.image, after_cap2.image,
-                                        focus_xy=effective_xy, window_bounds=after_cap2.window_bounds,
-                                    )
+                            # Never auto-retry a one-use RED action without fresh user approval.
                             log_diag(f"red_verify: act={vstep.action} changed={verif.changed} mad={verif.global_mad:.1f} roi={verif.roi_mad:.1f}")
                             if not verif.changed:
                                 ok_v = False

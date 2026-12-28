@@ -161,49 +161,91 @@ class MoonshineTranscriberWrapper:
 
     def set_keyterms(self, terms: Sequence[str]) -> None:
         """Sanitize (stripping commas) and dynamically push keyterms to Moonshine."""
-        cleaned = sanitize_keyterms(terms)
-        self._keyterms = cleaned
-        if hasattr(self._backend, "set_keyterms"):
-            self._backend.set_keyterms(cleaned)
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            import threading
+
+            lock = self._lock = threading.RLock()
+        with lock:
+            cleaned = sanitize_keyterms(terms)
+            self._keyterms = cleaned
+            if hasattr(self._backend, "set_keyterms"):
+                self._backend.set_keyterms(cleaned)
 
     def start(self) -> None:
-        if not self._stream_active and hasattr(self._backend, "start"):
-            self._backend.start()
-        self._stream_active = True
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            import threading
+
+            lock = self._lock = threading.RLock()
+        with lock:
+            if not self._stream_active and hasattr(self._backend, "start"):
+                self._backend.start()
+            self._stream_active = True
 
     def stop(self) -> None:
-        if self._stream_active and hasattr(self._backend, "stop"):
-            self._backend.stop()
-        self._stream_active = False
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            import threading
+
+            lock = self._lock = threading.RLock()
+        with lock:
+            if self._stream_active and hasattr(self._backend, "stop"):
+                self._backend.stop()
+            self._stream_active = False
 
     def add_audio(self, chunk: np.ndarray, sample_rate: int | None = None) -> None:
         """Stream float32 samples into ``Transcriber.add_audio(chunk, 16000)``."""
-        sr = self.sample_rate if sample_rate is None else sample_rate
-        if not self._stream_active:
-            self.start()
-        self._backend.add_audio(chunk_to_float32(chunk).tolist(), sr)
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            import threading
+
+            lock = self._lock = threading.RLock()
+        with lock:
+            sr = self.sample_rate if sample_rate is None else sample_rate
+            if not self._stream_active:
+                self.start()
+            self._backend.add_audio(chunk_to_float32(chunk).tolist(), sr)
 
     def get_partial_text(self) -> str:
         """Read current streaming partial transcript without stopping the active stream."""
-        if not self._stream_active or not hasattr(self._backend, "update_transcription"):
-            return ""
-        try:
-            transcript = self._backend.update_transcription()
-        except Exception:
-            return ""
-        return _extract_transcript_text(transcript)
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            import threading
+
+            lock = self._lock = threading.RLock()
+        with lock:
+            if not self._stream_active or not hasattr(self._backend, "update_transcription"):
+                return ""
+            try:
+                transcript = self._backend.update_transcription()
+            except Exception:
+                return ""
+            return _extract_transcript_text(transcript)
 
     def finalize_stream(self) -> tuple[str, float]:
         """Pull final transcript, stop the stream, and return ``(text, stt_ms)``."""
-        started = time.perf_counter()
-        transcript = self._backend.update_transcription()
-        self.stop()
-        return _extract_transcript_text(transcript), (time.perf_counter() - started) * 1000.0
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            import threading
+
+            lock = self._lock = threading.RLock()
+        with lock:
+            started = time.perf_counter()
+            transcript = self._backend.update_transcription()
+            self.stop()
+            return _extract_transcript_text(transcript), (time.perf_counter() - started) * 1000.0
 
     def close(self) -> None:
-        self.stop()
-        if hasattr(self._backend, "close"):
-            self._backend.close()
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            import threading
+
+            lock = self._lock = threading.RLock()
+        with lock:
+            self.stop()
+            if hasattr(self._backend, "close"):
+                self._backend.close()
 
 
 class OptionalWakeWordDetector:

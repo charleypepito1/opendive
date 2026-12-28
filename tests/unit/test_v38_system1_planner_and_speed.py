@@ -114,8 +114,8 @@ async def test_text_only_click_spotlighting_and_limits(snap: GBufferSnapshot) ->
     req, = seen
     assert req.method == "POST" and req.extensions["timeout"]["read"] == 2.5
     body = json.loads(req.content)
-    assert body["generationConfig"] == {"thinkingConfig": {"thinkingLevel": "minimal"},
-                                        "maxOutputTokens": 320, "responseMimeType": "application/json"}
+    assert body["generationConfig"] == {"thinkingConfig": {"thinkingLevel": "LOW"},
+                                        "maxOutputTokens": 640, "responseMimeType": "application/json"}
     part, = body["contents"][0]["parts"]
     assert list(part) == ["text"] and "inlineData" not in str(body) and "image_url" not in str(body)
     prompt = part["text"]

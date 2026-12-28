@@ -193,7 +193,9 @@ def handle_confirm_red(daemon: HeadlessDaemon, action_id: str, *, approved: bool
             probe.active_app, probe.active_window_title, probe.active_url = win.app_name, win_title, win.url
     except Exception:
         return reject("approval_target_unavailable")
-    decision = _rtr.check_plan_safety(plan, probe, daemon.config.safety, human_approved=True)
+    redactor_ready = bool(getattr(daemon.agent_loop, "visual_redactor_ready", False))
+    bf_cfg = _sg.blindfold_config_from_config(daemon.config, redactor_ready=redactor_ready)
+    decision = _rtr.check_plan_safety(plan, probe, daemon.config.safety, blindfold_cfg=bf_cfg, human_approved=True)
     digest = _approval_param_hash(plan.summary, pending.target_bounds, probe, pending.pending_action_json)
     if digest != pending.approval_param_hash or probe != pending.probe:
         return reject("approval_target_changed")
@@ -284,12 +286,15 @@ def run_live_agent_controlled(
     if not (res.status == "aborted" and superseded):
         evt_status: Literal["ok", "cancelled", "rejected", "error"] = "ok" if res.status in {"ok", "dry_run"} else ("cancelled" if res.status == "aborted" else ("rejected" if res.status == "blocked" else "error"))
         cowork = getattr(daemon, "active_cowork", None)
-        if cowork is not None and (cowork.user_region is not None or cowork.draft_only):
-            if evt_status == "ok":
+        if cowork is not None:
+            from opendive_daemon import session_triggers as _st_tr
+
+            if (cowork.user_region is not None or cowork.draft_only) and evt_status == "ok":
                 verified_detail = "Draft saved" if cowork.draft_only else "Done"
                 daemon._emit(ev.StatusUpdateEvent(phase="cowork_verified", detail=verified_detail))
+                _st_tr.clear_cowork(daemon, emit_end=False)
             else:
-                daemon._emit(ev.StatusUpdateEvent(phase="cowork_end", detail=""))
+                _st_tr.clear_cowork(daemon, emit_end=(cowork.user_region is not None or cowork.draft_only))
         daemon._emit(ev.ActionResultEvent(action_id=resolved_id, status=evt_status, message=res.message, tier=res.tier, latency_ms=max(0.0, total_ms), model_calls=res.model_calls))
         daemon.recent_actions.append(res.message)
     out_status: Literal["executed", "rejected", "aborted"] = "executed" if res.status in {"ok", "dry_run"} else ("aborted" if res.status == "aborted" else "rejected")
@@ -354,7 +359,9 @@ def dispatch_fastpath(
     router_ms = (time.perf_counter() - t_route) * 1000.0
     if plan.steps and all(step.kind == ActionKind.CANCEL for step in plan.steps):
         return daemon._finish_routing(status="aborted", reason="cancelled", utterance=cleaned, tier=plan.tier.value, stt_ms=stt_ms, router_ms=router_ms, started=started, stage="cancelled", plan=plan)
-    decision = _rtr.check_plan_safety(plan, probe, daemon.config.safety)
+    redactor_ready = bool(getattr(daemon.agent_loop, "visual_redactor_ready", False))
+    bf_cfg = _sg.blindfold_config_from_config(daemon.config, redactor_ready=redactor_ready)
+    decision = _rtr.check_plan_safety(plan, probe, daemon.config.safety, blindfold_cfg=bf_cfg)
     if decision.blocked_by_blindfold:
         return daemon._finish_routing(status="rejected", reason=decision.reason, utterance=cleaned, tier=plan.tier.value, stt_ms=stt_ms, router_ms=router_ms, started=started, stage="rejected", decision=decision, plan=plan)
     if decision.risk in {RiskTier.RED, RiskTier.YELLOW}:
@@ -369,7 +376,11 @@ def _pause_destructive_if_needed(
     if not destructive:
         return None
     red_plan = _dh.build_escalated_plan(cleaned, tier=ExecutionTier.TIER2, risk=RiskTier.RED, trigger_source=trigger_source, summary=f"Destructive command ({rule_name}): {cleaned}", requires_confirmation=True)
-    decision = _rtr.check_plan_safety(red_plan, probe, daemon.config.safety)
+    redactor_ready = bool(getattr(daemon.agent_loop, "visual_redactor_ready", False))
+    bf_cfg = _sg.blindfold_config_from_config(daemon.config, redactor_ready=redactor_ready)
+    decision = _rtr.check_plan_safety(red_plan, probe, daemon.config.safety, blindfold_cfg=bf_cfg)
+    if decision.blocked_by_blindfold:
+        return daemon._finish_routing(status="rejected", reason=decision.reason, utterance=cleaned, tier="system1", stt_ms=stt_ms, router_ms=router_ms, started=started, stage="rejected", decision=decision, plan=red_plan)
     return daemon._pause_for_confirmation(red_plan, decision, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
 
 def dispatch_whyline_query(daemon: HeadlessDaemon, cleaned: str, *, stt_ms: float, t_route: float, started: float) -> DispatchOutcome | None:
@@ -450,6 +461,9 @@ def _dispatch_via_systemone_client(
     explicit_trigger: bool, blindfolded: bool, stt_ms: float, t_route: float, started: float,
 ) -> DispatchOutcome:
     assert daemon.systemone_client is not None
+    if blindfolded:
+        router_ms = (time.perf_counter() - t_route) * 1000.0
+        return daemon._finish_routing(status="rejected", reason="sensitive_app_blindfold", utterance=cleaned, tier="system1", stt_ms=stt_ms, router_ms=router_ms, started=started, stage="rejected")
     try:
         outcome = daemon.systemone_client.route_sync(probe)
     except _rtr.SystemOneError as exc:
@@ -459,7 +473,11 @@ def _dispatch_via_systemone_client(
             return daemon._run_live_agent(cleaned, probe, tier=ExecutionTier.TIER2, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
         return daemon._finish_routing(status="rejected", reason=str(exc), utterance=cleaned, tier="system1", stt_ms=stt_ms, router_ms=router_ms, started=started, stage="error")
     router_ms = (time.perf_counter() - t_route) * 1000.0
-    decision = _rtr.evaluate_systemone(outcome.result, probe, outcome.thresholds, daemon.config.safety)
+    redactor_ready = bool(getattr(daemon.agent_loop, "visual_redactor_ready", False))
+    bf_cfg = _sg.blindfold_config_from_config(daemon.config, redactor_ready=redactor_ready)
+    decision = _rtr.evaluate_systemone(outcome.result, probe, outcome.thresholds, daemon.config.safety, blindfold_cfg=bf_cfg)
+    if decision.blocked_by_blindfold:
+        return daemon._finish_routing(status="rejected", reason=decision.reason, utterance=cleaned, tier="system1", stt_ms=stt_ms, router_ms=router_ms, started=started, stage="rejected", decision=decision)
     if decision.risk == RiskTier.RED:
         red_plan = _dh.build_escalated_plan(cleaned, tier=decision.escalation_tier or ExecutionTier.TIER2, risk=RiskTier.RED, trigger_source=trigger_source, summary=f"Destructive action: {cleaned}", requires_confirmation=True)
         return daemon._pause_for_confirmation(red_plan, decision, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)

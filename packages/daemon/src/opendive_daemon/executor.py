@@ -19,10 +19,11 @@ from opendive_os import (
     WindowCommand,
     get_os_adapter,
 )
-from opendive_protocol.actions import ActionKind, ActionPlan, MacrosFile, PlannedStep
+from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe, MacrosFile, PlannedStep
 from opendive_protocol.config import OpenDiveConfig, load_config, load_macros
-from opendive_protocol.events import OverlayHighlightEvent, ScreenRect, TriggerSource
+from opendive_protocol.events import OverlayHighlightEvent, RiskTier, ScreenRect, TriggerSource
 from opendive_router import (
+    check_plan_safety,
     looks_like_app_launch,
     match_fastpath,
     should_escalate,
@@ -412,6 +413,20 @@ def run_exec(
 
     if not dry_run and resolved_adapter is None:
         resolved_adapter = get_os_adapter()
+
+    if not dry_run:
+        probe = ContextProbe(utterance=utterance, trigger_source=TriggerSource.CLI)
+        if resolved_adapter is not None:
+            with contextlib.suppress(Exception):
+                win = resolved_adapter.get_active_window()
+                probe = ContextProbe(utterance=utterance, trigger_source=TriggerSource.CLI, active_app=win.app_name, active_window_title=win.window_title, active_url=win.url)
+        decision = check_plan_safety(plan, probe, config.safety)
+        if decision.blocked_by_blindfold or decision.risk == RiskTier.RED or not decision.accepted:
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+            msg = f"Blocked by safety policy: {decision.reason}"
+            if as_json:
+                return EXIT_ERROR, json.dumps({"status": "rejected", "reason": decision.reason, "message": msg, "elapsed_ms": elapsed_ms})
+            return EXIT_ERROR, msg
 
     result = execute_plan(plan, resolved_adapter, dry_run=dry_run, on_event=on_event, emit=emit)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)

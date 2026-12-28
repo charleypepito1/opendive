@@ -25,17 +25,19 @@ function buildTriggerPayload(reason, tab, pageState) {
   const ps = pageState && typeof pageState === "object" ? pageState : {};
   const t = tab && typeof tab === "object" ? tab : {};
   const isIncognito = Boolean(t.incognito ?? ps.is_incognito ?? false);
-  const url = isIncognito ? "" : String(t.url || ps.url || "");
+  const bf = globalThis.OpenDiveDomPin?.checkTabBlindfold?.(t);
+  const redact = isIncognito || Boolean(bf?.blocked);
+  const url = redact ? "" : String(t.url || ps.url || "");
   return {
     type: "browser_state_trigger",
     reason: String(reason || "nav"),
     tab_id: Number.isInteger(t.id) ? t.id : (Number.isInteger(ps.tab_id) ? ps.tab_id : null),
-    etld_plus_1: isIncognito ? "" : extractEtldPlusOne(url),
+    etld_plus_1: redact ? "" : extractEtldPlusOne(url),
     is_incognito: isIncognito,
-    active_element_editable: isIncognito ? false : Boolean(ps.active_element_editable),
-    has_password_field: isIncognito ? false : Boolean(ps.has_password_field),
+    active_element_editable: redact ? false : Boolean(ps.active_element_editable),
+    has_password_field: redact ? Boolean(bf?.blocked) : Boolean(ps.has_password_field),
     url,
-    title: isIncognito ? "" : String(t.title || ps.title || ""),
+    title: redact ? "" : String(t.title || ps.title || ""),
   };
 }
 
@@ -82,7 +84,8 @@ function attachStateTriggerListeners(chromeApi, emitFn) {
   if (!chromeApi || typeof emitFn !== "function") return { attached: false };
   const probeAndEmit = (reason, tab) => {
     if (!tab || typeof tab !== "object") return;
-    if (tab.incognito) { emitFn(buildTriggerPayload(reason, tab, { active_element_editable: false, has_password_field: false })); return; }
+    const bf = globalThis.OpenDiveDomPin?.checkTabBlindfold?.(tab);
+    if (tab.incognito || bf?.blocked) { emitFn(buildTriggerPayload(reason, tab, { active_element_editable: false, has_password_field: Boolean(bf?.blocked) })); return; }
     if (chromeApi.scripting?.executeScript && Number.isInteger(tab.id) && /^https?:\/\//i.test(String(tab.url || ""))) {
       Promise.resolve(chromeApi.scripting.executeScript({ target: { tabId: tab.id }, func: inspectPageFocusInPage }))
         .then((rows) => emitFn(buildTriggerPayload(reason, tab, rows?.[0]?.result || null)))

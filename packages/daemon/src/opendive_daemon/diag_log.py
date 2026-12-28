@@ -103,7 +103,13 @@ def redact_diag_line(line: str) -> str:
 
 
 def default_daemon_log_path() -> Path:
-    """Return ``~/.config/opendive/daemon.log`` alongside ``config.toml``."""
+    """Return isolated daemon log path respecting ``OPENDIVE_CACHE_DIR`` / ``XDG_CONFIG_HOME``."""
+    import os
+
+    if cache := os.environ.get("OPENDIVE_CACHE_DIR", "").strip():
+        return Path(cache).expanduser() / "daemon.log"
+    if xdg := os.environ.get("XDG_CONFIG_HOME", "").strip():
+        return Path(xdg).expanduser() / "opendive" / "daemon.log"
     return Path.home() / ".config" / "opendive" / "daemon.log"
 
 

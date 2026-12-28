@@ -40,6 +40,10 @@ def _normalize_step_payload(item: dict[str, Any]) -> dict[str, Any]:
         out["is_destructive_ui"] = False
     if "memo" in out and out["memo"] is None:
         out["memo"] = ""
+    if "state_summary" in out and out["state_summary"] is None:
+        out["state_summary"] = ""
+    if "next_obs" in out and out["next_obs"] is None:
+        out["next_obs"] = "auto"
     if "plan" in out:
         if out["plan"] is None:
             out["plan"] = []

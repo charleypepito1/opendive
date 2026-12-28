@@ -361,6 +361,8 @@ class AppleSpeechTranscriber:
                 proc.wait(timeout=0.3)
             with contextlib.suppress(OSError):
                 proc.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                proc.wait(timeout=0.5)
 
     def close(self) -> None:
         self._reset_stream()

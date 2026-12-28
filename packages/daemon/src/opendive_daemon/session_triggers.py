@@ -352,6 +352,17 @@ def _format_cowork_label(plan: CoWorkPlan) -> str:
     return raw[:51].rstrip() + "..." if len(raw) > 54 else raw[0].upper() + raw[1:]
 
 
+def clear_cowork(daemon: HeadlessDaemon, *, emit_end: bool = True) -> None:
+    """Clear active Co-Work state and restore full-screen MouseGuard protection."""
+    had_cowork = daemon.active_cowork is not None
+    daemon.active_cowork = None
+    if daemon.input_guard is not None:
+        daemon.input_guard.set_ignored_zone(None)
+        daemon.input_guard.set_corner_only_mode(False)
+    if had_cowork and emit_end:
+        daemon._emit(ev.StatusUpdateEvent(phase="cowork_end", detail=""))
+
+
 def _apply_cowork_plan(daemon: HeadlessDaemon, plan: CoWorkPlan) -> None:
     for rule in plan.watch_rules:
         daemon.watch_rules.register(rule)
@@ -391,13 +402,7 @@ def handle_watch_rule_precheck(
 
     if _CLEAR_TRIGGERS_RE.match(raw):
         removed = daemon.watch_rules.clear()
-        had_cowork = daemon.active_cowork is not None
-        daemon.active_cowork = None
-        if had_cowork:
-            daemon._emit(ev.StatusUpdateEvent(phase="cowork_end", detail=""))
-        if daemon.input_guard is not None:
-            daemon.input_guard.set_ignored_zone(None)
-            daemon.input_guard.set_corner_only_mode(False)
+        clear_cowork(daemon, emit_end=True)
         msg = f"Cleared {removed} session trigger(s)" if removed else "No active session triggers"
         daemon._emit(ev.ActionResultEvent(action_id=f"trig-{int(time.time() * 1000)}", status="ok", message=msg, tier=ExecutionTier.TIER0, latency_ms=max(0.0, stt_ms)))
         return DispatchOutcome(status="executed", state=daemon.fsm.state, tier="watch_rule", message=msg)

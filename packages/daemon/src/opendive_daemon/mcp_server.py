@@ -257,6 +257,8 @@ class OpenDiveMcpServer:
         if name == "opendive_decide":
             utterance = str(args["utterance"])
             probe = self._probe(utterance)
+            if loop is not None and (blocked := loop._check_privacy_gates(probe)) is not None:
+                return {"error": blocked, "blocked": True}
             if self.daemon.systemone_client is not None:
                 outcome = await self.daemon.systemone_client.route(probe)
                 res = outcome.result
@@ -303,6 +305,10 @@ class OpenDiveMcpServer:
             blocked = loop._check_privacy_gates(probe)
             if blocked is not None:
                 return {"error": blocked, "blocked": True}
+            if action == "navigate" and text:
+                nav_blocked = loop._check_privacy_gates(ContextProbe(utterance=str(text), active_url=str(text)))
+                if nav_blocked is not None:
+                    return {"error": nav_blocked, "blocked": True}
             if mode == ExecutionMode.DRY_RUN:
                 return {"ok": True, "dry_run": True, "message": f"[dry-run] Would {action} {target_ref or ''}".strip()}
             obs = await loop.observe(probe)

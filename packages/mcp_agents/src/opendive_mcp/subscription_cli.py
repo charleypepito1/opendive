@@ -152,21 +152,41 @@ async def run_claude_cli_prompt(
         else:
             cmd.extend(["--tools", ""])
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        spawn_kw: dict[str, Any] = {
+            "stdin": asyncio.subprocess.PIPE,
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.PIPE,
+        }
+        if sys.platform == "win32":
+            spawn_kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+        else:
+            spawn_kw["start_new_session"] = True
+        proc = await asyncio.create_subprocess_exec(*cmd, **spawn_kw)
+
+        async def _kill_reap() -> None:
+            if proc.returncode is not None:
+                return
+            with contextlib.suppress(ProcessLookupError, OSError):
+                if sys.platform == "win32":
+                    proc.kill()
+                else:
+                    import signal
+
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+
         try:
             stdout_b, stderr_b = await asyncio.wait_for(
                 proc.communicate(effective_prompt.encode("utf-8")),
                 timeout=timeout_s,
             )
         except TimeoutError as exc:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
+            await _kill_reap()
             raise RuntimeError(f"Claude Code CLI timed out after {timeout_s:.0f}s") from exc
+        except asyncio.CancelledError:
+            await _kill_reap()
+            raise
 
         out_text = stdout_b.decode("utf-8", errors="replace").strip()
         if proc.returncode != 0 or not out_text:

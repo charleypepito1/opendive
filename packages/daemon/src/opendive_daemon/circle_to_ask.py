@@ -189,6 +189,21 @@ async def handle_circle_ask(
         if emit is not None:
             emit(blocked_ans)
         return blocked_ans
+    if cfg.scoped_app:
+        from opendive_router.safety_gate import check_scoped_app
+
+        scope_ok, scope_reason = check_scoped_app(probe, cfg)
+        if not scope_ok:
+            scoped_ans = ev.QaAnswerEvent(
+                query=event.question,
+                answer=f"Circle-to-Ask is scoped to {cfg.scoped_app} ({scope_reason}).",
+                source="general",
+                speaking_tts=False,
+                citations=[],
+            )
+            if emit is not None:
+                emit(scoped_ans)
+            return scoped_ans
 
     question = (event.question or _DEFAULT_CIRCLE_QUESTION).strip() or _DEFAULT_CIRCLE_QUESTION
     system_prompt, prompt = _build_circle_prompts(question)
@@ -298,6 +313,35 @@ async def handle_circle_ask(
     return final_ans
 
 
+def _resolve_circle_probe(adapter: Any | None, question: str, fallback: ContextProbe | None = None) -> ContextProbe:
+    """Poll the live foreground window, restoring non-HUD focus if OpenDive's overlay is frontmost."""
+    if adapter is not None:
+        try:
+            win = adapter.get_active_window()
+            if "opendive" in (getattr(win, "app_name", "") or "").lower():
+                from opendive_os.native_actions import restore_non_hud_focus
+
+                preferred = fallback.active_app if fallback is not None else ""
+                if restore_non_hud_focus(preferred_app=preferred or None):
+                    win = adapter.get_active_window()
+            return ContextProbe(
+                utterance=question,
+                active_app=getattr(win, "app_name", "") or "",
+                active_window_title=getattr(win, "window_title", "") or "",
+                active_url=getattr(win, "url", None),
+            )
+        except Exception:
+            pass
+    if fallback is not None:
+        return ContextProbe(
+            utterance=question,
+            active_app=fallback.active_app,
+            active_window_title=fallback.active_window_title,
+            active_url=fallback.active_url,
+        )
+    return ContextProbe(utterance=question)
+
+
 def run_circle_ask_from_voice(
     loop: asyncio.AbstractEventLoop,
     selection: PendingCircleSelection,
@@ -306,18 +350,13 @@ def run_circle_ask_from_voice(
     config: OpenDiveConfig | None = None,
     qa_engine: ScreenQaEngine | None = None,
     win_native_rpc: Any | None = None,
+    adapter: Any | None = None,
     screen_size: tuple[float, float] | None = None,
     emit: Callable[[ev.ServerEvent], Any] | None = None,
     capture_delay_s: float = 0.06,
 ) -> None:
     """Schedule ``handle_circle_ask`` for a spoken question after giving the overlay a beat to hide."""
     clean_q = (question or _DEFAULT_CIRCLE_QUESTION).strip() or _DEFAULT_CIRCLE_QUESTION
-    probe = ContextProbe(
-        utterance=clean_q,
-        active_app=selection.probe.active_app,
-        active_window_title=selection.probe.active_window_title,
-        active_url=selection.probe.active_url,
-    )
     event = ev.CircleAskEvent(bounds=selection.bounds, question=clean_q, mode="submit")
 
     async def _run() -> None:
@@ -326,9 +365,10 @@ def run_circle_ask_from_voice(
             emit(ev.StatusUpdateEvent(phase="thinking", detail="Inspecting selection..."))
         if capture_delay_s > 0:
             await asyncio.sleep(capture_delay_s)
+        live_probe = _resolve_circle_probe(adapter, clean_q, fallback=selection.probe)
         await handle_circle_ask(
             event,
-            probe=probe,
+            probe=live_probe,
             config=config,
             safety_cfg=config.safety if config is not None else None,
             qa_engine=qa_engine,
@@ -353,13 +393,7 @@ async def handle_circle_ask_client_event(
     broadcast_runtime_settings: Callable[[], Any],
 ) -> None:
     """Dispatch Circle-to-Ask ``listen``, ``cancel``, or ``submit`` client events."""
-    win = daemon.adapter.get_active_window() if getattr(daemon, "adapter", None) is not None else None
-    probe = ContextProbe(
-        utterance=event.question,
-        active_app=win.app_name if win is not None else "",
-        active_window_title=win.window_title if win is not None else "",
-        active_url=win.url if win is not None else "",
-    )
+    probe = _resolve_circle_probe(getattr(daemon, "adapter", None), event.question)
     if event.mode == "listen":
         coordinator.start_listen(event.bounds, probe)
         if audio_runner is not None:
@@ -420,6 +454,7 @@ def build_circle_voice_interceptor(
             config=config,
             qa_engine=qa_engine,
             win_native_rpc=win_native_rpc,
+            adapter=getattr(daemon, "adapter", None),
             screen_size=screen_size_fn(),
             emit=emit,
         )

@@ -252,7 +252,8 @@ function clickInteractiveInPage(query, expectedFp, ref, opts = {}) {
 
   const checkFp = (el) => {
     if (!expectedFp || typeof expectedFp !== "object") return null;
-    const actual = { tag: tagOf(el), role: norm(attr(el, "role"), 40).toLowerCase(), id: norm(el.id, 80), name: norm(attr(el, "name"), 80), text: norm(el.innerText ?? el.textContent, 80), ariaLabel: norm(attr(el, "aria-label"), 80) };
+    const tag = tagOf(el), ariaLabel = norm(attr(el, "aria-label"), 80), text = norm(el.innerText ?? el.textContent, 80) || ariaLabel || norm(attr(el, "title") || attr(el, "placeholder") || attr(el, "name") || tag, 80);
+    const actual = { tag, role: norm(attr(el, "role"), 40).toLowerCase(), id: norm(el.id, 80), name: norm(attr(el, "name"), 80), text, ariaLabel };
     for (const k of ["tag", "role", "id", "name", "text", "ariaLabel"]) {
       if (expectedFp[k] && actual[k] !== String(expectedFp[k])) return { ok: false, clicked: false, errorCode: "target_stale", error: "element_fingerprint_mismatch", detail: `element_fingerprint_mismatch:${k}` };
     }

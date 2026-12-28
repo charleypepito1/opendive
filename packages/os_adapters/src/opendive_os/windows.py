@@ -79,7 +79,8 @@ class PycawBackend(Protocol):
 
 
 def _default_runner(argv: Sequence[str], *, input_text: str | None = None, timeout: float = 5.0) -> CommandResult:
-    proc = subprocess.run(list(argv), input=input_text, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
+    extra: dict[str, Any] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)} if os.name == "nt" else {}
+    proc = subprocess.run(list(argv), input=input_text, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False, **extra)
     return CommandResult(returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
 
 
@@ -128,7 +129,20 @@ class _LazyWin32Backend:
         windll = getattr(ctypes, "windll", None)
         if windll is None:
             raise RuntimeError("Win32 user32 API is only available on Windows")
-        return windll.user32
+        u = windll.user32
+        if not getattr(self, "_user32_configured", False):
+            # Bind 64-bit HWND signatures so handles >= 0x80000000 never truncate to signed c_int.
+            u.GetForegroundWindow.restype = ctypes.c_void_p
+            u.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+            u.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+            u.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+            u.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            u.IsZoomed.argtypes = [ctypes.c_void_p]
+            u.IsIconic.argtypes = [ctypes.c_void_p]
+            u.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+            u.MoveWindow.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_bool]
+            self._user32_configured = True
+        return u
 
     def get_foreground_window(self) -> int:
         return int(self._user32().GetForegroundWindow())
@@ -391,7 +405,9 @@ class WindowsAdapter:
                 if res.returncode == 0:
                     return AdapterResult(ok=True, message=f"Volume {command.value} via nircmd", data={"backend": "nircmd", "level": clamped})
         vk_char = _PS_VOL_SENDKEYS.get(command)
-        ps_cmd = f"(New-Object -ComObject WScript.Shell).SendKeys([char]{vk_char})" if vk_char is not None else f"Write-Output 'set_volume:{clamped or 0}'"
+        if vk_char is None:
+            return AdapterResult(ok=False, code="volume_set_unavailable", message="Absolute volume SET requires pycaw or nircmd on Windows")
+        ps_cmd = f"(New-Object -ComObject WScript.Shell).SendKeys([char]{vk_char})"
         return self._run_pwsh_action("volume_control", "volume_failed", ps_cmd, f"Volume {command.value} via PowerShell", extra={"level": clamped})
 
     def window_manage(self, command: WindowCommand, target: str | None = None) -> AdapterResult:

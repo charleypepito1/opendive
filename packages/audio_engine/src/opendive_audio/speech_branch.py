@@ -331,7 +331,8 @@ class SpeechBranch:
                     self._speech_active = True
                     self._silence_chunks = 0
                     self._active_chunks += 1
-                    self._speech_chunks.append(stt_f32)
+                    if len(self._speech_chunks) < 1875:
+                        self._speech_chunks.append(stt_f32)
                     if self.transcriber is not None:
                         self.transcriber.add_audio(stt_f32, self.audio_cfg.sample_rate)
                     noise_escaped = (
@@ -354,7 +355,8 @@ class SpeechBranch:
 
                 self._silence_chunks += 1
                 self._active_chunks += 1
-                self._speech_chunks.append(stt_f32)
+                if len(self._speech_chunks) < 1875:
+                    self._speech_chunks.append(stt_f32)
                 if self.transcriber is not None:
                     self.transcriber.add_audio(stt_f32, self.audio_cfg.sample_rate)
                 if self._active_chunks % self.partial_interval_chunks == 0:

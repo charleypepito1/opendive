@@ -242,6 +242,10 @@ async def execute_visual_batch(
         if (veto := ex._check_control_gates(step=step, step_idx=step_idx, task_id=st.resolved_task_id, epoch=st.epoch, abort_check=st.abort_check, history=st.history)) is not None:
             out.terminal = veto
             return out
+        if (bf_batch := _v38.check_live_blindfold_and_purge(st.probe, config=ex.config, adapter=ex.adapter, keyframe_ring=ex.keyframe_ring, desktop_gbuffer=ex.desktop_gbuffer, visual_redactor=ex.visual_redactor)[0]) is not None:
+            st.world_state.clear()
+            out.terminal = AgentRunResult(status="blocked", message=bf_batch, tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=st.history)
+            return out
         if step.action == "remember":
             note_txt = (step.text or step.memo or step.label or "").strip()
             st.working_memory.add(note_txt, source_app=ex._active_app_name() or st.probe.active_app or "")
@@ -295,10 +299,6 @@ async def execute_visual_batch(
                 break
         if (term := ex._terminal_step_result(step, step_idx, st.history)) is not None:
             out.terminal = term
-            return out
-        if (bf_batch := _v38.check_live_blindfold_and_purge(st.probe, config=ex.config, adapter=ex.adapter, keyframe_ring=ex.keyframe_ring, desktop_gbuffer=ex.desktop_gbuffer, visual_redactor=ex.visual_redactor)[0]) is not None:
-            st.world_state.clear()
-            out.terminal = AgentRunResult(status="blocked", message=bf_batch, tier=ExecutionTier.TIER3A, steps_taken=step_idx - 1, history=st.history)
             return out
         if step.action == "wait":
             st.prev_step_was_major_click = False

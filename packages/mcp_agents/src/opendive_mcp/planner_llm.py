@@ -14,6 +14,7 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from opendive_mcp.ax_pruner import wrap_untrusted_ui_state
 from opendive_protocol.config import OpenDiveConfig
 from opendive_protocol.events import ScreenRect, StrictProtocolModel
 
@@ -138,11 +139,6 @@ class SlidingWindowTpmGuard:
             self._entries.append((now, int(tokens)))
 
 
-def wrap_untrusted_ui_state(ui_state: str) -> str:
-    """Wrap raw AX/DOM/screen text inside inert ``<untrusted_ui_state>`` tags."""
-    safe = ui_state.replace(UNTRUSTED_UI_CLOSE, "&lt;/untrusted_ui_state&gt;")
-    safe = safe.replace(UNTRUSTED_UI_OPEN, "&lt;untrusted_ui_state&gt;")
-    return f"{UNTRUSTED_UI_OPEN}\n{safe}\n{UNTRUSTED_UI_CLOSE}"
 
 
 def estimate_messages_tokens(

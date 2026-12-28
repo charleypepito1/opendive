@@ -71,7 +71,7 @@ def test_gemini_helium_single_and_multiframe_payloads() -> None:
     assert parts[1]["mediaResolution"] == {"level": "MEDIA_RESOLUTION_LOW"}
     assert parts[3]["mediaResolution"] == {"level": "MEDIA_RESOLUTION_LOW"}
     assert parts[5]["mediaResolution"] == {"level": "MEDIA_RESOLUTION_MEDIUM"}
-    assert multi["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
+    assert multi["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
     assert "temperature" not in multi["generationConfig"]
 
 
