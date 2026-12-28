@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (defaults to current git tag or v1.1.1)"
+        description: "Release tag to build and publish (e.g. v1.1.2; defaults to latest git tag)"
         required: false
         default: ""
 
@@ -99,7 +99,11 @@ jobs:
           (cd release-assets && sha256sum OpenDive-* > SHA256SUMS.txt)
           TAG="${GITHUB_REF_NAME}"
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-            TAG="${INPUT_TAG:-v1.1.1}"
+            TAG="${INPUT_TAG:-$(git describe --tags --abbrev=0 2>/dev/null || true)}"
+          fi
+          if [[ -z "$TAG" ]]; then
+            echo "Error: Release tag could not be resolved; pass inputs.tag on workflow_dispatch." >&2
+            exit 1
           fi
           python3 - "$TAG" "${GITHUB_REPOSITORY}" <<'PY'
           import datetime, json, pathlib, sys
@@ -136,47 +140,49 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
-            TAG="${INPUT_TAG:-v1.1.1}"
+            TAG="${INPUT_TAG:-$(git describe --tags --abbrev=0 2>/dev/null || true)}"
           fi
-          cat <<'EOF' > release_notes.md
-          ## OpenDive Standalone Desktop Release
+          if [[ -z "$TAG" ]]; then
+            echo "Error: Release tag could not be resolved; pass inputs.tag on workflow_dispatch." >&2
+            exit 1
+          fi
+          cat <<EOF > release_notes.md
+          ## OpenDive Standalone Desktop Release (${TAG})
 
           Voice-first desktop computer use (Apache-2.0) built and benchmarked on a base 2020 Mac M1 (8 GB RAM, 0 external GPUs). Newer Apple Silicon (M2/M3/M4) and Windows/Linux RTX PCs run even faster.
 
-          ### Highlights in v1.1.1
-          - **Streaming SSE Action Execution (`32.5%` faster TTFA):** Multi-step Gemini Helium plans stream over SSE and fire Step 1 the millisecond its JSON closes (`2,193 ms` vs `3,247 ms` batch wait, `1,054 ms` saved on a 4-step benchmark), with instant stream cancellation on RED approval gates or Blindfold.
-          - **Learn-Once `$0` Deterministic Replay (`0.39 ms` dispatch, `0` LLM calls):** Verified multi-step workflows across native desktop apps and browsers compile locally with parameterized slots and live Vision self-healing if UI changes.
-          - **Split-Screen Co-Work & Voice Triggers:** Pin OpenDive to draft replies on one half of your screen while you work or play Wordle on the other, with non-overlapping 50/50 crops, zero focus stealing, and spoiler-free custom voice triggers (such as `"clue"`).
-          - **Refreshed Website & Real Product Showcase:** Interactive command demos paired with real Tauri v2 desktop screenshots and live M1 8 GB benchmarks at [charleypepito1.github.io/opendive](https://charleypepito1.github.io/opendive/).
+          ### Highlights in ${TAG}
+          - See [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/CHANGELOG.md) for the full list of changes in \`${TAG}\`.
+          - **Streaming SSE Action Execution**, **Learn-Once \`$0\` Deterministic Replay**, **Split-Screen Co-Work & Voice Triggers**, and **Spotlight Circle-to-Ask** included out of the box.
 
           ### Downloads
-          - **macOS (Apple Silicon):** `OpenDive-macos-arm64.dmg` (drag to Applications) or `OpenDive-macos-arm64.app.tar.gz`
-          - **Windows (x64):** `OpenDive-windows-x64-setup.exe` (installer) or `OpenDive-windows-x64.zip` (portable)
-          - **Linux (x64):** `OpenDive-linux-x64.deb` (Debian/Ubuntu) or `OpenDive-linux-x64.tar.gz` (portable)
-          - **Turbo Browser Extension (optional):** `OpenDive-browser-extension.zip` (unzip & Load Unpacked in Brave/Chrome)
-          - **Checksums:** `SHA256SUMS.txt`
+          - **macOS (Apple Silicon):** \`OpenDive-macos-arm64.dmg\` (drag to Applications) or \`OpenDive-macos-arm64.app.tar.gz\`
+          - **Windows (x64):** \`OpenDive-windows-x64-setup.exe\` (installer) or \`OpenDive-windows-x64.zip\` (portable)
+          - **Linux (x64):** \`OpenDive-linux-x64.deb\` (Debian/Ubuntu) or \`OpenDive-linux-x64.tar.gz\` (portable)
+          - **Turbo Browser Extension (optional):** \`OpenDive-browser-extension.zip\` (unzip & Load Unpacked in Brave/Chrome)
+          - **Checksums:** \`SHA256SUMS.txt\`
 
           ### One-Line Verified Installers
-          ```bash
+          \`\`\`bash
           # macOS / Linux (verifies SHA-256 automatically)
           curl -fsSL https://raw.githubusercontent.com/charleypepito1/opendive/main/scripts/install.sh | bash
-          ```
-          ```powershell
+          \`\`\`
+          \`\`\`powershell
           # Windows PowerShell (verifies SHA-256 automatically)
           irm https://raw.githubusercontent.com/charleypepito1/opendive/main/scripts/install.ps1 | iex
-          ```
+          \`\`\`
 
           ### Code Signing & Verification Note
           OpenDive community releases are currently **unsigned / ad-hoc signed** open-source builds (no paid Apple Developer ID / Authenticode EV certificate yet).
-          - **Verify checksums first:** `shasum -a 256 -c SHA256SUMS.txt` (macOS/Linux) or `Get-FileHash <file> -Algorithm SHA256` (Windows).
-          - **macOS Gatekeeper:** After dragging `OpenDive.app` to `/Applications`, clear quarantine once:
-            ```bash
+          - **Verify checksums first:** \`shasum -a 256 -c SHA256SUMS.txt\` (macOS/Linux) or \`Get-FileHash <file> -Algorithm SHA256\` (Windows).
+          - **macOS Gatekeeper:** After dragging \`OpenDive.app\` to \`/Applications\`, clear quarantine once:
+            \`\`\`bash
             xattr -dr com.apple.quarantine /Applications/OpenDive.app
-            ```
+            \`\`\`
           - **Windows SmartScreen:** Click **More info** -> **Run anyway**.
 
           ### SHA-256 Checksums
-          ```text
+          \`\`\`text
           EOF
           cat release-assets/SHA256SUMS.txt >> release_notes.md
           echo '```' >> release_notes.md

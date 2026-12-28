@@ -42,8 +42,16 @@ try {
 
     if ($Portable) {
         $Dest = Join-Path $env:LOCALAPPDATA "OpenDive"
+        $StageDir = Join-Path $TmpDir "stage"
+        Expand-Archive -Path $AssetPath -DestinationPath $StageDir -Force
+        $StagedApp = Join-Path $StageDir "OpenDive"
+        if (-not (Test-Path (Join-Path $StagedApp "OpenDive.exe"))) {
+            throw "Extracted archive did not contain OpenDive\OpenDive.exe."
+        }
+        Get-Process -Name "OpenDive","opendive-overlay" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 400
         if (Test-Path $Dest) { Remove-Item -Recurse -Force $Dest }
-        Expand-Archive -Path $AssetPath -DestinationPath $env:LOCALAPPDATA -Force
+        Move-Item -Path $StagedApp -Destination $Dest -Force
         Write-Host "[opendive] Extracted portable OpenDive to $Dest"
         Write-Host "[opendive] Launching OpenDive.exe..."
         Start-Process -FilePath (Join-Path $Dest "OpenDive.exe")

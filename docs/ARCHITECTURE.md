@@ -13,7 +13,7 @@ OpenDive is organized as a Python 3.12+ `uv` workspace plus a Rust/Tauri v2 desk
 | `packages/shared_protocol/` | `opendive_protocol` | Single source of truth for frozen Pydantic v2 contracts (`extra="forbid"`): `events.py` (WS v1.0), `systemone.py` (`/v1/systemone` request/response normalizer), `actions.py` (`ActionPlan`, `MacrosFile`, `ContextProbe`, `SensitiveBlindfoldConfig`), `config.py` (`OpenDiveConfig`, hardware profiles), and `export_schema.py` (`make schema`). |
 | `packages/os_adapters/` | `opendive_os` | Cross-platform OS control abstraction (`base.py`) with concrete adapters for `macos.py` (CoreServices/AppleScript/Quartz), `windows.py` (Win32/UIA/`pycaw`/UIPI guard), `linux.py` (`$XDG_SESSION_TYPE` Wayland-first + X11 cascade), and `app_index.py` (`rapidfuzz` installed-app resolver). |
 | `packages/audio_engine/` | `opendive_audio` | Local CPU full-duplex perception (`<= 750 MiB` RSS; `~597 MiB` steady): `duplex_stream.py` (`sounddevice` + Bluetooth HFP guard + CoreAudio watchdog), `aec_bridge.py` (split `pywebrtc-audio` AEC3), `clap_detector.py` (DSP + 1D YAMNet FSM), `speech_branch.py`, `smart_turn.py` (pure-NumPy Slaney log-mel + int8 ONNX), `moonshine_stt.py` (`.ort` streaming STT + optional user `.onnx` wake word), and `feedback.py` (resident earcons + lazy zero-GPL Kokoro-82M `int8` ONNX TTS). |
-| `packages/router_safety/` | `opendive_router` | `tier0_fastpath.py` + `parametric_fastpath.py` (`< 5 ms` offline matcher), `systemone_client.py` (multi-provider async `/v1/systemone` client with ordered failover), `safety_gate.py` (code-owned confidence+margin gate, blindfold, deterministic Green/Yellow/Red overrides), and `state_machine.py` (6-state Daemon FSM). |
+| `packages/router_safety/` | `opendive_router` | `tier0_fastpath.py` + `parametric_fastpath.py` (`< 5 ms` offline matcher), `systemone_client.py` (multi-provider async `/v1/systemone` client with ordered failover), `safety_gate.py` (code-owned confidence+margin gate, blindfold, deterministic Green/Yellow/Red overrides), and `state_machine.py` (7-state Daemon FSM including `HELD`). |
 | `packages/mcp_agents/` | `opendive_mcp` | Persistent stdio JSON-RPC 2.0 subprocess supervisor (`supervisor.py`, `start_new_session=True`, stdin-EOF `os.killpg`), hardened `ocu_client.py` (`ocu mcp`), hardened `playwright_client.py` (`@playwright/mcp --no-webmcp`), `ax_pruner.py` (`<= 1,500` tok + `<untrusted_ui_state>` escaping), `planner_llm.py`, `vision_tier3.py`, `qa_steer.py`, and `mouse_guard.py`. |
 | `packages/daemon/` | `opendive_daemon` | `cli.py` (`opendive exec`, `run`, `doctor`, `calibrate-clap`, `calibrate-router`), `headless.py` & `runner.py` (orchestrator wiring), `ws_server.py` (authenticated `127.0.0.1` WS + `StdinEofWatcher`), `doctor.py` (preflight diagnostics), and `telemetry.py` (JSONL latency/RSS recorder). |
 | `apps/overlay-tauri/` | `opendive-overlay` | Two-window Tauri v2 shell (`src-tauri/src/{lib,panel_macos,sidecar,tray}.rs`) + zero-build-drift HTML/CSS/JS frontend (`ui/`) + 8-state standalone `ui/mock_player.html` validated against `schemas/ws_events.schema.json`. |
@@ -45,7 +45,7 @@ flowchart LR
     A2 --> A3["Double-Clap FSM (150-450 ms Pair Gap + 220 ms Quiet Window + 600 ms Cooldown)"]
 
     S1 -->|"Branch B (Speech)"| B1["WebRTC NS (level=1) + AGC2 (AEC=False, HPF=False)"]
-    B1 --> B2["Activation Gate (Ctrl+Space / Double-Clap / Optional User .onnx Wake Word)"]
+    B1 --> B2["Activation Gate (Voice Hotkey / Double-Clap / Optional User .onnx Wake Word)"]
     B2 --> B3["FrameRechunker (160 -> 512) + 64-Sample Rolling Context -> Silero VAD v6.3 [1, 576]"]
     B3 --> B4["Smart Turn v3.2 int8 ONNX (Right-Aligned 8.0 s [1, 80, 800], Pre-Sigmoided Logits)"]
     B4 --> B5["Moonshine Streaming .ort (SMALL_STREAMING, keyterm_boost=2.0, set_keyterms)"]
@@ -66,7 +66,7 @@ flowchart LR
    - **Asymmetric Contrastive Veto & Stage-3 FSM:** Clap #1 checks Stage-1 DSP + Silero VAD `<= 0.50` + steady non-clap veto (`Speech/Applause/Typing <= 0.35`); Clap #2 enforces `max(idx 56, 58) >= 0.35` and `contrastive_margin >= 0.15` while explicitly **excluding AudioSet class `461` (`Slap, smack`)** from the competing veto list. Two verified claps `150–450 ms` apart followed by `220 ms` quiet confirmation (`~305 ms` p50 end-to-end, `< 350 ms` ceiling) emit `ClapEvent` and enter `600 ms` cooldown.
 4. **Branch B - Speech, Turn-Taking & Streaming STT (`speech_branch.py`, `smart_turn.py`, `moonshine_stt.py`):**
    - Applies WebRTC NS (`ns_level=1`) + AGC2 strictly inside Branch B.
-   - Never routes ambient speech when `IDLE`; gated on `Ctrl+Space`, double-clap, or an optional user-trained `.onnx` wake-word model (`OptionalWakeWordDetector`).
+   - Never routes ambient speech when `IDLE`; gated on the OS voice hotkey (`Option+Space` macOS / `Win+Alt+Space` Windows / `Ctrl+Space` Linux), double-clap, or an optional user-trained `.onnx` wake-word model (`OptionalWakeWordDetector`).
    - `FrameRechunker(160 -> 512)` prepends a 64-sample rolling context to form `[1, 576]` chunks for `silero_vad.onnx` v6.3 (MIT).
    - `smart-turn-v3.2-cpu.onnx` (BSD-2-Clause, `8.3 MiB` int8) runs over a pure-NumPy 80-bin Slaney Whisper log-mel spectrogram of **128,000 samples (8.0 s) strictly right-aligned (left-padded with zeros)** producing `[1, 80, 800]`. Output `logits` are **already sigmoid-activated (`[0, 1]`)**.
    - `moonshine-voice` loads `.ort` flatbuffer models ONLY (`ModelArch.SMALL_STREAMING` default at `~553 MiB` steady RSS, or `TINY_STREAMING` at `~260 MiB` steady RSS; `.onnx` files under `moonshine/` are rejected by `download_models.py` and `doctor`). Dynamic `set_keyterms(apps + macros)` with `keyterm_boost = 2.0` boosts app and macro recognition without distorting normal speech.
@@ -83,7 +83,7 @@ flowchart LR
 ```mermaid
 stateDiagram-v2
     [*] --> IDLE
-    IDLE --> ARMED: Hotkey (Ctrl+Space) / Double-Clap / Optional WakeWord / Cmd+D
+    IDLE --> ARMED: Voice Hotkey / Double-Clap / Optional WakeWord / Cmd+D
     IDLE --> DICTATING: Dictation Hotkey or "dictate ..."
     ARMED --> IDLE: 8s Silence Timeout / Esc / Cancel
     ARMED --> ROUTING: Smart Turn v3 End-of-Utterance or Typed Enter
@@ -91,9 +91,14 @@ stateDiagram-v2
     ROUTING --> EXECUTING: Green Action Approved
     ROUTING --> AWAITING_CONFIRM: Yellow (2s Veto Timer) or Red (Hard Pause)
     AWAITING_CONFIRM --> EXECUTING: Yellow Timer Expires or Red Explicit Approve
-    AWAITING_CONFIRM --> IDLE: Veto / Cancel / Mouse Override / Esc / Timeout
-    EXECUTING --> IDLE: Completed or Aborted (Mouse >40px, 2xEsc, Hotkey, Double-Clap)
+    AWAITING_CONFIRM --> HELD: Physical Mouse Takeover
+    AWAITING_CONFIRM --> IDLE: Veto / Cancel / Esc / Timeout
+    EXECUTING --> HELD: Physical Mouse Takeover (>40px)
+    EXECUTING --> IDLE: Completed or Aborted (2xEsc, Hotkey, Double-Clap, Corner Fling)
     EXECUTING --> ROUTING: Mid-Task Spoken Steer (Cancels Step, Preserves Context)
+    HELD --> EXECUTING: Explicit User Resume
+    HELD --> AWAITING_CONFIRM: Explicit Resume to Pending Gate
+    HELD --> IDLE: Cancel Hold
     DICTATING --> IDLE: Dictation Stop Phrase / Esc / Silence Timeout
 ```
 
@@ -146,8 +151,8 @@ stateDiagram-v2
 
 `apps/overlay-tauri/` separates visual highlights from interactive controls across two independent transparent borderless windows:
 
-- **`overlay-canvas` (`OverlayCanvasPanel`):** Sized to the full active monitor, with `set_ignore_cursor_events(true)` / `set_ignores_mouse_events(true)` locked unconditionally and `can_become_key_window = false`. Renders SVG target highlight rings, boxes, pulse effects, directional arrows, and step callouts without ever intercepting a mouse click.
-- **`hud-pill` (`HudPillPanel`):** Compact (`560×360` logical px, top-center) floating glassmorphic pill with `can_become_key_window = true`. Hosts the live audio waveform, streaming Moonshine transcript, `Cmd+D`/`Ctrl+D` inline command bar (scoped strictly to pill focus / `ARMED`), Q&A answer card, Yellow 2 s countdown veto bar, and Red Approve/Cancel modal.
+- **`overlay-canvas` (`OverlayCanvasPanel`):** Sized to the full active monitor, click-through (`set_ignore_cursor_events(true)` / `set_ignores_mouse_events(true)`) whenever idle, and dynamically enabled only during Spotlight Circle-to-Ask selection (`Ctrl+Shift+D`), immediately restoring click-through on release or `Escape`. Renders SVG target highlight rings, boxes, pulse effects, Co-Work status pill, directional arrows, and step callouts without intercepting normal desktop clicks.
+- **`hud-pill` (`HudPillPanel`):** Compact floating glassmorphic HUD (Companion Orb or Precision Rail preset) with `can_become_key_window = true`. Hosts the live audio waveform, streaming transcript, `Cmd+D`/`Ctrl+D` inline command bar (scoped strictly to pill focus / `ARMED`), Q&A answer card, Yellow 2 s countdown veto bar, and Red Approve/Cancel/Revise modal.
 - **macOS Fullscreen Spaces (`src-tauri/src/panel_macos.rs`):**
   - Converts both windows into `NonactivatingPanel`s via `tauri-nspanel` v2.1 using `NSWindowStyleMaskNonactivatingPanel` (`1 << 7`), `PanelLevel::Status` (`NSStatusWindowLevel = 25`), `hides_on_deactivate = false`, and `CollectionBehavior::CanJoinAllSpaces | FullScreenAuxiliary | Stationary` (never combining `CanJoinAllSpaces` with `MoveToActiveSpace`).
   - Because `tauri-nspanel` bypasses Tauri's standard `onFocusChanged`, `HudPillPanelEventHandler` hooks AppKit `window_did_resign_key` and `window_did_become_key` directly to emit `hud-resign-key` and `hud-focus-changed` events.
@@ -176,7 +181,9 @@ The wire contract is defined once in `packages/shared_protocol/src/opendive_prot
   }
   ```
 
-### 6.2 Event Catalog
+### 6.2 Core Event Catalog (Full 33-Event Schema in `schemas/ws_events.schema.json`)
+
+The table below lists the primary control events; see `schemas/ws_events.schema.json` (exported from `packages/shared_protocol/src/opendive_protocol/events*.py`) for the complete 33-event contract including `status_update`, `hold_state`, `plan_card`, `runtime_settings`, `visual_memory_status`, `circle_ask`, `voice_trigger`, `resume_hold`, `revise_plan`, `set_mode`, `skill_decision`, and `browser_state_trigger`.
 
 | Direction | `event.type` | Purpose |
 |---|---|---|

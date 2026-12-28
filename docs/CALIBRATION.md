@@ -134,7 +134,7 @@ Confirm that:
 
 ## 3. Optional Personal `openWakeWord` `.onnx` Model
 
-By default, OpenDive arms via **`Ctrl+Space`**, **Double-Clap**, or **`Cmd+D` / `Ctrl+D`** (when `hud-pill` is focused) - no wake word is required.
+By default, OpenDive arms via its OS voice hotkey (**`Option+Space`** on macOS, **`Win+Alt+Space`** on Windows, **`Ctrl+Space`** on Linux), **Double-Clap**, or **`Cmd+D` / `Ctrl+D`** (when `hud-pill` is focused) - no wake word is required.
 
 If you want hands-free spoken activation (e.g., *"Hey Dive"*), OpenDive supports loading a user-supplied `.onnx` wake-word model via `OptionalWakeWordDetector` (`packages/audio_engine/src/opendive_audio/moonshine_stt.py`).
 

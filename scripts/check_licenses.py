@@ -39,7 +39,7 @@ FORBIDDEN_PACKAGES = {
 }
 
 FORBIDDEN_LICENSE_RE = re.compile(
-    r"\b(agpl|gplv?\d|gnu general public license|gnu lesser|lgpl|cpml|cc-by-4\.0|cc-by-nc|non-commercial|noncommercial)\b",
+    r"\b(agpl|gpl(?:v|-|\s)?\d|gnu\s+(?:affero\s+|lesser\s+)?general\s+public|gnu\s+lesser|lgpl|cpml|cc-by-4\.0|cc-by-nc|non-commercial|noncommercial)\b",
     re.IGNORECASE,
 )
 
@@ -54,7 +54,6 @@ _NON_EN_MOONSHINE_RE = re.compile(
 DUAL_PERMISSIVE_ALLOW = {
     "packaging",  # Apache-2.0 OR BSD-2-Clause
     "filelock",
-    "chardet",
 }
 
 

@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Canonical map for contributors and AI coding agents working in `opendive`.
-Keep this file concise (<=120 lines); deep specifications live in `docs/SPEC.md` and `docs/MASTER_PLAN.md`.
+Keep this file concise (<=120 lines); deep specifications live in `docs/SPEC.md` and `docs/ARCHITECTURE.md`.
 
 ## Fast Verification Gates
 
@@ -18,8 +18,9 @@ Keep this file concise (<=120 lines); deep specifications live in `docs/SPEC.md`
 | `packages/audio_engine/` | Full-duplex `sounddevice` + split `pywebrtc-audio` AEC3/NS + 1D YAMNet clap FSM + Silero/Smart Turn v3.2/Moonshine `.ort` + direct ONNX Kokoro-82M `int8` |
 | `packages/router_safety/` | Tier-0 fast-path, `/v1/systemone` multi-provider router, confidence+margin gate, Green/Yellow/Red policy, blindfold, state machine |
 | `packages/mcp_agents/` | Persistent `ocu mcp` & `@playwright/mcp --no-webmcp` supervisor, AX pruner (`<=1,500` tok), planner LLM, Tier-3A/3B vision, `mouse_guard` |
-| `packages/daemon/` | CLI (`exec`, `run`, `doctor`, `calibrate-clap`, `calibrate-router`), authenticated loopback WS server, stdin-EOF watchdog, telemetry |
+| `packages/daemon/` | CLI (`exec`, `run`, `doctor`, `setup`, `bench`, `calibrate-clap`, `calibrate-router`), authenticated loopback WS server, stdin-EOF watchdog, telemetry |
 | `apps/overlay-tauri/` | Two-window `tauri-nspanel` v2.1 shell (`overlay-canvas` + `hud-pill`) + 8-state `ui/mock_player.html` |
+| `apps/browser-extension/` | Chrome/Brave MV3 Turbo Browser Bridge extension (DOM snapshot, click/type, tabs, Blindfold scrubbing) |
 | `schemas/` | Auto-exported `ws_events.schema.json` (do not hand-edit; run `make schema`) |
 | `scripts/` | SHA256-pinned `download_models.py`, mechanical ratchets (`check_sizes.py`, `check_licenses.py`), `macos_self_sign.sh` |
 | `tests/` | Isolated unit suites (`HOME` / `OPENDIVE_CACHE_DIR` temp-isolated, ephemeral `port=0`), fixtures, eval harness |

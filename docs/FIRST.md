@@ -1,6 +1,6 @@
 # Ten Things to Say First
 
-Once OpenDive is running, hold **Ctrl+Space** (or tap it to toggle) and talk. Prefer typing? Click the HUD pill or press **Esc** twice anytime to stop immediately.
+Once OpenDive is running, hold your voice hotkey (**Option+Space** on macOS, **Win+Alt+Space** on Windows, **Ctrl+Space** on Linux, or tap it to toggle) and talk. Prefer typing? Click the HUD pill or press **Esc** twice anytime to stop immediately.
 
 Every task shows a short receipt on the HUD (`180 ms · Local` when it runs offline for `$0`, or `3.2 s · 2 calls` when a cloud brain steps in).
 
@@ -38,7 +38,7 @@ Every task shows a short receipt on the HUD (`180 ms · Local` when it runs offl
 
 ### Quick Controls
 
-- **Hold / tap `Ctrl+Space`**: Talk to OpenDive.
+- **Hold / tap voice hotkey**: Talk to OpenDive (`Option+Space` on macOS, `Win+Alt+Space` on Windows, `Ctrl+Space` on Linux; configurable under `[overlay].global_hotkey`).
 - **`Ctrl+Shift+D`** (`Ctrl+Option+D` backup): Spotlight Circle-to-Ask (drag, circle, or click, then speak or type).
 - **`2x Esc` or move your mouse**: Immediate kill-switch / takeover.
 - **Tray -> Setup & Doctor**: Switch your 1-click stack preset anytime (Gemini Helium, Claude Plan + ChatGPT Plan, OpenRouter / Direct APIs, or 100% Local) and re-run live mic + permission checks.

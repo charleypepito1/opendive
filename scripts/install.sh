@@ -55,14 +55,18 @@ if [[ "$OS" == "Darwin" ]]; then
   curl -fL --progress-bar "$BASE_URL/$ASSET" -o "$TMP_DIR/$ASSET"
   verify_checksum "$TMP_DIR/$ASSET" "$ASSET" "$TMP_DIR/SHA256SUMS.txt"
 
-  echo "[opendive] Installing OpenDive.app to /Applications..."
+  echo "[opendive] Extracting and verifying OpenDive.app..."
   tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR"
+  if [[ ! -d "$TMP_DIR/OpenDive.app" ]]; then
+    echo "Error: extracted archive did not contain OpenDive.app." >&2
+    exit 1
+  fi
   DEST="/Applications/OpenDive.app"
   if [[ ! -w "/Applications" ]]; then
     DEST="$HOME/Applications/OpenDive.app"
     mkdir -p "$HOME/Applications"
   fi
-  pkill -f opendive-overlay >/dev/null 2>&1 || true
+  pkill -x opendive-overlay >/dev/null 2>&1 || true
   sleep 0.5
   rm -rf "$DEST"
   mv "$TMP_DIR/OpenDive.app" "$DEST"
@@ -83,9 +87,16 @@ elif [[ "$OS" == "Linux" ]]; then
 
   INSTALL_DIR="$HOME/.local/share/opendive"
   BIN_DIR="$HOME/.local/bin"
-  mkdir -p "$INSTALL_DIR" "$BIN_DIR"
+  mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$TMP_DIR/extracted"
+  tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR/extracted"
+  if [[ ! -d "$TMP_DIR/extracted/OpenDive" ]]; then
+    echo "Error: extracted archive did not contain OpenDive/." >&2
+    exit 1
+  fi
+  pkill -x opendive-overlay >/dev/null 2>&1 || true
+  sleep 0.5
   rm -rf "$INSTALL_DIR/OpenDive"
-  tar -xzf "$TMP_DIR/$ASSET" -C "$INSTALL_DIR"
+  mv "$TMP_DIR/extracted/OpenDive" "$INSTALL_DIR/OpenDive"
   ln -sf "$INSTALL_DIR/OpenDive/opendive-overlay" "$BIN_DIR/opendive-overlay"
   ln -sf "$INSTALL_DIR/OpenDive/daemon/opendive" "$BIN_DIR/opendive"
   echo "[opendive] Installed to $INSTALL_DIR/OpenDive"

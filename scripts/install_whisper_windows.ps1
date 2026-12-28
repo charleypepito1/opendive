@@ -128,16 +128,38 @@ if ($Force -or $needsCudaUpgrade -or (-not ((Test-Path $whisperServerExe) -and (
     Write-Host "whisper-server.exe and whisper-cli.exe already installed -> $whisperDir"
 }
 
-# 2. Download ggml-large-v3-turbo-q5_0.bin (~574 MB, fast multilingual Whisper model).
+# 2. Download ggml-large-v3-turbo-q5_0.bin (~574 MB, fast multilingual Whisper model) with SHA-256 check.
 $modelName = "ggml-large-v3-turbo-q5_0.bin"
+$expectedModelSha256 = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
 $modelPath = Join-Path $whisperDir $modelName
-if (-not (Test-Path $modelPath)) {
+if ($Force -or (-not (Test-Path $modelPath))) {
     $url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$modelName"
+    $tmpModelPath = Join-Path $whisperDir ("$modelName.tmp." + [guid]::NewGuid().ToString("N"))
     Write-Host "Downloading $modelName (~574 MB) from Hugging Face..."
-    Invoke-WebRequest -Uri $url -OutFile $modelPath -UseBasicParsing
-    Write-Host "Installed model -> $modelPath"
+    try {
+        $curlBin = Get-Command "curl.exe" -ErrorAction SilentlyContinue
+        if ($curlBin) {
+            & $curlBin.Source -fL --progress-bar -o $tmpModelPath $url
+            if ($LASTEXITCODE -ne 0) { throw "curl.exe model download failed with exit code $LASTEXITCODE" }
+        } else {
+            Invoke-WebRequest -Uri $url -OutFile $tmpModelPath -UseBasicParsing
+        }
+        $actualSha = (Get-FileHash -Path $tmpModelPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualSha -ne $expectedModelSha256) {
+            throw "SHA-256 mismatch for ${modelName}! Expected $expectedModelSha256, got $actualSha."
+        }
+        Move-Item -Path $tmpModelPath -Destination $modelPath -Force
+        Write-Host "Verified SHA-256 and installed model -> $modelPath"
+    } catch {
+        Remove-Item -Path $tmpModelPath -Force -ErrorAction SilentlyContinue
+        throw
+    }
 } else {
-    Write-Host "Model already installed -> $modelPath"
+    $existingSha = (Get-FileHash -Path $modelPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($existingSha -ne $expectedModelSha256) {
+        throw "Existing $modelPath failed SHA-256 check (got $existingSha). Re-run with -Force to re-download."
+    }
+    Write-Host "Model already installed and SHA-256 verified -> $modelPath"
 }
 
 Write-Host ""

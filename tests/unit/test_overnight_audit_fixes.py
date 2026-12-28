@@ -181,3 +181,37 @@ def test_circle_resolve_probe_repolls_live_window() -> None:
     stale = ContextProbe(utterance="old", active_app="Chrome", active_window_title="Docs")
     live = _cta._resolve_circle_probe(_FakeAdapter(), "what is this?", fallback=stale)
     assert live.active_app == "1Password"
+
+
+def test_license_ratchet_catches_spdx_hyphenated_gpl_and_blocks_chardet() -> None:
+    import importlib.util
+    from pathlib import Path
+
+    from opendive_daemon import doctor
+
+    spec = importlib.util.spec_from_file_location(
+        "check_licenses_mod",
+        Path(__file__).resolve().parents[2] / "scripts" / "check_licenses.py",
+    )
+    assert spec is not None and spec.loader is not None
+    cl_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cl_mod)
+
+    for bad_spdx in ("GPL-3.0-only", "GPL-2.0-or-later", "LGPL-2.1-only", "AGPL-3.0-only", "GNU Affero General Public License v3"):
+        assert cl_mod.FORBIDDEN_LICENSE_RE.search(bad_spdx), f"check_licenses missed {bad_spdx}"
+        assert doctor.FORBIDDEN_LICENSE_RE.search(bad_spdx), f"doctor missed {bad_spdx}"
+        errs = cl_mod.audit_model_catalog_entries([{"id": "bad", "license": bad_spdx, "sha256": "0" * 64}])
+        assert errs, f"audit_model_catalog_entries allowed {bad_spdx}"
+
+    assert "chardet" not in cl_mod.DUAL_PERMISSIVE_ALLOW
+    assert "chardet" not in doctor.DUAL_PERMISSIVE_ALLOW
+    report = doctor.run_doctor(
+        probe_overrides={
+            "installed_packages": [("evilpkg", "1.0.0", "GPL-3.0-only"), ("chardet", "5.2.0", "LGPL-2.1-only")],
+            "audio_devices": [],
+            "tcc": {"accessibility": True, "screen_recording": True, "input_monitoring": True},
+        }
+    )
+    lic_chk = report.get_check("python_and_licenses")
+    assert lic_chk is not None and lic_chk.status == "fail"
+    assert len(lic_chk.details["issues"]) == 2

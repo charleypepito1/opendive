@@ -19,6 +19,15 @@ IDENTITY="${OPENDIVE_SIGN_IDENTITY:-$DEFAULT_IDENTITY}"
 APP_BUNDLE="$DEFAULT_BUNDLE"
 CREATE_CERT=0
 CHECK_ONLY=0
+CERT_TMPDIR=""
+
+cleanup_cert_tmpdir() {
+  if [[ -n "${CERT_TMPDIR:-}" && -d "$CERT_TMPDIR" ]]; then
+    rm -rf "$CERT_TMPDIR"
+    CERT_TMPDIR=""
+  fi
+}
+trap cleanup_cert_tmpdir EXIT
 
 usage() {
   cat <<EOF
@@ -117,9 +126,9 @@ create_persistent_cert() {
     exit 1
   }
 
-  local tmpdir
-  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/opendive-cert.XXXXXX")"
-  trap 'rm -rf "$tmpdir"' RETURN
+  CERT_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/opendive-cert.XXXXXX")"
+  chmod 700 "$CERT_TMPDIR"
+  local tmpdir="$CERT_TMPDIR"
 
   local cfg="${tmpdir}/cert.cnf"
   local key="${tmpdir}/dev.key"
@@ -171,6 +180,7 @@ EOF
     -P "$p12_pass" \
     -T /usr/bin/codesign \
     -T /usr/bin/security >/dev/null
+  cleanup_cert_tmpdir
 
   echo "Imported Code Signing certificate \"${IDENTITY}\" into ${login_keychain}."
   echo "Note: You may need to trust \"${IDENTITY}\" for Code Signing in Keychain Access"

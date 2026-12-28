@@ -6,7 +6,7 @@ OpenDive is built on a single rule: **Code > Model**. Destructive-action approva
 
 | Version | Supported |
 |---|---|
-| `1.0.x` / `main` | Yes |
+| `1.1.x` / `main` | Yes |
 | Older development snapshots | No |
 
 ## Reporting a Vulnerability

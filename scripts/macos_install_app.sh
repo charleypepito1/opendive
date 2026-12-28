@@ -50,16 +50,17 @@ if [[ -f "$OCR_SWIFT" ]] && command -v swiftc >/dev/null 2>&1; then
   chmod +x "$BUNDLE_SRC/Contents/MacOS/opendive-macos-ocr"
 fi
 
+pkill -x opendive-overlay || true
+sleep 1.2
+rm -rf "$DEST_APP"
+ditto "$BUNDLE_SRC" "$DEST_APP"
+rm -rf "$BUNDLE_SRC"
+
 if bash "$REPO_ROOT/scripts/macos_self_sign.sh" --check-only >/dev/null 2>&1; then
-  bash "$REPO_ROOT/scripts/macos_self_sign.sh" "$BUNDLE_SRC"
+  bash "$REPO_ROOT/scripts/macos_self_sign.sh" "$DEST_APP"
 else
   echo "[opendive] Note: 'OpenDive Dev' cert missing; run scripts/macos_self_sign.sh --create-cert to persist TCC across rebuilds."
 fi
 
-pkill -f opendive-overlay || true
-sleep 1.2
-rm -rf "$DEST_APP"
-cp -R "$BUNDLE_SRC" "$DEST_APP"
-rm -rf "$BUNDLE_SRC"
 echo "[opendive] Installed signed app to $DEST_APP (removed duplicate build bundle)."
 open -n "$DEST_APP"
