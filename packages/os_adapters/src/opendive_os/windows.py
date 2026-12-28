@@ -133,14 +133,14 @@ class _LazyWin32Backend:
         if not getattr(self, "_user32_configured", False):
             # Bind 64-bit HWND signatures so handles >= 0x80000000 never truncate to signed c_int.
             u.GetForegroundWindow.restype = ctypes.c_void_p
-            u.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
-            u.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
-            u.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
-            u.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
-            u.IsZoomed.argtypes = [ctypes.c_void_p]
-            u.IsIconic.argtypes = [ctypes.c_void_p]
-            u.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
-            u.MoveWindow.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_bool]
+            for name, args in (
+                ("GetWindowTextLengthW", [ctypes.c_void_p]), ("GetWindowTextW", [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]),
+                ("GetWindowThreadProcessId", [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]), ("ShowWindow", [ctypes.c_void_p, ctypes.c_int]),
+                ("IsZoomed", [ctypes.c_void_p]), ("IsIconic", [ctypes.c_void_p]),
+                ("PostMessageW", [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]),
+                ("MoveWindow", [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_bool]),
+            ):
+                getattr(u, name).argtypes = args
             self._user32_configured = True
         return u
 
@@ -209,14 +209,9 @@ class _LazyWin32Backend:
         u.keybd_event(vk_code, 0, 2, 0)
         return True
 
-    def send_unicode_text(self, text: str) -> bool:
-        return send_unicode_text_win32(text)
-
-    def clipboard_get_text(self) -> str | None:
-        return None
-
-    def clipboard_set_text(self, text: str) -> bool:
-        return False
+    def send_unicode_text(self, text: str) -> bool: return send_unicode_text_win32(text)
+    def clipboard_get_text(self) -> str | None: return None
+    def clipboard_set_text(self, text: str) -> bool: return False
 
 
 class _LazyPycawBackend:
@@ -226,20 +221,12 @@ class _LazyPycawBackend:
         from comtypes import CLSCTX_ALL  # type: ignore[import-not-found]
         from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume  # type: ignore[import-not-found]
 
-        interface = AudioUtilities.GetSpeakers().Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        return ctypes.cast(interface, ctypes.POINTER(IAudioEndpointVolume))
+        return ctypes.cast(AudioUtilities.GetSpeakers().Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None), ctypes.POINTER(IAudioEndpointVolume))
 
-    def get_volume_scalar(self) -> float:
-        return float(self._endpoint().GetMasterVolumeLevelScalar())
-
-    def set_volume_scalar(self, level: float) -> None:
-        self._endpoint().SetMasterVolumeLevelScalar(float(level), None)
-
-    def get_mute(self) -> bool:
-        return bool(self._endpoint().GetMute())
-
-    def set_mute(self, muted: bool) -> None:
-        self._endpoint().SetMute(int(muted), None)
+    def get_volume_scalar(self) -> float: return float(self._endpoint().GetMasterVolumeLevelScalar())
+    def set_volume_scalar(self, level: float) -> None: self._endpoint().SetMasterVolumeLevelScalar(float(level), None)
+    def get_mute(self) -> bool: return bool(self._endpoint().GetMute())
+    def set_mute(self, muted: bool) -> None: self._endpoint().SetMute(int(muted), None)
 
 
 class WindowsAdapter:

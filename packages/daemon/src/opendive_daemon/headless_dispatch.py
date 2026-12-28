@@ -27,8 +27,7 @@ from opendive_daemon.red_binding import approval_param_hash as _approval_param_h
 from opendive_daemon.repeat_escalation import strip_retry_header
 from opendive_daemon.self_ui_and_teach import ensure_teach_option
 from opendive_daemon.speculative_capture import CapturePermissionError
-from opendive_daemon.substrate import build_whyline_response, is_whyline_query
-from opendive_daemon.verification import OutcomeCode
+from opendive_daemon.whyline_dispatch import dispatch_whyline_query
 from opendive_mcp.planner_llm import PlannerStep
 from opendive_os import AdapterResult
 from opendive_protocol import events as ev
@@ -55,7 +54,6 @@ def normalize_utterance_text(text: str, trigger_source: TriggerSource) -> tuple[
             return ("", True)
         from opendive_audio.speech_branch import strip_goodbye_word
         from opendive_router.tier0_bilingual import strip_bilingual_goodbye
-
         cleaned, stripped = strip_goodbye_word(text)
         return (cleaned, True) if stripped else strip_bilingual_goodbye(text, trigger_source=trigger_source)
     return (text.strip(), False)
@@ -181,13 +179,7 @@ def handle_confirm_red(daemon: HeadlessDaemon, action_id: str, *, approved: bool
                     win = daemon.adapter.get_active_window()
             win_title = (
                 pending.probe.active_window_title
-                if (
-                    win.os_name == "darwin"
-                    and win.app_name == pending.probe.active_app
-                    and not win.window_title
-                    and pending.probe.active_window_title
-                    and pending.probe.active_url is None
-                )
+                if (win.os_name == "darwin" and win.app_name == pending.probe.active_app and not win.window_title and pending.probe.active_window_title and pending.probe.active_url is None)
                 else win.window_title
             )
             probe.active_app, probe.active_window_title, probe.active_url = win.app_name, win_title, win.url
@@ -285,13 +277,11 @@ def run_live_agent_controlled(
     superseded = daemon.fsm.state != DaemonState.IDLE or daemon._active_task_id not in {None, resolved_id} or daemon._suppress_abort_task_id == resolved_id
     if not (res.status == "aborted" and superseded):
         evt_status: Literal["ok", "cancelled", "rejected", "error"] = "ok" if res.status in {"ok", "dry_run"} else ("cancelled" if res.status == "aborted" else ("rejected" if res.status == "blocked" else "error"))
-        cowork = getattr(daemon, "active_cowork", None)
-        if cowork is not None:
+        if (cowork := getattr(daemon, "active_cowork", None)) is not None:
             from opendive_daemon import session_triggers as _st_tr
 
             if (cowork.user_region is not None or cowork.draft_only) and evt_status == "ok":
-                verified_detail = "Draft saved" if cowork.draft_only else "Done"
-                daemon._emit(ev.StatusUpdateEvent(phase="cowork_verified", detail=verified_detail))
+                daemon._emit(ev.StatusUpdateEvent(phase="cowork_verified", detail="Draft saved" if cowork.draft_only else "Done"))
                 _st_tr.clear_cowork(daemon, emit_end=False)
             else:
                 _st_tr.clear_cowork(daemon, emit_end=(cowork.user_region is not None or cowork.draft_only))
@@ -337,10 +327,8 @@ def finish_routing(
         evt_tier = ExecutionTier.TIER1
     if reason == "ESCALATE_SYSTEM1":
         from opendive_daemon.local_llm_manager import diagnose_router_readiness
-
-        readiness = diagnose_router_readiness(daemon.config)
-        hud_msg = f'Heard "{utterance}" - {readiness.title}. {readiness.action_hint}'.strip() if not readiness.ready else f'Heard "{utterance}" - add an AI router in Tray -> Setup, or try "open notepad" / "volume up"'
-        evt_status: Literal["ok", "cancelled", "rejected", "error"] = "rejected"
+        r = diagnose_router_readiness(daemon.config)
+        hud_msg, evt_status = (f'Heard "{utterance}" - {r.title}. {r.action_hint}'.strip() if not r.ready else f'Heard "{utterance}" - add an AI router in Tray -> Setup, or try "open notepad" / "volume up"'), "rejected"
     elif status == "escalated":
         hud_msg, evt_status = f'Heard "{utterance}" -> routed to {tier}', "ok"
     elif status == "aborted":
@@ -382,41 +370,6 @@ def _pause_destructive_if_needed(
     if decision.blocked_by_blindfold:
         return daemon._finish_routing(status="rejected", reason=decision.reason, utterance=cleaned, tier="system1", stt_ms=stt_ms, router_ms=router_ms, started=started, stage="rejected", decision=decision, plan=red_plan)
     return daemon._pause_for_confirmation(red_plan, decision, probe, trigger_source=trigger_source, stt_ms=stt_ms, router_ms=router_ms, started=started)
-
-def dispatch_whyline_query(daemon: HeadlessDaemon, cleaned: str, *, stt_ms: float, t_route: float, started: float) -> DispatchOutcome | None:
-    """Answer deterministic EN / ``fr-CA`` 'why didn't it?' queries strictly from logged receipts."""
-    if not is_whyline_query(cleaned):
-        return None
-    task_id = daemon._active_task_id or daemon.control_plane.active_task_id
-    cp_rec = daemon.control_plane.why_didnt_it(task_id)
-    if (cp_rec.outcome != "denied" or cp_rec.reason_code == "unknown") and task_id is not None:
-        cp_rec = daemon.control_plane.why_didnt_it(None)
-    cp_ok = cp_rec.outcome == "denied" and cp_rec.reason_code != "unknown"
-    wl_rec: Any = None
-    wl_log = getattr(daemon.agent_loop, "whyline_log", None) if daemon.agent_loop is not None else None
-    if wl_log is not None:
-        ok_outcomes = {OutcomeCode.VERIFIED_TRANSITION, OutcomeCode.ALREADY_TRUE}
-        cands = ([wl_log.query_why_not(task_id)] if task_id else []) + list(reversed(wl_log.all_receipts()))
-        wl_rec = next((c for c in cands if c.event_id != "wl-none" and c.outcome not in ok_outcomes and c.reason_code.value != "unknown"), None)
-    chosen: Any = cp_rec if cp_ok else wl_rec
-    if cp_ok and wl_rec is not None and (wl_rec.epoch, wl_rec.step_index) > (cp_rec.epoch, cp_rec.step_index):
-        chosen = wl_rec
-    found = chosen is not None
-    qa_evt, card_evt, answer = build_whyline_response(
-        query=cleaned, task_id=str(chosen.task_id) if found else (task_id or ""),
-        epoch=int(chosen.epoch) if found else max(0, daemon.control_plane.current_epoch(task_id)),
-        component=str(chosen.component) if found else "whyline",
-        reason_code=str(getattr(chosen.reason_code, "value", chosen.reason_code)) if found else "unknown",
-        evidence_fields=dict(chosen.evidence_fields) if found else {}, found=found,
-    )
-    router_ms, total_ms, aid = (time.perf_counter() - t_route) * 1000.0, stt_ms + (time.perf_counter() - started) * 1000.0, f"why-{uuid4().hex[:8]}"
-    daemon._emit(qa_evt)
-    daemon._emit(card_evt)
-    if daemon.fsm.state != DaemonState.IDLE:
-        daemon._emit(daemon.fsm.complete("whyline_answered"))
-    daemon._emit(ev.ActionResultEvent(action_id=aid, status="ok", message=answer, tier=ExecutionTier.QA, latency_ms=max(0.0, total_ms)))
-    daemon.latency_logger.log(stage="whyline_query", utterance=cleaned, tier=ExecutionTier.QA.value, total_ms=total_ms, stt_ms=stt_ms, router_ms=router_ms)
-    return DispatchOutcome(status="executed", state=daemon.fsm.state, action_id=aid, tier=ExecutionTier.QA.value, message=answer, total_ms=total_ms)
 
 _is_screen_qa_utterance = _fg.is_screen_qa_utterance
 

@@ -409,10 +409,7 @@ def format_v37_visual_context(
     open_wins = _v36.format_open_windows_context(adapter)
     if gbuffer is None or not (snap := gbuffer.snapshot()).elements:
         return open_wins
-    return _fe.build_gbuffer_prompt_context(
-        scene_summary=gbuffer.format_scene_summary(), open_windows_text=open_wins,
-        ax_coverage_ratio=snap.ax_coverage_ratio, escalation_level=escalation.level if escalation is not None else "level2_global",
-    )
+    return _fe.build_gbuffer_prompt_context(scene_summary=gbuffer.format_scene_summary(), open_windows_text=open_wins, ax_coverage_ratio=snap.ax_coverage_ratio, escalation_level=escalation.level if escalation is not None else "level2_global")
 
 
 def prepare_foveated_step_frame(
@@ -422,9 +419,7 @@ def prepare_foveated_step_frame(
     """Build a crisp 448x448 foveated crop frame when Level-1 escalation has candidate boxes."""
     if escalation is None or escalation.level != "level1_foveated" or not escalation.candidate_boxes:
         return None
-    crop_canvas, crop_tx = _fe.build_foveated_crop(
-        base_img, escalation.candidate_boxes, window_bounds=captured.window_bounds, crop_size=escalation.crop_size,
-    )
+    crop_canvas, crop_tx = _fe.build_foveated_crop(base_img, escalation.candidate_boxes, window_bounds=captured.window_bounds, crop_size=escalation.crop_size)
     frame_bytes, image_mime = encode_fn(_vh.annotate_letterbox_for_vlm(crop_canvas, crop_tx))
     return (frame_bytes, image_mime, crop_tx)
 
@@ -436,9 +431,7 @@ async def warm_start_vision_client(
     if not config.vision.enabled:
         return (False, existing)
     if isinstance(existing, VisualPlannerClient):
-        if existing.endpoint.wire_format == "codex_cli":
-            return (await warm_start_codex_client(existing.endpoint.url), existing)
-        return ((await _s1.prewarm_vision_endpoint(existing)) is not None, existing)
+        return (await warm_start_codex_client(existing.endpoint.url), existing) if existing.endpoint.wire_format == "codex_cli" else ((await _s1.prewarm_vision_endpoint(existing)) is not None, existing)
     ep = resolve_vision_planner_endpoint(config, probe_local=False)
     if ep is None:
         return (False, existing)

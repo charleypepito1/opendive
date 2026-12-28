@@ -6,33 +6,30 @@ import asyncio
 import contextlib
 import re
 import sys
-import time
 from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal
-from uuid import uuid4
+from typing import Any, Literal
 
 from opendive_daemon import fastpath_guards as _fg
 from opendive_daemon import red_binding as _rb
 from opendive_daemon.agent_backends import AgentRunResult
 from opendive_daemon.browser_bridge import BlindfoldBlockedError, BrowserBridgeServer
 from opendive_daemon.diag_log import log_diag
-from opendive_daemon.dispatch_helpers import DispatchOutcome
+from opendive_daemon.discourse_handler import (
+    handle_discourse_precheck,
+    try_execute_fastpath_via_bridge,
+)
 from opendive_daemon.executor import resolve_platform_shortcut
-from opendive_os import AdapterResult, AppEntry, MediaCommand, OSAdapter, VolumeCommand
+from opendive_os import AppEntry, MediaCommand, OSAdapter, VolumeCommand
 from opendive_os.browser_prefs import resolve_effective_browser
 from opendive_os.native_actions import press_hotkey, scroll_with_focus_restore
 from opendive_os.tab_switcher import focus_browser_tab, surface_macos_browser
 from opendive_protocol import events as _ev
-from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe, MacrosFile
+from opendive_protocol.actions import ContextProbe, MacrosFile
 from opendive_protocol.command_form import CommandAction, CommandForm, ExecutionMethod
 from opendive_protocol.config import SafetyConfig
-from opendive_protocol.events import DaemonState, ExecutionTier, RiskTier, TriggerSource
+from opendive_protocol.events import ExecutionTier, RiskTier
 from opendive_router import safety_gate as _sg
 from opendive_router.command_form_filler import CommandFormFiller, fill_command_form_deterministic
-from opendive_router.discourse_triggers import DiscourseIntent, evaluate_discourse
-
-if TYPE_CHECKING:
-    from opendive_daemon.headless import HeadlessDaemon
 
 _BROWSER_APP_HINTS = ("chrome", "chromium", "brave", "edge", "safari", "firefox", "arc", "opera")
 _BROWSER_QUERY_HINTS = ("tab", "onglet", "browser", "brave", "chrome", "edge", "firefox", "safari", "youtube")
@@ -61,7 +58,6 @@ def _dom_target_grounded(utterance: str, target: str) -> bool:
         return False
     u_words = {w.lower() for w in _WORD_RE.findall(utterance) if w.lower() not in _STOP_WORDS}
     return bool(t_words & u_words) or any(any(tw in uw or uw in tw for uw in u_words if len(uw) >= 3) for tw in t_words if len(tw) >= 3)
-_PASSTHROUGH_STATES = frozenset({DaemonState.DICTATING, DaemonState.HELD, DaemonState.AWAITING_CONFIRM})
 _HANDOFF_ACTIONS = frozenset({CommandAction.VISION_TASK, CommandAction.QA_SCREEN, CommandAction.ASK_USER, CommandAction.NOOP})
 _BROWSER_ACTIONS = frozenset({
     CommandAction.OPEN_URL, CommandAction.CLOSE_OTHER_TABS, CommandAction.FOCUS_TAB,
@@ -93,63 +89,6 @@ def _emit_form_cue(
 def _is_browser_probe(probe: ContextProbe) -> bool:
     app_l = (probe.active_app or "").lower()
     return bool(probe.active_url) or any(tok in app_l for tok in _BROWSER_APP_HINTS)
-
-
-def handle_discourse_precheck(
-    daemon: HeadlessDaemon, text: str, trigger_source: TriggerSource, *, stt_ms: float = 0.0,
-) -> tuple[DispatchOutcome | None, str, bool]:
-    """Run 0 ms state-aware voice discourse triggers before normal utterance routing."""
-    if daemon.fsm.state in _PASSTHROUGH_STATES:
-        return (None, text, False)
-
-    pq = daemon._pending_question
-    pq_active = False
-    if pq is not None and pq.pause is None:
-        if (time.monotonic() - pq.asked_at) > 90.0:
-            daemon._pending_question = None
-        else:
-            pq_active = True
-
-    match = evaluate_discourse(
-        text, state=daemon.fsm.state, trigger_source=trigger_source,
-        has_pending_question=pq_active, question_options=pq.options if (pq_active and pq is not None) else (),
-    )
-
-    if daemon.fsm.state == DaemonState.EXECUTING:
-        if match.intent == DiscourseIntent.SOFT_STOP_DONE:
-            daemon.on_abort("user_done")
-            daemon._emit(_ev.ActionResultEvent(action_id=f"disc-{uuid4().hex[:8]}", status="ok", message="All good - stopped", tier=ExecutionTier.TIER0, latency_ms=max(0.0, stt_ms)))
-            return (DispatchOutcome(status="executed", state=daemon.fsm.state, tier="discourse", message="All good - stopped"), "", False)
-        if match.intent == DiscourseIntent.INTERRUPT_AND_LISTEN:
-            daemon.on_abort("voice_wait")
-            daemon._emit(daemon.fsm.arm(trigger_source, reason="voice_wait"))
-            daemon._emit(_ev.StatusUpdateEvent(phase="listening", detail="Paused - listening…"))
-            return (DispatchOutcome(status="aborted", state=daemon.fsm.state, tier="discourse", message="Paused - listening"), "", False)
-        if match.intent == DiscourseIntent.INTERRUPT_AND_REDIRECT:
-            daemon.on_abort("voice_redirect")
-            return (None, match.cleaned_text, False)
-        if match.intent == DiscourseIntent.HARD_ABORT:
-            daemon.on_abort("voice_abort")
-            return (DispatchOutcome(status="aborted", state=daemon.fsm.state, tier="discourse", message="Stopped"), "", False)
-
-    if pq_active and pq is not None:
-        if match.intent == DiscourseIntent.PICK_OPTION and match.option_index is not None and 0 <= match.option_index < len(pq.options):
-            chosen = pq.options[match.option_index]
-            log_diag(f"discourse_pick: idx={match.option_index} chosen={chosen!r} raw={text!r}")
-            return (None, chosen, False)
-        if match.intent == DiscourseIntent.CONFIRM_NO:
-            daemon._pending_question = None
-            log_diag(f"discourse_dismiss_question: raw={text!r}")
-            if daemon.fsm.state == DaemonState.ARMED:
-                daemon._emit(daemon.fsm.complete("question_dismissed"))
-            return (DispatchOutcome(status="aborted", state=daemon.fsm.state, tier="discourse", message="Dismissed"), "", False)
-
-    if match.intent == DiscourseIntent.SPATIAL_CORRECTION and daemon.recent_actions:
-        enriched = f"{text} [Spatial correction: {match.spatial_hint or 'adjust'}; last action: {daemon.recent_actions[-1]}]"
-        return (None, enriched, True)
-    if match.intent == DiscourseIntent.COMMIT_COMMAND:
-        return (None, match.cleaned_text, False)
-    return (None, text, False)
 
 
 async def _maybe_surface_browser(must_be_visible: bool) -> None:
@@ -444,48 +383,6 @@ async def run_command_form_stage(
     if form is not None and form.method == ExecutionMethod.VISION and form.window and form.must_be_visible and adapter is not None and form.window.lower() != (probe.active_app or "").lower():
         goal = f"{goal}\n[Target window: {form.window}]"
     return (None, goal)
-
-
-def try_execute_fastpath_via_bridge(
-    daemon: HeadlessDaemon, plan: ActionPlan, probe: ContextProbe | None
-) -> AdapterResult | None:
-    """Prefer the connected MV3 browser bridge for fast-path OPEN_URL, WEB_SEARCH, and tab switching."""
-    if daemon.dry_run or len(plan.steps) != 1:
-        return None
-    bridge = getattr(daemon.agent_loop, "browser_bridge", None) if daemon.agent_loop is not None else None
-    if bridge is None or not bridge.is_connected:
-        return None
-    step = plan.steps[0]
-    from opendive_daemon.dispatch_helpers import run_coro_sync
-    from opendive_daemon.tab_actions import open_or_focus_site_via_bridge, switch_tab_via_bridge
-
-    try:
-        if step.kind in {ActionKind.OPEN_URL, ActionKind.WEB_SEARCH}:
-            url = str(step.params.get("url") or step.target).strip()
-            if not url.lower().startswith(("http://", "https://")):
-                return None
-            res = run_coro_sync(open_or_focus_site_via_bridge(bridge, url=url, utterance=plan.utterance, safety=daemon.config.safety, probe=probe))
-            if res is not None:
-                return AdapterResult(ok=res[0], code="ok" if res[0] else "open_url_error", message=res[1], data={"url": url})
-            return None
-        if step.kind == ActionKind.WINDOW_MANAGE and str(step.params.get("command") or step.target) in {"next_tab", "prev_tab"}:
-            cmd = str(step.params.get("command") or step.target)
-            res = run_coro_sync(switch_tab_via_bridge(bridge, command=cmd, safety=daemon.config.safety, probe=probe))
-            if res is not None:
-                return AdapterResult(ok=res[0], code="ok" if res[0] else "tab_switch_error", message=res[1])
-            return None
-        if step.kind == ActionKind.FOCUS_WINDOW and str(step.params.get("command") or "") == "focus_tab":
-            q = str(step.params.get("tab_query") or step.target).strip()
-            prefer_other = bool(step.params.get("prefer_other", False))
-            res = run_coro_sync(switch_tab_via_bridge(bridge, query=q, prefer_other=prefer_other, safety=daemon.config.safety, probe=probe))
-            if res is not None:
-                return AdapterResult(ok=res[0], code="ok" if res[0] else "tab_not_found", message=res[1])
-            return None
-    except BlindfoldBlockedError as exc:
-        return AdapterResult(ok=False, code="blindfold_blocked", message=str(exc))
-    except Exception:
-        return None
-    return None
 
 
 __all__ = ["execute_command_form", "handle_discourse_precheck", "run_command_form_stage", "try_execute_fastpath_via_bridge", "try_resolve_command_form"]

@@ -16,8 +16,8 @@ from opendive_daemon import context_binding as _cb
 from opendive_daemon import fastpath_guards as _fg
 from opendive_daemon import form_executor as _fe
 from opendive_daemon import headless_dispatch as _hd
+from opendive_daemon import headless_hold as _hh
 from opendive_daemon import overlay_prefs_voice as _opv
-from opendive_daemon import red_binding as _rb
 from opendive_daemon import repeat_escalation as _re
 from opendive_daemon import self_ui_and_teach as _st
 from opendive_daemon import session_triggers as _st_tr
@@ -91,7 +91,9 @@ class HeadlessDaemon:
         self._pending_question: PendingQuestion | None = None
         self._pending_gated_step: Any | None = None
         self._pending_direct_action: Any | None = None
-        self._pending_approval_id = self._active_task_id = self._suppress_abort_task_id = None
+        self._pending_approval_id: str | None = None
+        self._active_task_id: str | None = None
+        self._suppress_abort_task_id: str | None = None
         self._active_future: concurrent.futures.Future[Any] | None = None
         self._remaining_steps: list[Any] = []
         self.recent_actions: list[str] = []
@@ -250,115 +252,19 @@ class HeadlessDaemon:
     def handle_mouse_takeover(
         self, reason: str = "mouse_override", *, observation: Mapping[str, Any] | None = None
     ) -> ev.HoldStateEvent | None:
-        """Latch ``HOLD`` on user mouse takeover without wiping completed steps or task context."""
-        if self.fsm.state == DaemonState.HELD:
-            snap = self.control_plane.hold_snapshot
-            return snap.to_hold_state_event() if snap is not None else None
-        if self.fsm.state not in {DaemonState.EXECUTING, DaemonState.AWAITING_CONFIRM}:
-            return None
-        if self.input_guard is not None:
-            self.input_guard.deactivate()
-        release_all_modifiers()
-        if self.agent_loop is not None:
-            self.agent_loop.steerer.cancelled_event.set()
-        tid = self._active_task_id or self.fsm.active_action_id or self.control_plane.active_task_id or "task-held"
-        self._active_task_id = tid
-        completed = self.control_plane.completed_steps(tid)
-        remaining = list(self._remaining_steps)
-        if not remaining and self.pending_confirmation is not None:
-            remaining = [self.pending_confirmation.plan.summary]
-        obs: dict[str, Any] = dict(observation or {})
-        if not obs and self.adapter is not None:
-            win = self.adapter.get_active_window()
-            obs = {"active_app": win.app_name, "window_title": win.window_title, "active_url": win.url}
-        self._emit(self.fsm.enter_hold(reason))
-        snap = self.control_plane.latch_hold(
-            reason, completed_steps=completed, remaining_steps=remaining, last_observation=obs, task_id=tid
-        )
-        hold_evt = snap.to_hold_state_event()
-        self._emit(hold_evt)
-        self.latency_logger.log(stage="held", utterance=reason, tier="hold")
-        return hold_evt
+        return _hh.handle_mouse_takeover(self, reason, observation=observation)
 
     def resume_from_hold(
         self, task_id: str, epoch: int, action: Literal["resume", "cancel"] = "resume", *,
         current_observation: Mapping[str, Any] | None = None,
         step_satisfied_fn: Callable[[Any, Mapping[str, Any]], bool] | None = None,
     ) -> DispatchOutcome:
-        """Explicitly resume (with soft-takeover re-observe diff) or cancel a latched ``HOLD``."""
-        if self.fsm.state != DaemonState.HELD or not self.control_plane.is_held():
-            return DispatchOutcome(status="rejected", state=self.fsm.state, action_id=task_id, message="not_held")
-        snap = self.control_plane.hold_snapshot
-        if snap is None or snap.task_id != task_id:
-            return DispatchOutcome(status="rejected", state=self.fsm.state, action_id=task_id, message="task_id_mismatch")
-        if snap.epoch != epoch:
-            return DispatchOutcome(status="rejected", state=self.fsm.state, action_id=task_id, message="epoch_stale")
-        if action == "cancel":
-            released = self.control_plane.cancel_hold(task_id=task_id, expected_epoch=epoch)
-            if self.active_cowork is not None:
-                _st_tr.clear_cowork(self, emit_end=True)
-            self.pending_confirmation = None
-            self._pending_gated_step = self._pending_direct_action = None
-            self._pending_approval_id = None
-            self._remaining_steps.clear()
-            self._emit(self.fsm.abort(f"hold_cancelled:{task_id}"))
-            self._emit(ev.HoldStateEvent(held=False, reason="cancelled", task_id=task_id, epoch=self.control_plane.current_epoch(task_id), completed_steps=len(released.completed_steps) if released else 0, next_step=""))
-            return DispatchOutcome(status="aborted", state=self.fsm.state, action_id=task_id, message="hold_cancelled")
-
-        obs: dict[str, Any] = dict(current_observation or {})
-        if not obs and self.adapter is not None:
-            win = self.adapter.get_active_window()
-            obs = {"active_app": win.app_name, "window_title": win.window_title, "active_url": win.url}
-        satisfied = step_satisfied_fn or (lambda _step, _obs: False)
-        soft = self.control_plane.compute_soft_takeover_resume(obs, satisfied, task_id=task_id, expected_epoch=epoch)
-        self._emit(ev.HoldStateEvent(held=False, reason="resumed", task_id=task_id, epoch=soft.epoch, completed_steps=len(snap.completed_steps) + len(soft.skipped_steps), next_step=str(soft.next_steps[0])[:160] if soft.next_steps else ""))
-        pending_risk = self.fsm.pending_risk
-        if self.pending_confirmation is not None and pending_risk in {RiskTier.RED, RiskTier.YELLOW}:
-            assert pending_risk is not None
-            pending = self.pending_confirmation
-            new_app = self.control_plane.issue_approval(task_id=task_id, op="confirm_red", target=pending.plan.utterance, risk=pending_risk, scope=pending.probe.active_app or "desktop", pending_change=pending.plan.summary, precondition=pending.decision.reason)
-            new_plan = pending.plan.model_copy(update={"action_id": new_app.approval_id})
-            self.pending_confirmation = _rb.rebind_confirmation(pending, new_app, plan=new_plan, probe=pending.probe, step=self._pending_gated_step, pending_action=self._pending_direct_action)
-            self._pending_approval_id = new_app.approval_id
-            self._emit(self.fsm.resume_from_hold(explicit_user_resume=True, action_id=new_app.approval_id, risk=pending_risk, reason="user_resume_gated"))
-            self._emit(new_app.to_plan_card_event())
-            return DispatchOutcome(status="awaiting_confirm", state=self.fsm.state, action_id=new_app.approval_id, message="resumed_to_confirm")
-        self._remaining_steps = list(soft.next_steps)
-        self._emit(self.fsm.resume_from_hold(explicit_user_resume=True, action_id=task_id, reason="user_resume"))
-        if not soft.next_steps:
-            self._emit(self.fsm.complete("soft_takeover_complete"))
-            return DispatchOutcome(status="executed", state=self.fsm.state, action_id=task_id, message="soft_takeover_all_steps_satisfied")
-        # No active worker owns _remaining_steps after a hold resume; return to IDLE so FSM never wedges in EXECUTING.
-        self._emit(self.fsm.complete("soft_takeover_resumed"))
-        return DispatchOutcome(
-            status="executed", state=self.fsm.state, action_id=task_id,
-            message=f"resumed:{len(soft.next_steps)}_remaining:{len(soft.skipped_steps)}_skipped",
-        )
+        return _hh.resume_from_hold(self, task_id, epoch, action, current_observation=current_observation, step_satisfied_fn=step_satisfied_fn)
 
     def revise_pending_plan(
         self, task_id: str, epoch: int, slot: RevisionSlot, value: str, *, now_ms: int | None = None
     ) -> PlanRevisionResult:
-        """Edit one slot of a pending approval in-place, bumping epoch and emitting updated ``PlanCardEvent``."""
-        if slot == "target" and self._pending_direct_action is not None:
-            raise ValueError("Cannot revise target on a coordinate-bound direct action; cancel and re-issue instead")
-        if slot == "pending_change" and _rtr.is_denied_shell_text(value):
-            raise ValueError("Blocked by DENY_TEXT safety rule")
-        rev = self.control_plane.revise_plan(task_id, epoch, slot, value, now_ms=now_ms)
-        if self._pending_gated_step is not None and slot == "target" and hasattr(self._pending_gated_step, "target_ref"):
-            self._pending_gated_step.target_ref = value
-        if self.pending_confirmation is not None:
-            pending = self.pending_confirmation
-            if slot == "pending_change" and self._pending_direct_action is not None:
-                self._pending_direct_action = _ws.apply_revised_visual_text(self._pending_direct_action, value)
-                _ws.learn_from_reply_edit(value, original_draft=pending.plan.summary, active_app=pending.probe.active_app, goal=pending.plan.utterance, blindfolded=pending.decision.blocked_by_blindfold)
-            new_probe = pending.probe.model_copy(update={"active_app": value}) if slot == "scope" else pending.probe
-            new_plan = pending.plan.model_copy(update={"action_id": rev.approval.approval_id, "summary": value if slot == "pending_change" else pending.plan.summary})
-            self.pending_confirmation = _rb.rebind_confirmation(pending, rev.approval, plan=new_plan, probe=new_probe, step=self._pending_gated_step, pending_action=self._pending_direct_action)
-        self._pending_approval_id = rev.approval.approval_id
-        if self.fsm.state == DaemonState.AWAITING_CONFIRM:
-            self.fsm.active_action_id = rev.approval.approval_id
-        self._emit(rev.plan_card)
-        return rev
+        return _hh.revise_pending_plan(self, task_id, epoch, slot, value, now_ms=now_ms)
 
     def handle_dictation(self, text: str, *, stt_ms: float = 0.0) -> DispatchOutcome:
         """Inject dictated text cleanly through ``OSAdapter.inject_text``."""

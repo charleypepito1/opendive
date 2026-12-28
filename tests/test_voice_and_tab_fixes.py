@@ -380,31 +380,13 @@ def test_explicit_hotkey_low_choice_prob_escalates_to_vision_agent() -> None:
         def route_sync(self, probe: object) -> SystemOneCallOutcome:
             return SystemOneCallOutcome(
                 result=SystemOneResult(
-                    model="kev-4b-q4_k_m",
-                    provider="local",
-                    noul_answers={
-                        "is_directed_command": 0.95,
-                        "has_arguments": 0.10,
-                        "needs_tier2_agent": 0.60,
-                    },
-                    choice_answers={
-                        "intent": ChoiceResult(
-                            choice="other_or_unclear",
-                            confidence=0.32,
-                            probabilities={"other_or_unclear": 0.32, "multi_step_task": 0.30},
-                            top1_prob=0.32,
-                            top2_prob=0.30,
-                            margin=0.02,
-                        )
-                    },
-                    score_answers={
-                        "risk_level": ScoreResult(score=0.05, level_index=0, probabilities=[0.9, 0.05, 0.05])
-                    },
+                    model="kev-4b-q4_k_m", provider="local",
+                    noul_answers={"is_directed_command": 0.95, "has_arguments": 0.10, "needs_tier2_agent": 0.60},
+                    choice_answers={"intent": ChoiceResult(choice="other_or_unclear", confidence=0.32, probabilities={"other_or_unclear": 0.32, "multi_step_task": 0.30}, top1_prob=0.32, top2_prob=0.30, margin=0.02)},
+                    score_answers={"risk_level": ScoreResult(score=0.05, level_index=0, probabilities=[0.9, 0.05, 0.05])},
                 ),
-                provider="local",
-                model="kev-4b-q4_k_m",
-                thresholds=ModelThresholds(directed_min=0.50, choice_min=0.45, margin_min=0.15),
-                latency_ms=12.0,
+                provider="local", model="kev-4b-q4_k_m",
+                thresholds=ModelThresholds(directed_min=0.50, choice_min=0.45, margin_min=0.15), latency_ms=12.0,
             )
 
     called: list[str] = []

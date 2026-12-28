@@ -162,7 +162,7 @@ def test_direct_hit_and_system1_and_command_form_red_approvals_e2e(monkeypatch: 
     # 2. System-1 RED step binds PendingDirectAction (press clipboard paste) and executes directly.
     pressed: list[str] = []
     monkeypatch.setattr(
-        "opendive_daemon.red_binding.press_hotkey",
+        "opendive_daemon.red_executor.press_hotkey",
         lambda chord: pressed.append(chord) or AdapterResult(ok=True, code="ok", message=f"Pressed {chord}"),
     )
 

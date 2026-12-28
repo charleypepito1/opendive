@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import plistlib
 import re
 import subprocess
 import time
@@ -11,7 +10,6 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
-from xml.parsers.expat import ExpatError
 
 from opendive_os.base import (
     ActiveWindowInfo,
@@ -21,14 +19,18 @@ from opendive_os.base import (
     VolumeCommand,
     WindowCommand,
 )
-from opendive_os.macos_input import inject_text_macos
-from opendive_os.tab_switcher import (
+from opendive_os.macos_apps import (
+    _default_app_dirs,
+    _derive_aliases,
+    _read_bundle_plist,
+    _resolve_macos_app_name,
     activate_macos_running_app,
     frontmost_macos_app_name,
     list_running_macos_apps,
     surface_macos_app,
     surface_macos_browser,
 )
+from opendive_os.macos_input import inject_text_macos
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 StdinCommandRunner = Callable[[list[str], str], subprocess.CompletedProcess[str]]
@@ -37,54 +39,6 @@ _ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
 _AQUA_ENV_KEYS = ("__CFBundleIdentifier", "LaunchInstanceID", "Apple_PubSub_Socket_Render", "TERM_PROGRAM")
 _FIELD_SEP = "\x1f"
 _VOLUME_STEP = 10
-
-_KNOWN_APP_ALIASES: dict[str, tuple[str, ...]] = {
-    "brave browser": ("brave",),
-    "visual studio code": ("vscode", "code", "vs code"),
-    "google chrome": ("chrome",),
-    "microsoft edge": ("edge",),
-    "microsoft word": ("word",),
-    "microsoft excel": ("excel",),
-    "microsoft powerpoint": ("powerpoint",),
-    "microsoft teams": ("teams",),
-    "system settings": ("settings", "preferences", "system preferences", "control panel"),
-    "activity monitor": ("activity", "task manager"),
-    "notes": ("notepad", "note pad", "apple notes"),
-    "textedit": ("notepad", "note pad", "text editor"),
-    "terminal": ("command prompt", "cmd", "powershell"),
-    "screenshot": ("snipping tool",),
-    "sublime text": ("sublime",),
-    "intellij idea": ("intellij", "idea"),
-    "android studio": ("android",),
-    "docker desktop": ("docker",),
-    "iterm": ("iterm2",),
-    "iterm2": ("iterm",),
-    "1password": ("onepassword",),
-}
-
-_REVERSE_MACOS_APP_ALIASES: dict[str, str] = {
-    alias.lower(): canonical.title()
-    for canonical, aliases in _KNOWN_APP_ALIASES.items()
-    for alias in aliases
-}
-_REVERSE_MACOS_APP_ALIASES.update({
-    "vscode": "Visual Studio Code",
-    "code": "Visual Studio Code",
-    "vs code": "Visual Studio Code",
-    "notepad": "Notes",
-    "note pad": "Notes",
-    "textedit": "TextEdit",
-    "iterm": "iTerm",
-    "iterm2": "iTerm",
-    "1password": "1Password",
-    "onepassword": "1Password",
-})
-
-
-def _resolve_macos_app_name(target: str) -> str:
-    if "/" in target or target.startswith("~"):
-        return target
-    return _REVERSE_MACOS_APP_ALIASES.get(target.strip().lower(), target)
 
 _MEDIA_COMMANDS: dict[MediaCommand, tuple[str, str]] = {
     MediaCommand.PLAY: ("play", "play"),
@@ -160,61 +114,6 @@ def _is_permission_error(stderr: str) -> bool:
     )
 
 
-def _derive_aliases(display_name: str, bundle_stem: str, bundle_name: str | None) -> tuple[str, ...]:
-    """Build deduplicated lowercase aliases for a macOS application bundle."""
-    canonical = display_name.strip().lower()
-    candidates: list[str] = list(_KNOWN_APP_ALIASES.get(canonical, ()))
-
-    for suffix in (" browser", " desktop"):
-        if canonical.endswith(suffix):
-            trimmed = canonical[: -len(suffix)].strip()
-            if trimmed:
-                candidates.append(trimmed)
-
-    if canonical.startswith("google "):
-        trimmed = canonical[len("google ") :].strip()
-        if trimmed:
-            candidates.append(trimmed)
-
-    for extra in (bundle_stem, bundle_name):
-        if extra:
-            norm_extra = extra.strip().lower()
-            if norm_extra and norm_extra != canonical:
-                candidates.append(norm_extra)
-
-    seen: set[str] = {canonical}
-    aliases: list[str] = []
-    for candidate in candidates:
-        norm = candidate.strip().lower()
-        if norm and norm not in seen:
-            seen.add(norm)
-            aliases.append(norm)
-    return tuple(aliases)
-
-
-def _default_app_dirs() -> tuple[Path, ...]:
-    return (Path("/Applications"), Path("/System/Applications"), Path("/System/Applications/Utilities"), Path.home() / "Applications")
-
-
-def _read_bundle_plist(bundle_path: str) -> tuple[str | None, str | None, str | None]:
-    """Return ``(bundle_id, display_name, bundle_name)`` from ``Contents/Info.plist``."""
-    plist_path = os.path.join(bundle_path, "Contents", "Info.plist")
-    try:
-        with open(plist_path, "rb") as handle:
-            raw_plist = plistlib.loads(handle.read())
-    except (OSError, plistlib.InvalidFileException, ExpatError, ValueError):
-        return None, None, None
-
-    if not isinstance(raw_plist, dict):
-        return None, None, None
-
-    def _clean(key: str) -> str | None:
-        val = raw_plist.get(key)
-        return val.strip() if isinstance(val, str) and val.strip() else None
-
-    return _clean("CFBundleIdentifier"), _clean("CFBundleDisplayName"), _clean("CFBundleName")
-
-
 class MacOSAdapter:
     """Deterministic macOS implementation of the OpenDive OSAdapter protocol."""
 
@@ -238,26 +137,14 @@ class MacOSAdapter:
         self._osascript_backoff_until: float = 0.0
 
     def _run(
-        self,
-        argv: list[str],
-        *,
-        input_text: str | None = None,
-        timeout: float = 5.0,
+        self, argv: list[str], *, input_text: str | None = None, timeout: float = 5.0,
     ) -> tuple[subprocess.CompletedProcess[str] | None, AdapterResult | None]:
         try:
             if input_text is not None and self._stdin_runner is not None:
                 return self._stdin_runner(argv, input_text), None
             if self._runner is not None:
                 return self._runner(argv), None
-            proc = subprocess.run(
-                argv,
-                input=input_text,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=timeout,
-                shell=False,
-            )
+            proc = subprocess.run(argv, input=input_text, capture_output=True, text=True, check=False, timeout=timeout, shell=False)
             return proc, None
         except subprocess.TimeoutExpired:
             return None, _err("timeout", f"Command timed out after {timeout:.1f}s: {argv[0]}")
@@ -265,31 +152,19 @@ class MacOSAdapter:
             return None, _err("os_error", f"Failed to execute {argv[0]}: {exc}")
 
     def _result_from_proc(
-        self,
-        proc: subprocess.CompletedProcess[str],
-        *,
-        ok_message: str,
-        data: dict[str, object] | None = None,
+        self, proc: subprocess.CompletedProcess[str], *, ok_message: str, data: dict[str, object] | None = None,
     ) -> AdapterResult:
         if proc.returncode == 0:
             return AdapterResult(ok=True, message=ok_message, code="ok", data=data or {})
         err_text = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
-        code = "permission_denied" if _is_permission_error(err_text) else "command_failed"
-        return _err(code, err_text, data)
+        return _err("permission_denied" if _is_permission_error(err_text) else "command_failed", err_text, data)
 
     def _exec(
-        self,
-        argv: list[str],
-        *,
-        ok_message: str,
-        data: dict[str, object] | None = None,
-        input_text: str | None = None,
-        timeout: float = 5.0,
+        self, argv: list[str], *, ok_message: str, data: dict[str, object] | None = None,
+        input_text: str | None = None, timeout: float = 5.0,
     ) -> AdapterResult:
         proc, err = self._run(argv, input_text=input_text, timeout=timeout)
-        if err is not None or proc is None:
-            return err or _err("os_error", f"Failed to execute {argv[0]}", data)
-        return self._result_from_proc(proc, ok_message=ok_message, data=data)
+        return (err or _err("os_error", f"Failed to execute {argv[0]}", data)) if (err is not None or proc is None) else self._result_from_proc(proc, ok_message=ok_message, data=data)
 
     def detect_session_type(self) -> str:
         """Return ``'aqua'`` for local GUI sessions or ``'ssh'`` when SSH lacks Aqua context."""
@@ -545,9 +420,7 @@ class MacOSAdapter:
     def clipboard_read(self) -> AdapterResult:
         """Read UTF-8 text from the macOS pasteboard via ``pbpaste``."""
         proc, run_err = self._run(["pbpaste"])
-        if run_err is not None or proc is None:
-            return run_err or _err("os_error", "pbpaste failed")
-        return self._result_from_proc(proc, ok_message="Clipboard read", data={"text": proc.stdout})
+        return (run_err or _err("os_error", "pbpaste failed")) if (run_err is not None or proc is None) else self._result_from_proc(proc, ok_message="Clipboard read", data={"text": proc.stdout})
 
     def clipboard_write(self, text: str) -> AdapterResult:
         """Write UTF-8 text to the macOS pasteboard via ``pbcopy`` stdin."""
@@ -557,6 +430,4 @@ class MacOSAdapter:
         """Inject text via Tier 3A (AX direct) -> Tier 3B (CGEvent Unicode) without touching clipboard."""
         if not text:
             return AdapterResult(ok=True, message="No text to inject", data={"length": 0})
-        if self._text_injector is not None:
-            return self._text_injector(text)
-        return inject_text_macos(text)
+        return self._text_injector(text) if self._text_injector is not None else inject_text_macos(text)

@@ -34,34 +34,17 @@ EXIT_ERROR = 1
 EXIT_ESCALATE_SYSTEM1 = 2
 
 _MEDIA_ALIASES: dict[str, MediaCommand] = {
-    "play": MediaCommand.PLAY,
-    "resume": MediaCommand.PLAY,
-    "pause": MediaCommand.PAUSE,
-    "toggle": MediaCommand.TOGGLE,
-    "play_pause": MediaCommand.TOGGLE,
-    "playpause": MediaCommand.TOGGLE,
-    "next": MediaCommand.NEXT,
-    "previous": MediaCommand.PREVIOUS,
-    "prev": MediaCommand.PREVIOUS,
-    "stop": MediaCommand.STOP,
+    "play": MediaCommand.PLAY, "resume": MediaCommand.PLAY, "pause": MediaCommand.PAUSE,
+    "toggle": MediaCommand.TOGGLE, "play_pause": MediaCommand.TOGGLE, "playpause": MediaCommand.TOGGLE,
+    "next": MediaCommand.NEXT, "previous": MediaCommand.PREVIOUS, "prev": MediaCommand.PREVIOUS, "stop": MediaCommand.STOP,
 }
-
 _VOLUME_ALIASES: dict[str, VolumeCommand] = {
-    "mute": VolumeCommand.MUTE,
-    "unmute": VolumeCommand.UNMUTE,
-    "toggle_mute": VolumeCommand.TOGGLE_MUTE,
-    "up": VolumeCommand.UP,
-    "down": VolumeCommand.DOWN,
-    "set": VolumeCommand.SET,
+    "mute": VolumeCommand.MUTE, "unmute": VolumeCommand.UNMUTE, "toggle_mute": VolumeCommand.TOGGLE_MUTE,
+    "up": VolumeCommand.UP, "down": VolumeCommand.DOWN, "set": VolumeCommand.SET,
 }
-
 _WINDOW_ALIASES: dict[str, WindowCommand] = {
-    "focus": WindowCommand.FOCUS,
-    "minimize": WindowCommand.MINIMIZE,
-    "maximize": WindowCommand.MAXIMIZE,
-    "tile_left": WindowCommand.TILE_LEFT,
-    "tile_right": WindowCommand.TILE_RIGHT,
-    "close": WindowCommand.CLOSE,
+    "focus": WindowCommand.FOCUS, "minimize": WindowCommand.MINIMIZE, "maximize": WindowCommand.MAXIMIZE,
+    "tile_left": WindowCommand.TILE_LEFT, "tile_right": WindowCommand.TILE_RIGHT, "close": WindowCommand.CLOSE,
 }
 
 _DEFAULT_VIEWPORT_RECT = ScreenRect(x=0.0, y=0.0, width=1280.0, height=800.0)

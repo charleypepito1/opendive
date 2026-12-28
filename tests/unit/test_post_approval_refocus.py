@@ -56,14 +56,14 @@ def test_restore_target_app_focus_reactivates_any_app_on_approval() -> None:
             calls.append(f"focus:{app_name}")
             return type("R", (), {"ok": True})()
 
-    with patch("opendive_daemon.red_binding.sys.platform", "darwin"), patch(
+    with patch("opendive_daemon.red_executor.sys.platform", "darwin"), patch(
         "opendive_os.native_actions.restore_non_hud_focus",
         side_effect=lambda preferred_app=None: calls.append(f"mac_restore:{preferred_app}") or True,
-    ), patch("opendive_daemon.red_binding.time.sleep"):
+    ), patch("opendive_daemon.red_executor.time.sleep"):
         _rb._restore_target_app_focus_for_red(_FakeAdapter(), "Slack")
     assert calls == ["mac_restore:Slack"]
 
     calls.clear()
-    with patch("opendive_daemon.red_binding.sys.platform", "win32"), patch("opendive_daemon.red_binding.time.sleep"):
+    with patch("opendive_daemon.red_executor.sys.platform", "win32"), patch("opendive_daemon.red_executor.time.sleep"):
         _rb._restore_target_app_focus_for_red(_FakeAdapter(), "Notion")
     assert calls == ["focus:Notion"]

@@ -257,9 +257,8 @@ class WarmWhisperServerTranscriber(_ChunkBufferMixin):
                 proc.wait(timeout=1.0)
             except subprocess.TimeoutExpired:
                 self._signal_proc_group(proc, signal.SIGKILL)
-                with contextlib.suppress(OSError):
-                    proc.kill()
                 with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                    proc.kill()
                     proc.wait(timeout=1.0)
         if self._owns_client:
             with contextlib.suppress(Exception):

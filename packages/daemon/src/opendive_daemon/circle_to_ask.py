@@ -179,13 +179,7 @@ async def handle_circle_ask(
     bf = check_qa_blindfold(probe, cfg)
     if bf.blocked:
         target_desc = probe.active_app or probe.active_window_title or "this window"
-        blocked_ans = ev.QaAnswerEvent(
-            query=event.question,
-            answer=f"Circle-to-Ask is blocked by the privacy blindfold while {target_desc} is active.",
-            source="general",
-            speaking_tts=False,
-            citations=[],
-        )
+        blocked_ans = ev.QaAnswerEvent(query=event.question, answer=f"Circle-to-Ask is blocked by the privacy blindfold while {target_desc} is active.", source="general", speaking_tts=False, citations=[])
         if emit is not None:
             emit(blocked_ans)
         return blocked_ans
@@ -194,13 +188,7 @@ async def handle_circle_ask(
 
         scope_ok, scope_reason = check_scoped_app(probe, cfg)
         if not scope_ok:
-            scoped_ans = ev.QaAnswerEvent(
-                query=event.question,
-                answer=f"Circle-to-Ask is scoped to {cfg.scoped_app} ({scope_reason}).",
-                source="general",
-                speaking_tts=False,
-                citations=[],
-            )
+            scoped_ans = ev.QaAnswerEvent(query=event.question, answer=f"Circle-to-Ask is scoped to {cfg.scoped_app} ({scope_reason}).", source="general", speaking_tts=False, citations=[])
             if emit is not None:
                 emit(scoped_ans)
             return scoped_ans
@@ -292,23 +280,9 @@ async def handle_circle_ask(
             citations=[],
         )
 
-    final_ans = ev.QaAnswerEvent(
-        query=question,
-        answer=ans.answer,
-        source=ans.source,
-        speaking_tts=ans.speaking_tts,
-        citations=list(ans.citations),
-    )
+    final_ans = ev.QaAnswerEvent(query=question, answer=ans.answer, source=ans.source, speaking_tts=ans.speaking_tts, citations=list(ans.citations))
     if emit is not None:
-        emit(
-            ev.OverlayHighlightEvent(
-                target_id="circle-ask-callout",
-                bounds=event.bounds,
-                label=_truncate_callout(final_ans.answer),
-                style="ring",
-                ttl_ms=_CALLOUT_TTL_MS,
-            )
-        )
+        emit(ev.OverlayHighlightEvent(target_id="circle-ask-callout", bounds=event.bounds, label=_truncate_callout(final_ans.answer), style="ring", ttl_ms=_CALLOUT_TTL_MS))
         emit(final_ans)
     return final_ans
 
@@ -367,30 +341,17 @@ def run_circle_ask_from_voice(
             await asyncio.sleep(capture_delay_s)
         live_probe = _resolve_circle_probe(adapter, clean_q, fallback=selection.probe)
         await handle_circle_ask(
-            event,
-            probe=live_probe,
-            config=config,
-            safety_cfg=config.safety if config is not None else None,
-            qa_engine=qa_engine,
-            win_native_rpc=win_native_rpc,
-            screen_size=screen_size,
-            emit=emit,
+            event, probe=live_probe, config=config, safety_cfg=config.safety if config is not None else None,
+            qa_engine=qa_engine, win_native_rpc=win_native_rpc, screen_size=screen_size, emit=emit,
         )
 
     asyncio.run_coroutine_threadsafe(_run(), loop)
 
 
 async def handle_circle_ask_client_event(
-    event: ev.CircleAskEvent,
-    *,
-    coordinator: CircleListenCoordinator,
-    daemon: Any,
-    audio_runner: Any | None,
-    config: OpenDiveConfig,
-    win_native_rpc: Any | None,
-    screen_size: tuple[float, float] | None,
-    emit: Callable[[ev.ServerEvent], Any],
-    broadcast_runtime_settings: Callable[[], Any],
+    event: ev.CircleAskEvent, *, coordinator: CircleListenCoordinator, daemon: Any, audio_runner: Any | None,
+    config: OpenDiveConfig, win_native_rpc: Any | None, screen_size: tuple[float, float] | None,
+    emit: Callable[[ev.ServerEvent], Any], broadcast_runtime_settings: Callable[[], Any],
 ) -> None:
     """Dispatch Circle-to-Ask ``listen``, ``cancel``, or ``submit`` client events."""
     probe = _resolve_circle_probe(getattr(daemon, "adapter", None), event.question)
@@ -414,26 +375,14 @@ async def handle_circle_ask_client_event(
     emit(ev.StatusUpdateEvent(phase="thinking", detail="Inspecting selection..."))
     qa_engine = getattr(daemon.agent_loop, "_qa_engine", None) if getattr(daemon, "agent_loop", None) is not None else None
     await handle_circle_ask(
-        event,
-        probe=probe,
-        config=config,
-        safety_cfg=config.safety,
-        qa_engine=qa_engine,
-        win_native_rpc=win_native_rpc,
-        screen_size=screen_size,
-        emit=emit,
+        event, probe=probe, config=config, safety_cfg=config.safety, qa_engine=qa_engine,
+        win_native_rpc=win_native_rpc, screen_size=screen_size, emit=emit,
     )
 
 
 def build_circle_voice_interceptor(
-    *,
-    coordinator: CircleListenCoordinator,
-    loop: asyncio.AbstractEventLoop,
-    daemon: Any,
-    config: OpenDiveConfig,
-    win_native_rpc: Any | None,
-    screen_size_fn: Callable[[], tuple[float, float] | None],
-    emit: Callable[[ev.ServerEvent], Any],
+    *, coordinator: CircleListenCoordinator, loop: asyncio.AbstractEventLoop, daemon: Any, config: OpenDiveConfig,
+    win_native_rpc: Any | None, screen_size_fn: Callable[[], tuple[float, float] | None], emit: Callable[[ev.ServerEvent], Any],
 ) -> Callable[[Any], bool]:
     """Return an ``AudioPipelineRunner.utterance_interceptor`` routing speech to active circle selection."""
 
@@ -448,15 +397,8 @@ def build_circle_voice_interceptor(
             return True
         qa_engine = getattr(daemon.agent_loop, "_qa_engine", None) if getattr(daemon, "agent_loop", None) is not None else None
         run_circle_ask_from_voice(
-            loop,
-            sel,
-            getattr(utt, "text", ""),
-            config=config,
-            qa_engine=qa_engine,
-            win_native_rpc=win_native_rpc,
-            adapter=getattr(daemon, "adapter", None),
-            screen_size=screen_size_fn(),
-            emit=emit,
+            loop, sel, getattr(utt, "text", ""), config=config, qa_engine=qa_engine,
+            win_native_rpc=win_native_rpc, adapter=getattr(daemon, "adapter", None), screen_size=screen_size_fn(), emit=emit,
         )
         return True
 
@@ -464,11 +406,6 @@ def build_circle_voice_interceptor(
 
 
 __all__ = [
-    "CircleListenCoordinator",
-    "PendingCircleSelection",
-    "build_circle_voice_interceptor",
-    "crop_circled_region",
-    "handle_circle_ask",
-    "handle_circle_ask_client_event",
-    "run_circle_ask_from_voice",
+    "CircleListenCoordinator", "PendingCircleSelection", "build_circle_voice_interceptor",
+    "crop_circled_region", "handle_circle_ask", "handle_circle_ask_client_event", "run_circle_ask_from_voice",
 ]

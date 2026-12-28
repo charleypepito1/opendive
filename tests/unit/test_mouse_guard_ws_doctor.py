@@ -56,37 +56,11 @@ def test_mouse_guard_ignores_synthetic_tag_and_injected_flags() -> None:
     assert is_windows_injected_mouse_flags(0) is False
 
     # macOS synthetic magic tag ("ODIV") - 500 px jump must NEVER self-abort
-    assert (
-        guard.handle_mouse_event(
-            MouseEventSample(
-                x=600.0, y=100.0, timestamp_ms=10.0,
-                is_injected=False, event_source_user_data=OPENDIVE_SYNTHETIC_EVENT_TAG,
-                source_state_id=0,
-            )
-        )
-        is False
-    )
+    assert guard.handle_mouse_event(MouseEventSample(x=600.0, y=100.0, timestamp_ms=10.0, is_injected=False, event_source_user_data=OPENDIVE_SYNTHETIC_EVENT_TAG, source_state_id=0)) is False
     # Windows WH_MOUSE_LL LLMHF_INJECTED bit 0
-    assert (
-        guard.handle_mouse_event(
-            MouseEventSample(
-                x=700.0, y=500.0, timestamp_ms=20.0,
-                is_injected=is_windows_injected_mouse_flags(LLMHF_INJECTED),
-            )
-        )
-        is False
-    )
+    assert guard.handle_mouse_event(MouseEventSample(x=700.0, y=500.0, timestamp_ms=20.0, is_injected=is_windows_injected_mouse_flags(LLMHF_INJECTED))) is False
     # macOS synthetic private event source state (-1)
-    assert (
-        guard.handle_mouse_event(
-            MouseEventSample(
-                x=900.0, y=900.0, timestamp_ms=30.0,
-                is_injected=False, event_source_user_data=0,
-                source_state_id=CG_EVENT_SOURCE_STATE_PRIVATE,
-            )
-        )
-        is False
-    )
+    assert guard.handle_mouse_event(MouseEventSample(x=900.0, y=900.0, timestamp_ms=30.0, is_injected=False, event_source_user_data=0, source_state_id=CG_EVENT_SOURCE_STATE_PRIVATE)) is False
     assert aborts == []
     assert guard.ignored_synthetic_count == 3
     assert guard.active is True

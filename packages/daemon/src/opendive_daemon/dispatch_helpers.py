@@ -6,7 +6,6 @@ import asyncio
 import atexit
 import contextlib
 import threading
-import time
 from collections.abc import Callable, Coroutine, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -16,9 +15,7 @@ from uuid import uuid4
 from opendive_os import AdapterResult
 from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe, PlannedStep
 from opendive_protocol.events import (
-    ActionResultEvent,
     DaemonState,
-    ExecutionMode,
     ExecutionTier,
     RiskTier,
     TriggerSource,
@@ -26,8 +23,7 @@ from opendive_protocol.events import (
 from opendive_router import SafetyDecision
 
 if TYPE_CHECKING:
-    from opendive_daemon.agent_loop import AgentRunResult
-    from opendive_daemon.headless import HeadlessDaemon
+    pass
 
 
 class KeytermTarget(Protocol):
@@ -196,116 +192,6 @@ def build_escalated_plan(
     )
 
 
-def run_live_agent_turn(
-    daemon: HeadlessDaemon,
-    utterance: str,
-    probe: ContextProbe,
-    *,
-    tier: ExecutionTier,
-    trigger_source: TriggerSource,
-    stt_ms: float,
-    router_ms: float,
-    started: float,
-    human_approved: bool = False,
-    action_id: str | None = None,
-) -> DispatchOutcome:
-    """Execute one live Tier-2 / Tier-3 / Q&A / Guide turn through ``daemon.agent_loop``."""
-    assert daemon.agent_loop is not None
-    resolved_action_id = action_id or daemon.fsm.active_action_id or f"agt-{uuid4().hex[:12]}"
-    if daemon.fsm.state in {DaemonState.ROUTING, DaemonState.AWAITING_CONFIRM}:
-        daemon._emit(
-            daemon.fsm.begin_executing(
-                resolved_action_id,
-                risk=RiskTier.RED if human_approved else RiskTier.GREEN,
-                human_approved=human_approved,
-            )
-        )
-    if daemon.input_guard is not None:
-        daemon.input_guard.activate(grace_ms=900.0 if human_approved else 350.0)
-    try:
-        coro = (
-            daemon.agent_loop.run_qa(
-                utterance,
-                probe,
-                guide_highlight=(daemon.execution_mode == ExecutionMode.GUIDE),
-            )
-            if tier == ExecutionTier.QA
-            else daemon.agent_loop.run_task(
-                utterance,
-                probe,
-                mode=daemon.execution_mode,
-                abort_check=lambda: daemon.fsm.state != DaemonState.EXECUTING,
-                human_approved=human_approved,
-            )
-        )
-        res: AgentRunResult = run_coro_sync(coro)
-    finally:
-        if daemon.input_guard is not None:
-            daemon.input_guard.deactivate()
-
-    total_ms = stt_ms + (time.perf_counter() - started) * 1000.0
-    if res.status == "needs_confirmation":
-        if daemon.fsm.state == DaemonState.EXECUTING:
-            daemon._emit(daemon.fsm.steer_mid_task("needs_red_confirm"))
-        red_plan = build_escalated_plan(
-            utterance,
-            tier=res.tier,
-            risk=RiskTier.RED,
-            trigger_source=trigger_source,
-            summary=res.message,
-            requires_confirmation=True,
-        )
-        dec = SafetyDecision(
-            accepted=False,
-            risk=RiskTier.RED,
-            requires_confirmation=True,
-            veto_countdown_ms=None,
-            reason=res.message,
-            escalation_tier=res.tier,
-            forced_red_override=True,
-        )
-        return daemon._pause_for_confirmation(
-            red_plan,
-            dec,
-            probe,
-            trigger_source=trigger_source,
-            stt_ms=stt_ms,
-            router_ms=router_ms,
-            started=started,
-            target_bounds=res.target_bounds,
-        )
-    if daemon.fsm.state == DaemonState.EXECUTING:
-        daemon._emit(daemon.fsm.complete(res.status))
-    evt_status: Literal["ok", "cancelled", "rejected", "error"] = (
-        "ok"
-        if res.status in {"ok", "dry_run"}
-        else ("cancelled" if res.status == "aborted" else ("rejected" if res.status == "blocked" else "error"))
-    )
-    daemon._emit(
-        ActionResultEvent(
-            action_id=resolved_action_id,
-            status=evt_status,
-            message=res.message,
-            tier=res.tier,
-            latency_ms=max(0.0, total_ms),
-        )
-    )
-    daemon.recent_actions.append(res.message)
-    out_status: Literal["executed", "rejected", "aborted"] = (
-        "executed"
-        if res.status in {"ok", "dry_run"}
-        else ("aborted" if res.status == "aborted" else "rejected")
-    )
-    return DispatchOutcome(
-        status=out_status,
-        state=daemon.fsm.state,
-        action_id=resolved_action_id,
-        tier=res.tier.value,
-        message=res.message,
-        total_ms=total_ms,
-    )
-
-
 __all__ = [
     "DispatchOutcome",
     "KeytermTarget",
@@ -313,6 +199,5 @@ __all__ = [
     "build_escalated_plan",
     "get_daemon_loop",
     "run_coro_sync",
-    "run_live_agent_turn",
     "shutdown_daemon_loop",
 ]

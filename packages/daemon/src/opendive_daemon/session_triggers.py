@@ -119,14 +119,9 @@ class WatchRuleRegistry:
         if not key:
             raise ValueError("trigger_phrase must not be empty")
         stored = WatchRule(
-            trigger_phrase=key,
-            instruction=rule.instruction.strip(),
-            target_region=rule.target_region,
-            target_hint=rule.target_hint.strip(),
-            spoiler_free=rule.spoiler_free,
-            prefer_vision=rule.prefer_vision,
-            mode=rule.mode,
-            created_at=rule.created_at or time.monotonic(),
+            trigger_phrase=key, instruction=rule.instruction.strip(), target_region=rule.target_region,
+            target_hint=rule.target_hint.strip(), spoiler_free=rule.spoiler_free,
+            prefer_vision=rule.prefer_vision, mode=rule.mode, created_at=rule.created_at or time.monotonic(),
         )
         self._rules[key] = stored
         return stored
@@ -293,16 +288,9 @@ def extract_cowork_and_triggers(utterance: str, *, prior: CoWorkPlan | None = No
         )
 
     return CoWorkPlan(
-        immediate_goal="" if pure_rule else (immediate or raw),
-        user_region=user_region,
-        agent_region=agent_region,
-        user_target=user_target,
-        agent_target=agent_target,
-        draft_only=draft_only,
-        watch_rules=tuple(rules),
-        execution_guidance="\n".join(guidance_parts),
-        sides=tuple(sides.items()),
-        pure_rule_registration=pure_rule,
+        immediate_goal="" if pure_rule else (immediate or raw), user_region=user_region, agent_region=agent_region,
+        user_target=user_target, agent_target=agent_target, draft_only=draft_only, watch_rules=tuple(rules),
+        execution_guidance="\n".join(guidance_parts), sides=tuple(sides.items()), pure_rule_registration=pure_rule,
     )
 
 

@@ -332,17 +332,7 @@ def attach_live_frame_gate_v36(
 def make_live_frame_blindfold_fn(config: OpenDiveConfig) -> Callable[[Any], bool]:
     """Build a ``LiveFrameGate`` blindfold predicate checking each keyframe's app/title/URL."""
     check = _make_watcher_blindfold_fn(config)
-
-    def _gate_check(item: Any) -> bool:
-        return check(
-            str(getattr(item, "app_id", "") or ""),
-            str(getattr(item, "window_title", "") or ""),
-            str(getattr(item, "url", "") or ""),
-            bool(getattr(item, "is_incognito", False)),
-            bool(getattr(item, "has_password_field", False)),
-        )
-
-    return _gate_check
+    return lambda item: check(str(getattr(item, "app_id", "") or ""), str(getattr(item, "window_title", "") or ""), str(getattr(item, "url", "") or ""), bool(getattr(item, "is_incognito", False)), bool(getattr(item, "has_password_field", False)))
 
 
 def _make_watcher_blindfold_fn(config: OpenDiveConfig) -> Callable[[str, str, str, bool, bool], bool]:
@@ -351,12 +341,7 @@ def _make_watcher_blindfold_fn(config: OpenDiveConfig) -> Callable[[str, str, st
     def _check(app_id: str, title: str, url: str, is_incog: bool, has_pw: bool) -> bool:
         if is_incog or has_pw:
             return True
-        if not bf_cfg.enabled:
-            return False
-        return check_blindfold(
-            ContextProbe(utterance="", active_app=app_id, active_window_title=title, active_url=url or None),
-            bf_cfg,
-        ).blocked
+        return bf_cfg.enabled and check_blindfold(ContextProbe(utterance="", active_app=app_id, active_window_title=title, active_url=url or None), bf_cfg).blocked
 
     return _check
 

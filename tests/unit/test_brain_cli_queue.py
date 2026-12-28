@@ -79,19 +79,8 @@ def test_brain_research_gemini_grounding_and_ddg_fallback() -> None:
 
     def _gem_handler(request: httpx.Request) -> httpx.Response:
         seen_urls.append(str(request.url))
-        body = json.loads(request.content.decode("utf-8"))
-        assert body["tools"] == [{"google_search": {}}]
-        return httpx.Response(
-            200,
-            json={
-                "candidates": [
-                    {
-                        "content": {"parts": [{"text": "Open AnyDesk, type the 9-digit address in Remote Desk, press Enter."}]},
-                        "groundingMetadata": {"groundingChunks": [{"web": {"title": "AnyDesk Docs"}}]},
-                    }
-                ]
-            },
-        )
+        assert json.loads(request.content.decode("utf-8"))["tools"] == [{"google_search": {}}]
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "Open AnyDesk, type the 9-digit address in Remote Desk, press Enter."}]}, "groundingMetadata": {"groundingChunks": [{"web": {"title": "AnyDesk Docs"}}]}}]})
 
     orch = bp.BrainOrchestrator(
         VisionEndpoint("gemini", "gemini-helium", "https://example.test/gem", "AIzaSyRealValidGeminiKey999", "gemini_native"),

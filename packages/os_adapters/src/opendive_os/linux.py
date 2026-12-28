@@ -235,6 +235,16 @@ class LinuxAdapter:
             (e for e in self.list_installed_apps() if e.name.lower() == needle or (e.bundle_id and e.bundle_id.lower() == needle) or e.path == query or needle in e.aliases),
             None,
         )
+        def _launch(argv: Sequence[str], label: str, backend: str, extra: dict[str, object]) -> AdapterResult:
+            if self._runner is _default_runner:
+                try:
+                    subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                    return AdapterResult(ok=True, message=f"Launched {label}", data={"backend": backend, **extra})
+                except OSError:
+                    return AdapterResult(ok=False, code="launch_failed", message=f"Failed to launch {label}")
+            res = self._run_safe(argv)
+            return AdapterResult(ok=True, message=f"Launched {label}", data={"backend": backend, **extra}) if (res and res.returncode == 0) else AdapterResult(ok=False, code="launch_failed", message=f"Failed to launch {label}")
+
         if matched is not None or query.endswith(".desktop"):
             desktop_id = matched.bundle_id if matched and matched.bundle_id else Path(query).stem
             if (gtk_launch := self._which("gtk-launch")) and not desktop_id.startswith("-"):
@@ -243,28 +253,10 @@ class LinuxAdapter:
                     return AdapterResult(ok=True, message=f"Launched {desktop_id}", data={"backend": "gtk-launch", "target": desktop_id})
             desktop_path = Path(matched.path if matched else query)
             if desktop_path.is_file() and (parsed := _parse_desktop_file(desktop_path)) is not None and (argv := _exec_line_to_argv(parsed[1])):
-                if self._runner is _default_runner:
-                    try:
-                        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-                        return AdapterResult(ok=True, message=f"Launched {parsed[0]}", data={"backend": "desktop-exec", "argv": argv})
-                    except OSError:
-                        return AdapterResult(ok=False, code="launch_failed", message=f"Failed to execute desktop entry: {parsed[0]}")
-                res = self._run_safe(argv)
-                if res is not None and res.returncode == 0:
-                    return AdapterResult(ok=True, message=f"Launched {parsed[0]}", data={"backend": "desktop-exec", "argv": argv})
-                return AdapterResult(ok=False, code="launch_failed", message=f"Failed to execute desktop entry: {parsed[0]}")
+                return _launch(argv, parsed[0], "desktop-exec", {"argv": argv})
         binary = query if Path(query).is_file() else self._which(query)
         if binary:
-            if self._runner is _default_runner:
-                try:
-                    subprocess.Popen([binary], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-                    return AdapterResult(ok=True, message=f"Launched {query}", data={"backend": "binary", "target": binary})
-                except OSError:
-                    return AdapterResult(ok=False, code="launch_failed", message=f"Failed to launch binary: {query}")
-            res = self._run_safe([binary])
-            if res is not None and res.returncode == 0:
-                return AdapterResult(ok=True, message=f"Launched {query}", data={"backend": "binary", "target": binary})
-            return AdapterResult(ok=False, code="launch_failed", message=f"Failed to launch binary: {query}")
+            return _launch([binary], query, "binary", {"target": binary})
         return AdapterResult(ok=False, code="app_not_found", message=f"Application not found: {query}")
 
     def get_active_window(self) -> ActiveWindowInfo:

@@ -24,6 +24,7 @@ from opendive_daemon import v38_overlay_feedback as _v38
 from opendive_daemon import verification as _ver
 from opendive_daemon import visual_actions as _va
 from opendive_daemon import visual_batch_runner as _vbr
+from opendive_daemon import visual_recrop as _vr
 from opendive_daemon import visual_stream_turn as _vst
 from opendive_daemon import writing_style as _ws
 from opendive_daemon.agent_backends import AgentRunResult, ObservationSnapshot
@@ -44,7 +45,6 @@ from opendive_protocol.actions import ContextProbe
 from opendive_protocol.config import OpenDiveConfig
 from opendive_protocol.events import ExecutionMode, ExecutionTier, ScreenRect
 from opendive_router import safety_gate as _sg
-from opendive_router.structured_router import scrub_secrets
 
 _execute_visual_action = _va.execute_visual_action
 click_point, drag_points, move_pointer, press_hotkey, restore_non_hud_focus, scroll_with_focus_restore, slow_scroll = (
@@ -203,11 +203,7 @@ class VisualActionExecutor:
         return self.visual_planner.plan_visual_steps_stream(goal, **kw)
 
     async def _request_native_recrop(self, *, goal: str, probe: ContextProbe, base_img: Image.Image, norm_x: float, norm_y: float, transform: _vt.LetterboxTransform, history: list[str], reason_note: str, window_bounds: ScreenRect | None = None) -> tuple[VisualPlanStep, _vt.LetterboxTransform]:
-        rx, ry, aligned_tx = _v38.realign_recrop_transform(base_img, norm_x, norm_y, transform, window_bounds=window_bounds, canvas_size=self.config.vision.letterbox_size)
-        zoom_canvas, zoom_tx = _vt.crop_zoom_quadrant(base_img, rx, ry, aligned_tx)
-        zoom_bytes, zoom_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(zoom_canvas, zoom_tx))
-        outcome = await self._plan_step(goal, frame_bytes=zoom_bytes, history=[*history, reason_note], active_app=probe.active_app, image_mime=zoom_mime, transform=zoom_tx, prefer_escalation=True)
-        return (outcome.steps[0] if outcome.steps else outcome.step, zoom_tx)
+        return await _vr.request_native_recrop(self, goal=goal, probe=probe, base_img=base_img, norm_x=norm_x, norm_y=norm_y, transform=transform, history=history, reason_note=reason_note, window_bounds=window_bounds)
 
     def _verify_and_record(self, *, before_img: Image.Image, after_cap: _vt.CapturedWindow, after_img: Image.Image, logical_xy: tuple[float, float] | None, task_id: str, epoch: int, step_idx: int, recrop_attempt: int) -> tuple[bool, bool, str]:
         gate_dec = self.change_gate.check(after_img, focus_xy=logical_xy, roi_size=self.roi_size, window_bounds=after_cap.window_bounds)
@@ -241,38 +237,11 @@ class VisualActionExecutor:
         cur_bounds: ScreenRect | None, step_idx: int, mode: ExecutionMode, human_approved: bool, task_id: str, epoch: int,
         recrop_attempt: int, abort_check: Callable[[], bool] | None, history: list[str], verified_major_clicks: dict[str, int],
     ) -> tuple[AgentRunResult | None, Image.Image, ScreenRect | None, bool, bool, str]:
-        assert step.x is not None and step.y is not None
-        if (veto := self._check_control_gates(step=step, step_idx=step_idx, task_id=task_id, epoch=epoch, abort_check=abort_check, history=history)) is not None:
-            return (veto, cur_img, cur_bounds, False, False, "")
-        try:
-            retry_step, zoom_tx = await self._request_native_recrop(goal=goal, probe=probe, base_img=cur_img, norm_x=step.x, norm_y=step.y, transform=active_transform, history=history, reason_note="Previous click produced no visual change; zoomed 2x2 native recrop around target.", window_bounds=cur_bounds)
-        except Exception as exc:
-            return (AgentRunResult(status="error", message=scrub_secrets(f"Visual planner failed during recrop: {exc}"), tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img, cur_bounds, False, False, "")
-        if (term := self._terminal_step_result(retry_step, step_idx, history)) is not None:
-            return (term, cur_img, cur_bounds, False, False, "")
-        r_xy, r_bounds = None, None
-        if retry_step.x is not None and retry_step.y is not None:
-            try:
-                rpt = _vt.unmap_normalized_point(retry_step.x, retry_step.y, zoom_tx, strict_content_bounds=True)
-            except _vt.OutOfContentBoundsError as exc:
-                self._record_oob(exc, task_id, epoch, step_idx, recrop_attempt)
-                return (None, cur_img, cur_bounds, False, False, "")
-            r_xy, r_bounds = (rpt.x, rpt.y), ScreenRect(x=rpt.x - 18.0, y=rpt.y - 18.0, width=36.0, height=36.0)
-        for early in (self._check_safety(retry_step, probe=probe, step_idx=step_idx, mode=mode, human_approved=human_approved, history=history, target_bounds=r_bounds, logical_xy=r_xy), self._check_control_gates(step=retry_step, step_idx=step_idx, task_id=task_id, epoch=epoch, abort_check=abort_check, history=history)):
-            if early is not None:
-                return (early, cur_img, cur_bounds, False, False, "")
-        r_ok, r_desc = await asyncio.to_thread(self._action_runner, retry_step, logical_xy=r_xy, adapter=self.adapter, abort_check=abort_check)
-        history.append(f"[recrop] {r_desc}")
-        if not r_ok:
-            self.outcome_ledger.record(_ver.OutcomeCode.TOOL_ERROR, task_id=task_id, epoch=epoch, step_index=step_idx, component="visual_executor", detail=r_desc)
-            return (AgentRunResult(status="error", message=r_desc, tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history), cur_img, cur_bounds, False, False, "")
-        if self.batch_delay_s > 0:
-            await asyncio.sleep(self.batch_delay_s)
-        retry_cap, retry_img = self._capture_screen()
-        r_changed, r_major, r_note = self._verify_and_record(before_img=cur_img, after_cap=retry_cap, after_img=retry_img, logical_xy=r_xy, task_id=task_id, epoch=epoch, step_idx=step_idx, recrop_attempt=recrop_attempt)
-        history[-1] = f"{history[-1]} {r_note}"
-        rec_hit, rec_lbl = self._record_major_click(retry_step, step.label, r_major, verified_major_clicks, history)
-        return (None, retry_img, retry_cap.window_bounds, r_changed or (retry_step.action in _nc.SELF_EVIDENT_ACTIONS), rec_hit, rec_lbl)
+        return await _vr.try_recrop_after_miss(
+            self, goal=goal, probe=probe, step=step, active_transform=active_transform, cur_img=cur_img,
+            cur_bounds=cur_bounds, step_idx=step_idx, mode=mode, human_approved=human_approved, task_id=task_id, epoch=epoch,
+            recrop_attempt=recrop_attempt, abort_check=abort_check, history=history, verified_major_clicks=verified_major_clicks,
+        )
 
     async def run(
         self, goal: str, probe: ContextProbe, *, mode: ExecutionMode = ExecutionMode.BACKGROUND, max_steps: int = 8,
@@ -371,22 +340,12 @@ class VisualActionExecutor:
                 live_app = raw_live if (raw_live and "opendive" not in raw_live.lower()) else (st.expected_app or (probe.active_app if "opendive" not in (probe.active_app or "").lower() else ""))
                 live_tab, _ = await asyncio.gather(
                     _va.fetch_live_browser_tab(self.browser_bridge, safety=self.config.safety, probe=probe),
-                    _gl.refresh_gbuffer_for_visual_step(
-                        gbuffer=self.desktop_gbuffer, probe=probe, active_app=live_app or "",
-                        config=self.config, adapter=self.adapter, win_native_rpc=self.win_native_rpc,
-                        browser_bridge=self.browser_bridge,
-                        visual_redactor_ready=bool(self.visual_redactor is not None and getattr(self.visual_redactor, "ready", False)),
-                    ),
+                    _gl.refresh_gbuffer_for_visual_step(gbuffer=self.desktop_gbuffer, probe=probe, active_app=live_app or "", config=self.config, adapter=self.adapter, win_native_rpc=self.win_native_rpc, browser_bridge=self.browser_bridge, visual_redactor_ready=bool(self.visual_redactor is not None and getattr(self.visual_redactor, "ready", False))),
                 )
                 curr_snap = self.desktop_gbuffer.snapshot() if self.desktop_gbuffer is not None else None
                 delta_text, delta_count = _sv.build_gbuffer_delta_text(st.world_state.prev_gbuffer_snap, curr_snap, transform=st.world_state.prev_transform)
                 from opendive_daemon.fastpath_guards import is_interactive_game_goal
-                obs_mode, roi_box = st.world_state.decide_mode(
-                    step_idx=step_idx, active_app=live_app or "", active_url=live_tab[1] or probe.active_url or "",
-                    window_bounds=captured.window_bounds, curr_snap=curr_snap, delta_count=delta_count,
-                    curr_frame=base_img, prefer_escalation=(consecutive_pivots > 0 or brain_state.veto_pending_action),
-                    allow_roi=not is_interactive_game_goal(goal),
-                )
+                obs_mode, roi_box = st.world_state.decide_mode(step_idx=step_idx, active_app=live_app or "", active_url=live_tab[1] or probe.active_url or "", window_bounds=captured.window_bounds, curr_snap=curr_snap, delta_count=delta_count, curr_frame=base_img, prefer_escalation=(consecutive_pivots > 0 or brain_state.veto_pending_action), allow_roi=not is_interactive_game_goal(goal))
                 if obs_mode == "text_only" and not bool(getattr(self.visual_planner, "supports_text_only_turns", False)):
                     obs_mode = "full"
                 fov = _v37.prepare_foveated_step_frame(base_img, captured, self.config, escalation=self.escalation, encode_fn=self._encode_frame) if total_turns == 1 else None
@@ -405,10 +364,7 @@ class VisualActionExecutor:
                     self.last_mog_marks = marks or self.last_mog_marks
                     padded, transform = _vt.letterbox_pad_image(vlm_src, canvas_size=self.config.vision.letterbox_size, window_bounds=captured.window_bounds)
                     frame_bytes, image_mime = self._encode_frame(_vh.annotate_letterbox_for_vlm(padded, transform))
-                st.world_state.commit_observation(
-                    mode=obs_mode, active_app=live_app or "", active_url=live_tab[1] or probe.active_url or "",
-                    window_bounds=captured.window_bounds, curr_snap=curr_snap, curr_frame=base_img, transform=transform,
-                )
+                st.world_state.commit_observation(mode=obs_mode, active_app=live_app or "", active_url=live_tab[1] or probe.active_url or "", window_bounds=captured.window_bounds, curr_snap=curr_snap, curr_frame=base_img, transform=transform)
                 t_frames = _v36.select_temporal_frames_v36(self.keyframe_ring, goal) if (total_turns == 1 and obs_mode == "full") else []
                 self.last_temporal_frames = t_frames if len(t_frames) >= 2 else self.last_temporal_frames
                 obs_ms = (time.perf_counter() - t_step) * 1000.0
@@ -416,15 +372,7 @@ class VisualActionExecutor:
                 if (state_banner := st.world_state.build_state_banner()) is not None:
                     rendered_hist = [state_banner, *rendered_hist]
                 rendered_hist = _sv.compact_visual_history(rendered_hist)
-                turn_or_err = await _vst.run_streaming_or_batch_turn(
-                    self, st, step_idx=step_idx, base_img=base_img,
-                    captured_bounds=captured.window_bounds, transform=transform,
-                    frame_bytes=frame_bytes, image_mime=image_mime, rendered_hist=rendered_hist,
-                    live_app=live_app, live_tab=live_tab, t_frames=t_frames, media_res=media_res,
-                    prefer_escalation=(consecutive_pivots > 0 or brain_state.veto_pending_action),
-                    state_token=state_token, t_step=t_step, obs_ms=obs_ms,
-                    obs_mode=obs_mode, state_delta_text=delta_text,
-                )
+                turn_or_err = await _vst.run_streaming_or_batch_turn(self, st, step_idx=step_idx, base_img=base_img, captured_bounds=captured.window_bounds, transform=transform, frame_bytes=frame_bytes, image_mime=image_mime, rendered_hist=rendered_hist, live_app=live_app, live_tab=live_tab, t_frames=t_frames, media_res=media_res, prefer_escalation=(consecutive_pivots > 0 or brain_state.veto_pending_action), state_token=state_token, t_step=t_step, obs_ms=obs_ms, obs_mode=obs_mode, state_delta_text=delta_text)
                 if isinstance(turn_or_err, AgentRunResult):
                     turn_or_err.model_calls = self._run_model_requests
                     return turn_or_err
@@ -457,14 +405,7 @@ class VisualActionExecutor:
                 if turn.pivot_blocked:
                     consecutive_pivots += 1
                     if consecutive_pivots >= 3:
-                        return AgentRunResult(
-                            status="ask_user",
-                            message="I got stuck repeating the same action - how would you like me to proceed?",
-                            tier=ExecutionTier.TIER3A,
-                            steps_taken=step_idx,
-                            history=history,
-                            question_options=("Try a different way", "I'll take over", "Cancel"),
-                        )
+                        return AgentRunResult(status="ask_user", message="I got stuck repeating the same action - how would you like me to proceed?", tier=ExecutionTier.TIER3A, steps_taken=step_idx, history=history, question_options=("Try a different way", "I'll take over", "Cancel"))
                     if pivot_grants < max_pivot_grants:
                         pivot_grants += 1
                     else:

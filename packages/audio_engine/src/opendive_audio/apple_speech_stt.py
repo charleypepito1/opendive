@@ -355,13 +355,11 @@ class AppleSpeechTranscriber:
         with contextlib.suppress(subprocess.TimeoutExpired, OSError):
             proc.wait(timeout=0.5)
         if proc.poll() is None:
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
                 os.killpg(os.getpgid(proc.pid), signal.SIGTERM) if sys.platform != "win32" else proc.terminate()
-            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
                 proc.wait(timeout=0.3)
-            with contextlib.suppress(OSError):
-                proc.kill()
             with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                proc.kill()
                 proc.wait(timeout=0.5)
 
     def close(self) -> None:

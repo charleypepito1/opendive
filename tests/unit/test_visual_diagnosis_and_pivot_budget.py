@@ -160,6 +160,7 @@ def test_surface_macos_browser_uses_zero_tcc_appkit_and_resolved_mixed_case_bund
     import subprocess
     import sys
 
+    from opendive_os import macos_apps as ma
     from opendive_os import tab_switcher as ts
 
     activated: list[tuple[str | None, str | None]] = []
@@ -174,7 +175,7 @@ def test_surface_macos_browser_uses_zero_tcc_appkit_and_resolved_mixed_case_bund
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.setattr(ts, "activate_macos_running_app", _fake_activate)
+    monkeypatch.setattr(ma, "activate_macos_running_app", _fake_activate)
     monkeypatch.setattr(subprocess, "run", _fake_run)
 
     ts.surface_macos_browser("com.brave.browser")

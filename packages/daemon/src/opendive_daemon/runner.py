@@ -25,11 +25,11 @@ from opendive_daemon.diag_log import close_daemon_log, init_daemon_log, log_diag
 from opendive_daemon.headless import HeadlessDaemon
 from opendive_daemon.human_tone import create_runtime_micro_acks, handle_micro_ack_event
 from opendive_daemon.local_llm_manager import LocalLlamaManager, diagnose_router_readiness
-from opendive_daemon.overlay_prefs_voice import persist_overlay_prefs
+from opendive_daemon.runtime_settings import RuntimeSettingsController
 from opendive_daemon.telemetry import LatencyLogger
 from opendive_daemon.user_config import user_config_dir
 from opendive_daemon.ws_server import LoopbackWsServer
-from opendive_mcp.gemini_live_client import GeminiLiveClient, SafeLiveToolBridge
+from opendive_mcp.gemini_live_client import GeminiLiveClient
 from opendive_mcp.mouse_guard import PhysicalOverrideGuard
 from opendive_mcp.mouse_hook import LiveInputGuard
 from opendive_os import OSAdapter, get_os_adapter
@@ -64,107 +64,6 @@ def _load_runtime_context(
         config = config.model_copy(update={"safety": config.safety.model_copy(update={"scoped_app": scoped_app})})
     m_path = _sw.resolve_default_macros_path(macros_path, config=config)
     return config, (load_macros(m_path) if m_path is not None else MacrosFile()), (adapter if adapter is not None else (None if dry_run else get_os_adapter()))
-
-
-class RuntimeSettingsController:
-    """Manages live HUD runtime toggles (mic privacy mode, Gemini Live bridge) & status broadcasts."""
-
-    def __init__(
-        self, daemon: HeadlessDaemon, *, audio_runner_ref: list[AudioPipelineRunner | None] | None = None,
-        browser_bridge: BrowserBridgeServer | None = None, emit: Callable[[Any], None] | None = None,
-        environ: Mapping[str, str] | None = None, keyframe_ring: Any | None = None,
-        loop: asyncio.AbstractEventLoop | None = None,
-    ) -> None:
-        self.daemon, self.browser_bridge = daemon, browser_bridge
-        self._audio_runner_ref = audio_runner_ref if audio_runner_ref is not None else [None]
-        self._emit, self._environ = emit or (lambda _evt: None), environ
-        self._keyframe_ring, self._loop, self.live_mode_enabled = keyframe_ring, loop, False
-        self.live_client: GeminiLiveClient | None = None
-        self.live_tool_bridge: SafeLiveToolBridge | None = None
-        self.live_frame_gate: Any | None = None
-        self._live_gate_detach: Callable[[], None] | None = None
-
-    def _active_brain(self) -> str:
-        if self.live_mode_enabled:
-            return "gemini-4-live"
-        r = self.daemon.config.router
-        return f"{r.byom_provider}:{r.byom_model}" if (r.byom_provider and r.byom_model) else (r.byom_model or r.primary_model)
-
-    def snapshot(self) -> ev.RuntimeSettingsEvent:
-        ar = self._audio_runner_ref[0] if self._audio_runner_ref else None
-        return ev.RuntimeSettingsEvent(mic_privacy_mode=ar.mic_privacy_mode if ar is not None else self.daemon.config.audio.mic_privacy_mode, mic_hardware_open=bool(ar.mic_hardware_open) if ar is not None else False, live_mode_enabled=self.live_mode_enabled, active_brain=self._active_brain(), browser_bridge_connected=bool(self.browser_bridge is not None and self.browser_bridge.is_connected), global_hotkey=self.daemon.config.overlay.global_hotkey, overlay_prefs=self.daemon.config.overlay.prefs)
-
-    def broadcast_runtime_settings(self) -> ev.RuntimeSettingsEvent:
-        evt = self.snapshot()
-        self._emit(evt)
-        return evt
-
-    def _detach_live_gate(self) -> None:
-        if self._live_gate_detach is not None:
-            with contextlib.suppress(Exception):
-                self._live_gate_detach()
-        self._live_gate_detach = self.live_frame_gate = None
-
-    def cancel_live(self, reason: str = "abort") -> None:
-        self._detach_live_gate()
-        if self.live_tool_bridge is not None:
-            self.live_tool_bridge.cancel_external(reason)
-
-    def _live_tool_handler(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        utterance = str(args.get("utterance") or args.get("command") or args.get("text") or "").strip()
-        if utterance:
-            out = self.daemon.on_utterance(utterance, ev.TriggerSource.VOICE)
-            return {"ok": out.status in {"executed", "dictated"}, "status": out.status, "message": out.message}
-        return {"ok": True, "tool": name, "args": args}
-
-    def apply_update(self, event: ev.UpdateRuntimeSettingsEvent) -> ev.RuntimeSettingsEvent:
-        ar = self._audio_runner_ref[0] if self._audio_runner_ref else None
-        if event.mic_privacy_mode is not None:
-            self.daemon.config = self.daemon.config.model_copy(update={"audio": self.daemon.config.audio.model_copy(update={"mic_privacy_mode": event.mic_privacy_mode})})
-            if ar is not None:
-                setter = getattr(ar, "set_mic_privacy_mode", None)
-                if callable(setter):
-                    setter(event.mic_privacy_mode)
-                elif event.mic_privacy_mode == "standby_gated" and ar.stream is not None and not ar.mic_hardware_open:
-                    try:
-                        ar._open_mic_hardware(reason="runtime_toggle")
-                    except Exception as exc:
-                        self._emit(ev.ActionResultEvent(action_id="mic-mode-err", status="rejected", message=f"Mic failed to open ({exc})", tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
-                elif event.mic_privacy_mode == "mic_only_on_trigger" and self.daemon.fsm.state == ev.DaemonState.IDLE:
-                    ar.close_mic_if_trigger_only("runtime_toggle")
-
-        if event.live_mode_enabled is not None:
-            if event.live_mode_enabled:
-                env = os.environ if self._environ is None else self._environ
-                api_key = (env.get("GEMINI_PAID_API_KEY") or env.get("GEMINI_API_KEY") or "").strip()
-                if not api_key:
-                    self._detach_live_gate()
-                    self.live_mode_enabled, self.live_client, self.live_tool_bridge = False, None, None
-                    self._emit(ev.ActionResultEvent(action_id="live-mode-err", status="rejected", message="Gemini Live requires GEMINI_API_KEY to be configured", tier=ev.ExecutionTier.TIER1, latency_ms=0.0))
-                    self._emit(ev.StatusUpdateEvent(phase="error", detail="Gemini Live unavailable: missing GEMINI_API_KEY"))
-                else:
-                    ep = self.daemon.control_plane.begin_task("gemini-live")
-                    self.live_client = GeminiLiveClient(api_key, initial_epoch=ep.epoch)
-                    self.live_tool_bridge = SafeLiveToolBridge(self.live_client, self._live_tool_handler, gate_check=self.daemon.control_plane.gate.authorize, task_id="gemini-live")
-                    self._detach_live_gate()
-                    redactor = getattr(self.daemon.agent_loop, "visual_redactor", None) if self.daemon.agent_loop is not None else None
-                    redactor_fn = redactor.redact_image if (redactor is not None and getattr(redactor, "ready", False) and self.daemon.config.safety.relax_blindfold_with_visual_redactor) else None
-                    if (attached := _v36.attach_live_frame_gate_v36(
-                        self._keyframe_ring, self.live_client, loop=self._loop,
-                        blindfold_fn=_v36.make_live_frame_blindfold_fn(self.daemon.config),
-                        redactor_fn=redactor_fn,
-                    )) is not None:
-                        self.live_frame_gate, self._live_gate_detach = attached
-                    self.live_mode_enabled = True
-                    self._emit(ev.StatusUpdateEvent(phase="live", detail="Gemini Live mode enabled"))
-            else:
-                self.cancel_live("live_mode_disabled")
-                self.live_mode_enabled, self.live_client, self.live_tool_bridge = False, None, None
-                self._emit(ev.StatusUpdateEvent(phase="idle", detail="Gemini Live mode disabled"))
-        if event.overlay_prefs is not None:
-            self.daemon.config = self.daemon.config.model_copy(update={"overlay": self.daemon.config.overlay.model_copy(update={"prefs": event.overlay_prefs})})
-            persist_overlay_prefs(event.overlay_prefs, self.daemon.config_path)
-        return self.broadcast_runtime_settings()
 
 
 def run_headless_loop(
@@ -519,4 +418,4 @@ async def run_ws_server_loop(
         close_daemon_log()
 
 
-__all__ = ["AudioPipelineRunner", "RuntimeSettingsController", "ServerEvent", "build_local_audio_components", "build_win_native_rpc_from_env", "run_headless_loop", "run_idle_housekeeping", "run_ws_server_loop"]
+__all__ = ["AudioPipelineRunner", "GeminiLiveClient", "RuntimeSettingsController", "ServerEvent", "build_local_audio_components", "build_win_native_rpc_from_env", "run_headless_loop", "run_idle_housekeeping", "run_ws_server_loop"]

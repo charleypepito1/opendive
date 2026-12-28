@@ -6,6 +6,7 @@ while sharing ``StrictProtocolModel`` with zero circular imports.
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -15,6 +16,32 @@ class StrictProtocolModel(BaseModel):
     """Base model forbidding undeclared fields across the wire protocol."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class ExecutionMode(StrEnum):
+    """Four-mode trust ladder for desktop execution."""
+
+    DRY_RUN = "dry_run"
+    BACKGROUND = "background"
+    DRIVE = "drive"
+    GUIDE = "guide"
+
+
+class ScreenPoint(StrictProtocolModel):
+    """Logical screen coordinate in OS points."""
+
+    x: float
+    y: float
+
+
+class ScreenRect(StrictProtocolModel):
+    """Logical bounding rectangle in OS points with display scale factor."""
+
+    x: float
+    y: float
+    width: float = Field(ge=0.0)
+    height: float = Field(ge=0.0)
+    display_scale: float = Field(default=1.0, gt=0.0)
 
 
 class BrowserStateTriggerEvent(StrictProtocolModel):
@@ -56,6 +83,9 @@ class VisualMemoryStatusEvent(StrictProtocolModel):
 
 __all__ = [
     "BrowserStateTriggerEvent",
+    "ExecutionMode",
+    "ScreenPoint",
+    "ScreenRect",
     "StrictProtocolModel",
     "VisualMemoryStatusEvent",
 ]

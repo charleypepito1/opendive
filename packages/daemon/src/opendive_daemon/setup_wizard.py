@@ -343,19 +343,13 @@ def scan_pc(
 
 
 def run_setup_install(
-    *,
-    profile: str = "free_hybrid",
-    moonshine: str = "small",
-    voice_engine: str = "whisper_server",
-    include_moonshine: bool = False,
-    input_device: str | None = None,
-    allow_bluetooth_hfp: bool = False,
+    *, profile: str = "free_hybrid", moonshine: str = "small", voice_engine: str = "whisper_server",
+    include_moonshine: bool = False, input_device: str | None = None, allow_bluetooth_hfp: bool = False,
     provider_mode: str | None = None, frontier_cap_usd: float = 0.0, install_ocu: bool = False,
-    visual_redactor_enabled: bool = False, relax_blindfold_with_visual_redactor: bool = False, visual_redactor_model_dir: str | None = None,
-    config_path: Path | None = None, cache_dir: Path | None = None, secrets: Mapping[str, str] | None = None,
-    emit_fn: Callable[[dict[str, Any]], None] | None = None,
-    client: httpx.Client | None = None,
-    inspector: OnnxInspector | None = None,
+    visual_redactor_enabled: bool = False, relax_blindfold_with_visual_redactor: bool = False,
+    visual_redactor_model_dir: str | None = None, config_path: Path | None = None, cache_dir: Path | None = None,
+    secrets: Mapping[str, str] | None = None, emit_fn: Callable[[dict[str, Any]], None] | None = None,
+    client: httpx.Client | None = None, inspector: OnnxInspector | None = None,
 ) -> dict[str, Any]:
     """Install Whisper large-v3-turbo (reusing existing binaries) + core VAD/clap models and save config."""
     emit = emit_fn or (lambda evt: print(json.dumps(evt, separators=(",", ":")), flush=True))
@@ -379,11 +373,7 @@ def run_setup_install(
 
     artifacts = _select_setup_artifacts(profile, moonshine_variant, include_moonshine=wants_moonshine)
     total_bytes = sum(a.size_bytes for a in artifacts)
-    emit({
-        "type": "stage", "stage": "models",
-        "message": f"Installing {len(artifacts)} verified core model files ({format_size(total_bytes)})",
-        "total_artifacts": len(artifacts), "total_bytes": total_bytes,
-    })
+    emit({"type": "stage", "stage": "models", "message": f"Installing {len(artifacts)} verified core model files ({format_size(total_bytes)})", "total_artifacts": len(artifacts), "total_bytes": total_bytes})
 
     has_ort = inspector is not None or importlib.util.find_spec("onnxruntime") is not None
     completed_before = 0

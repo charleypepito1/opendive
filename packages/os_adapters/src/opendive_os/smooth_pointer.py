@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import ctypes
 import math
 import os
@@ -402,12 +401,6 @@ def resolve_scroll_target_point(
     ):
         return (round(mx + mw * 0.5, 1), round(my + mh * 0.5, 1))
     return None
-
-
-def safe_dismiss_popup_if_escaped(escaped_flyout: bool) -> None:
-    """Reserved hook; hovering to page center already redirects Windows/macOS wheel events."""
-    with contextlib.suppress(Exception):
-        _ = escaped_flyout
 
 
 __all__ = [

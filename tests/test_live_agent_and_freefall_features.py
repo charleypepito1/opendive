@@ -58,6 +58,9 @@ class _StubAdapter(OSAdapter):
         self.app_name = app_name
         self.title = title
 
+    def _ok(self, msg: str = "") -> AdapterResult:
+        return AdapterResult(ok=True, code="ok", message=msg)
+
     def detect_session_type(self) -> str:
         return "aqua"
 
@@ -65,31 +68,31 @@ class _StubAdapter(OSAdapter):
         return ActiveWindowInfo(os_name="darwin", session_type="aqua", app_name=self.app_name, window_title=self.title)
 
     def open_app(self, app_name_or_path: str) -> AdapterResult:
-        return AdapterResult(ok=True, code="ok", message=f"Opened {app_name_or_path}")
+        return self._ok(f"Opened {app_name_or_path}")
 
     def focus_app(self, app_name: str) -> AdapterResult:
-        return AdapterResult(ok=True, code="ok", message=f"Focused {app_name}")
+        return self._ok(f"Focused {app_name}")
 
     def open_url(self, url: str) -> AdapterResult:
-        return AdapterResult(ok=True, code="ok", message=f"Opened {url}")
+        return self._ok(f"Opened {url}")
 
     def media_control(self, command: Any) -> AdapterResult:
-        return AdapterResult(ok=True, code="ok", message=str(command))
+        return self._ok(str(command))
 
     def volume_control(self, command: Any, level: int | None = None) -> AdapterResult:
-        return AdapterResult(ok=True, code="ok", message=f"{command}:{level}")
+        return self._ok(f"{command}:{level}")
 
     def window_manage(self, command: Any, target: str | None = None) -> AdapterResult:
-        return AdapterResult(ok=True, code="ok", message=str(command))
+        return self._ok(str(command))
 
     def clipboard_read(self) -> AdapterResult:
-        return AdapterResult(ok=True, code="ok", message="")
+        return self._ok("")
 
     def clipboard_write(self, text: str) -> AdapterResult:
-        return AdapterResult(ok=True, code="ok", message=text)
+        return self._ok(text)
 
     def inject_text(self, text: str) -> AdapterResult:
-        return AdapterResult(ok=True, code="ok", message=text)
+        return self._ok(text)
 
     def list_installed_apps(self) -> list[AppEntry]:
         return []
@@ -279,26 +282,8 @@ def test_byom_structured_router_ollama_think_false_and_scrubbing() -> None:
 
     def _handler(request: httpx.Request) -> httpx.Response:
         seen_payloads.append(json.loads(request.content.decode("utf-8")))
-        return httpx.Response(
-            200,
-            json={
-                "choices": [
-                    {
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "is_directed_command": 0.96,
-                                    "intent": "multi_step_task",
-                                    "intent_prob": 0.93,
-                                    "needs_tier2_agent": 0.9,
-                                    "risk_level": "green",
-                                }
-                            )
-                        }
-                    }
-                ]
-            },
-        )
+        body = {"is_directed_command": 0.96, "intent": "multi_step_task", "intent_prob": 0.93, "needs_tier2_agent": 0.9, "risk_level": "green"}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(body)}}]})
 
     ep = StructuredEndpoint("ollama", "qwen2.5:7b", "http://127.0.0.1:11434/v1/chat/completions", None, "ollama", disable_thinking=True)
     router = StructuredChatRouter([ep], transport=httpx.MockTransport(_handler))
