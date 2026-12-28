@@ -331,7 +331,7 @@ function suggestErrorFix(msg) {
   if (low.includes("screen recording") || low.includes("screencapturekit")) return "Open System Settings → Privacy & Security → Screen & System Audio Recording → enable OpenDive, then reopen OpenDive.";
   if (low.includes("accessibility")) return "Open System Settings → Privacy & Security → Accessibility → enable OpenDive, then reopen OpenDive.";
   if (low.includes("microphone") || low.includes("silence")) return "Open System Settings → Privacy & Security → Microphone → enable OpenDive, or test mic in Setup.";
-  if (low.includes("planner llm") || low.includes("no provider")) return "Start Ollama (`ollama serve`) for free local AI, or enable a fallback brain in Tray → Setup & Models.";
+  if (low.includes("planner llm") || low.includes("no provider")) return "Start Ollama (`ollama serve`) for free local AI, or enable a fallback brain in Tray → Setup & Doctor…";
   if (low.includes("blindfold")) return "Paused automatically on a sensitive app/password field - switch back to a normal window to continue.";
   if (low.includes("didn't catch") || low.includes("empty")) return "Speak a bit louder or hold the hotkey until you finish speaking.";
   return "Check what OpenDive heard above - rephrase or click the pill to type.";

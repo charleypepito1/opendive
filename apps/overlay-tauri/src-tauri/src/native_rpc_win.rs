@@ -215,7 +215,7 @@ fn post<'a, T: Deserialize<'a>>(body: &'a [u8], handle: impl FnOnce(T) -> RpcRep
 fn route_request(method: &str, path: &str, body: &[u8]) -> RpcReply {
     match (method, path) {
         ("GET", "/health") => (200, "OK", serde_json::json!({
-            "ok": true, "os": std::env::consts::OS, "capture_supported": cfg!(target_os = "windows"),
+            "ok": true, "os": std::env::consts::OS, "capture_supported": cfg!(any(target_os = "windows", target_os = "macos")),
             "uia_supported": cfg!(target_os = "windows"), "ocr_supported": cfg!(any(target_os = "windows", target_os = "macos")),
             "diff_supported": cfg!(target_os = "windows"), "protocol_version": "1.0",
         }).to_string()),

@@ -9,8 +9,9 @@
     return clean.length > MAX_DETAIL_CHARS ? `${clean.slice(0, MAX_DETAIL_CHARS - 3).trimEnd()}...` : clean;
   }
 
-  function createCoWorkBar(root, timers) {
+  function createCoWorkBar(root, timers, onStateChange) {
     const t = timers ?? global;
+    const notify = () => { if (typeof onStateChange === "function") onStateChange(active); };
     let active = false;
     let blindfold = false;
     let barEl = null;
@@ -70,16 +71,19 @@
       if (verified && typeof t.setTimeout === "function") {
         hideTimer = t.setTimeout(() => hide(), VERIFIED_TTL_MS);
       }
+      notify();
     }
 
     function hide() {
       clearTimer();
+      const wasActive = active;
       active = false;
       if (barEl) {
         barEl.remove();
         barEl = null;
         textEl = null;
       }
+      if (wasActive) notify();
     }
 
     function dispatchEvent(event) {

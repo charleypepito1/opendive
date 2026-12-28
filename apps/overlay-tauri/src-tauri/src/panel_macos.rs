@@ -38,7 +38,7 @@ mod macos {
     };
     use tauri::{AppHandle, Emitter, Manager, Runtime};
     use tauri_nspanel::{
-        tauri_panel, CollectionBehavior, ManagerExt, PanelLevel, StyleMask, WebviewWindowExt,
+        tauri_panel, CollectionBehavior, ManagerExt, PanelHandle, PanelLevel, StyleMask, WebviewWindowExt,
     };
 
     tauri_panel! {
@@ -125,34 +125,43 @@ mod macos {
         Ok(())
     }
 
+    // Both tray events and IPC can reach this panel outside AppKit's main thread.
+    fn with_hud<R: Runtime>(
+        app: &AppHandle<R>,
+        update: impl FnOnce(PanelHandle<R>) + Send + 'static,
+    ) -> Result<(), String> {
+        let panel = app.get_webview_panel(HUD_PILL_LABEL)
+            .map_err(|e| format!("hud-pill panel unavailable: {e:?}"))?;
+        app.run_on_main_thread(move || update(panel)).map_err(|e| e.to_string())
+    }
+
     pub fn show_hud_panel<R: Runtime>(app: &AppHandle<R>, make_key: bool) -> Result<(), String> {
-        let panel = app.get_webview_panel(HUD_PILL_LABEL).map_err(|e| format!("hud-pill panel unavailable: {:?}", e))?;
-        if make_key { panel.show_and_make_key(); } else { panel.order_front_regardless(); }
-        Ok(())
+        with_hud(app, move |panel| {
+            panel.order_front_regardless();
+            if make_key { panel.show_and_make_key(); }
+        })
     }
 
     pub fn hide_hud_panel<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-        app.get_webview_panel(HUD_PILL_LABEL).map_err(|e| format!("hud-pill panel unavailable: {:?}", e))?.hide();
-        Ok(())
+        with_hud(app, |panel| panel.hide())
     }
 
     pub fn set_hud_panel_focus<R: Runtime>(app: &AppHandle<R>, focused: bool) -> Result<(), String> {
-        let panel = app.get_webview_panel(HUD_PILL_LABEL).map_err(|e| format!("hud-pill panel unavailable: {:?}", e))?;
-        if focused {
-            panel.show_and_make_key();
-            let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, true);
-        } else {
-            panel.resign_key_window();
-            let _ = app.emit_to(HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT, ());
-            let _ = app.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, false);
-        }
-        Ok(())
+        let handle = app.clone();
+        with_hud(app, move |panel| {
+            if focused {
+                panel.order_front_regardless();
+                panel.show_and_make_key();
+            } else {
+                panel.resign_key_window();
+                let _ = handle.emit_to(HUD_PILL_LABEL, HUD_RESIGN_KEY_EVENT, ());
+            }
+            let _ = handle.emit_to(HUD_PILL_LABEL, HUD_FOCUS_CHANGED_EVENT, focused);
+        })
     }
 
     pub fn set_hud_panel_clickthrough<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Result<(), String> {
-        let panel = app.get_webview_panel(HUD_PILL_LABEL).map_err(|e| format!("hud-pill panel unavailable: {:?}", e))?;
-        panel.set_ignores_mouse_events(enabled);
-        Ok(())
+        with_hud(app, move |panel| panel.set_ignores_mouse_events(enabled))
     }
 
     pub fn set_overlay_panel_clickthrough<R: Runtime>(app: &AppHandle<R>, ignore: bool) -> Result<(), String> {
@@ -247,12 +256,15 @@ mod fallback {
     }
 
     pub fn set_overlay_panel_clickthrough<R: Runtime>(app: &AppHandle<R>, ignore: bool) -> Result<(), String> {
-        let window = app.get_webview_window(super::OVERLAY_CANVAS_LABEL).ok_or_else(|| format!("missing window '{}'", super::OVERLAY_CANVAS_LABEL))?;
         #[cfg(target_os = "windows")]
-        if !ignore { let _ = crate::panel_win::set_overlay_canvas_visible_win(app, true); }
-        window.set_ignore_cursor_events(ignore).map_err(|e| e.to_string())?;
-        if !ignore { let _ = window.show(); let _ = window.set_focus(); }
-        Ok(())
+        { return crate::panel_win::set_overlay_canvas_interactive_win(app, !ignore); }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let window = app.get_webview_window(super::OVERLAY_CANVAS_LABEL).ok_or_else(|| format!("missing window '{}'", super::OVERLAY_CANVAS_LABEL))?;
+            window.set_ignore_cursor_events(ignore).map_err(|e| e.to_string())?;
+            if !ignore { let _ = window.show(); let _ = window.set_focus(); }
+            Ok(())
+        }
     }
 }
 

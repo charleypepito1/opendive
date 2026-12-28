@@ -158,6 +158,7 @@
       top.append(mk("span", "profile-title", p.title), mk("span", "badge " + p.badgeCls, p.badge));
       card.append(top, mk("span", "preset-roles mono", p.roles), mk("p", "muted", p.desc));
       card.onclick = () => {
+        if (isInstallingFn?.()) return;
         activePreset = p.id;
         applyPresetSelection(p.id, scan);
         renderStackPresets(scan);
@@ -175,7 +176,7 @@
       populateProviderModels("gemini", "gemini-helium");
     } else if (presetId === "subscriptions") {
       const useClaude = Boolean(b.claude_logged_in || b.claude_installed || !b.codex_installed);
-      const vis = useClaude ? "claude:sonnet" : "codex:gpt-6.1-terra";
+      const vis = useClaude ? "claude:sonnet" : "codex:gpt-6.3-astra";
       const thinker = useClaude ? "claude:opus" : "codex:gpt-6.3-astra";
       if (thinkerSel) thinkerSel.value = thinker;
       applyBridge?.({ router: "codex", visionModel: vis, openBrain: !(b.claude_logged_in || b.codex_logged_in) });
@@ -227,9 +228,12 @@
     }));
   }
 
-  function sync(scan, bridge) {
+  let isInstallingFn = () => false;
+
+  function sync(scan, bridge, isInstalling) {
     lastScan = scan;
     if (bridge) applyBridge = bridge;
+    if (typeof isInstalling === "function") isInstallingFn = isInstalling;
     activePreset = detectActivePreset(scan);
     const thinkerSel = $("thinker-model-select");
     const cfgThinker = String(scan?.host?.configured_thinker_model || "").trim();
@@ -243,12 +247,14 @@
     syncThinkerReceipt();
   }
 
-  function collectSecrets(selectedByomProvider) {
+  function collectSecrets(selectedByomProvider, selectedRouter = "byom_api") {
     const out = {};
     const thinker = ($("thinker-model-select")?.value || "").trim();
     if (thinker) out.OPENDIVE_THINKER_MODEL = thinker;
-    const byomModel = resolvedByomModel(selectedByomProvider);
-    if (byomModel) out.OPENDIVE_BYOM_MODEL = byomModel;
+    if (selectedRouter !== "local_ai" && selectedRouter !== "tier0_only") {
+      const byomModel = resolvedByomModel(selectedByomProvider);
+      if (byomModel) out.OPENDIVE_BYOM_MODEL = byomModel;
+    }
     const keyVal = ($("byom-key")?.value || "").trim();
     const envKey = PROVIDER_ENV_KEYS[selectedByomProvider];
     if (keyVal && envKey) out[envKey] = keyVal;
@@ -256,12 +262,14 @@
   }
 
   $("byom-provider")?.addEventListener("change", () => {
+    if (isInstallingFn?.()) return;
     const prov = $("byom-provider").value;
     populateProviderModels(prov);
     const m = resolvedByomModel(prov);
     if (m) applyBridge?.({ visionModel: `${prov}:${m}` });
   });
   $("byom-model-select")?.addEventListener("change", () => {
+    if (isInstallingFn?.()) return;
     const custom = $("byom-model-custom");
     const isCustom = $("byom-model-select").value === "__custom__";
     if (custom) custom.hidden = !isCustom;
@@ -270,6 +278,7 @@
     if (m) applyBridge?.({ visionModel: `${prov}:${m}` });
   });
   $("byom-model-custom")?.addEventListener("input", () => {
+    if (isInstallingFn?.()) return;
     const prov = $("byom-provider")?.value || "openrouter";
     const m = resolvedByomModel(prov);
     if (m) applyBridge?.({ visionModel: `${prov}:${m}` });

@@ -146,6 +146,27 @@ pub fn set_overlay_canvas_visible_win<R: Runtime>(app: &AppHandle<R>, visible: b
     Ok(())
 }
 
+/// Toggle interactive (Circle-to-Ask) vs click-through/hidden state on Windows `overlay-canvas`.
+#[cfg(target_os = "windows")]
+pub fn set_overlay_canvas_interactive_win<R: Runtime>(app: &AppHandle<R>, interactive: bool) -> Result<(), String> {
+    let Some(win) = app.get_webview_window(OVERLAY_CANVAS_LABEL) else { return Ok(()); };
+    if interactive {
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe { win32::apply_noactivate_style(hwnd.0 as *mut std::ffi::c_void, false); }
+        }
+        win.set_ignore_cursor_events(false).map_err(|e| e.to_string())?;
+        let _ = win.show();
+        let _ = win.set_focus();
+    } else {
+        win.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe { win32::apply_noactivate_style(hwnd.0 as *mut std::ffi::c_void, true); }
+        }
+        let _ = win.hide();
+    }
+    Ok(())
+}
+
 /// Show `hud-pill` on Windows without stealing focus unless `make_key` is explicitly requested.
 #[cfg(target_os = "windows")]
 pub fn show_hud_panel_win<R: Runtime>(app: &AppHandle<R>, make_key: bool) -> Result<(), String> {

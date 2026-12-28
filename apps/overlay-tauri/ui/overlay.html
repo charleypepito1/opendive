@@ -28,6 +28,7 @@
       },
       onStatus: status => {
         if (status === "disconnected" || status === "unauthorized") {
+          circleAsk?.cancel?.(false);
           overlay.clear();
           coWorkBar?.hide?.();
         }
@@ -38,7 +39,12 @@
       document.getElementById("overlay-root"),
       event => client.sendEvent(event),
     );
-    const coWorkBar = window.OpenDiveCoWorkBar?.create(document.getElementById("overlay-root"));
+    const coWorkBar = window.OpenDiveCoWorkBar?.create(
+      document.getElementById("overlay-root"),
+      window,
+      () => overlay.syncVisibility?.(),
+    );
+    overlay.setExternalActiveCheck?.(() => Boolean(coWorkBar?.isActive?.() || circleAsk?.isActive?.()));
     window.__OPENDIVE_OVERLAY__ = { client, ...overlay, circleAsk, coWorkBar };
     window.__TAURI__?.event?.listen("sidecar-restarted", () => {
       client.reconnectNow();

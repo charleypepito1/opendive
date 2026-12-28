@@ -4,7 +4,7 @@ use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -17,9 +17,14 @@ use crate::panel_macos::{set_overlay_panel_clickthrough, HUD_PILL_LABEL, OVERLAY
 pub const CIRCLE_ASK_EVENT: &str = "circle-ask-trigger";
 
 const CIRCLE_TRIGGER_DEBOUNCE_MS: u64 = 250;
+pub(crate) const ESC_SOURCE_HUD: u8 = 1 << 0;
+pub(crate) const ESC_SOURCE_CIRCLE: u8 = 1 << 1;
+
 static START_EPOCH: OnceLock<Instant> = OnceLock::new();
 static LAST_CIRCLE_TRIGGER_MS: AtomicU64 = AtomicU64::new(0);
-static CIRCLE_HOTKEY_HELD: AtomicBool = AtomicBool::new(false);
+static CIRCLE_HOTKEY_PRESSED_MS: AtomicU64 = AtomicU64::new(0);
+static ESC_ACTIVE_MASK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static ESC_SYNC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn monotonic_ms() -> u64 {
     let start = START_EPOCH.get_or_init(Instant::now);
@@ -29,6 +34,17 @@ fn monotonic_ms() -> u64 {
 pub(crate) fn should_accept_circle_trigger_ms(now_ms: u64, prev_ms: u64) -> bool {
     prev_ms == 0 || now_ms.saturating_sub(prev_ms) >= CIRCLE_TRIGGER_DEBOUNCE_MS
 }
+
+pub(crate) fn should_accept_circle_hold_ms(now_ms: u64, pressed_ms: u64) -> bool {
+    pressed_ms == 0 || now_ms.saturating_sub(pressed_ms) as u128 >= crate::HOTKEY_STALE_MS
+}
+
+fn claim_circle_hold_slot() -> bool {
+    let (now, prev) = (monotonic_ms(), CIRCLE_HOTKEY_PRESSED_MS.load(Ordering::SeqCst));
+    if !should_accept_circle_hold_ms(now, prev) { return false; }
+    CIRCLE_HOTKEY_PRESSED_MS.compare_exchange(prev, now, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+}
+fn release_circle_hold_slot() { CIRCLE_HOTKEY_PRESSED_MS.store(0, Ordering::SeqCst); }
 
 fn claim_circle_trigger_slot() -> bool {
     let now = monotonic_ms();
@@ -54,23 +70,38 @@ fn overlay_diag_log(msg: &str, truncate: bool) {
     }
 }
 
-fn sync_circle_escape_shortcut<R: Runtime>(app: &AppHandle<R>, active: bool) {
+/// Refcounted, serialized global Escape hook shared by HUD cards and Circle-to-Ask.
+pub(crate) fn set_global_escape_source<R: Runtime>(app: &AppHandle<R>, source_bit: u8, active: bool) {
+    if active {
+        ESC_ACTIVE_MASK.fetch_or(source_bit, Ordering::SeqCst);
+    } else {
+        ESC_ACTIVE_MASK.fetch_and(!source_bit, Ordering::SeqCst);
+    }
     let handle = app.clone();
     std::thread::spawn(move || {
+        // Serialize registrations so rapid HUD->Circle transitions never race or strand Escape.
+        let _guard = ESC_SYNC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let want = ESC_ACTIVE_MASK.load(Ordering::SeqCst) != 0;
         let (esc, gs) = (Shortcut::new(None, Code::Escape), handle.global_shortcut());
-        if active && !gs.is_registered(esc) {
+        if want && !gs.is_registered(esc) {
             let _ = gs.on_shortcut(esc, |h, _sc, ev| {
                 if matches!(ev.state, ShortcutState::Pressed) {
-                    overlay_diag_log("circle-ask escape pressed -> restoring clickthrough", false);
-                    let _ = set_overlay_panel_clickthrough(h, true);
+                    if (ESC_ACTIVE_MASK.load(Ordering::SeqCst) & ESC_SOURCE_CIRCLE) != 0 {
+                        overlay_diag_log("circle-ask escape pressed -> restoring clickthrough", false);
+                        let _ = set_overlay_panel_clickthrough(h, true);
+                    }
                     let _ = h.emit_to(HUD_PILL_LABEL, crate::HUD_ESCAPE_EVENT, ());
                     let _ = h.emit_to(OVERLAY_CANVAS_LABEL, crate::HUD_ESCAPE_EVENT, ());
                 }
             });
-        } else if !active && gs.is_registered(esc) {
+        } else if !want && gs.is_registered(esc) {
             let _ = gs.unregister(esc);
         }
     });
+}
+
+fn sync_circle_escape_shortcut<R: Runtime>(app: &AppHandle<R>, active: bool) {
+    set_global_escape_source(app, ESC_SOURCE_CIRCLE, active);
 }
 
 pub(crate) fn set_overlay_canvas_clickthrough<R: Runtime>(app: &AppHandle<R>, ignore: bool) -> Result<(), String> {
@@ -300,12 +331,12 @@ pub(crate) fn register_circle_ask_hotkey(app: &AppHandle) -> Result<(), String> 
     let primary_res = app.global_shortcut().on_shortcut(primary, |handle, _sc, ev| {
         match ev.state {
             ShortcutState::Pressed => {
-                if !CIRCLE_HOTKEY_HELD.swap(true, Ordering::SeqCst) {
+                if claim_circle_hold_slot() {
                     trigger_circle_ask_from(handle, "carbon_ctrl_shift_d");
                 }
             }
             ShortcutState::Released => {
-                CIRCLE_HOTKEY_HELD.store(false, Ordering::SeqCst);
+                release_circle_hold_slot();
             }
         }
     });
@@ -313,12 +344,12 @@ pub(crate) fn register_circle_ask_hotkey(app: &AppHandle) -> Result<(), String> 
     let secondary_res = app.global_shortcut().on_shortcut(secondary, |handle, _sc, ev| {
         match ev.state {
             ShortcutState::Pressed => {
-                if !CIRCLE_HOTKEY_HELD.swap(true, Ordering::SeqCst) {
+                if claim_circle_hold_slot() {
                     trigger_circle_ask_from(handle, "carbon_ctrl_option_d");
                 }
             }
             ShortcutState::Released => {
-                CIRCLE_HOTKEY_HELD.store(false, Ordering::SeqCst);
+                release_circle_hold_slot();
             }
         }
     });
@@ -403,10 +434,13 @@ mod tests {
     }
 
     #[test]
-    fn circle_trigger_debounce_blocks_duplicate_events_from_dual_backends() {
+    fn circle_trigger_debounce_and_stale_hold_recovery() {
         assert!(should_accept_circle_trigger_ms(100, 0));
         assert!(!should_accept_circle_trigger_ms(150, 100));
         assert!(!should_accept_circle_trigger_ms(349, 100));
         assert!(should_accept_circle_trigger_ms(350, 100));
+        assert!(should_accept_circle_hold_ms(100, 0));
+        assert!(!should_accept_circle_hold_ms(1000, 100));
+        assert!(should_accept_circle_hold_ms(15_100, 100));
     }
 }

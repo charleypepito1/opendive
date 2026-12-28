@@ -61,7 +61,6 @@ function createHud(stage, client, timers = window) {
       <div class="hud-row"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3"/></svg><b id="blindfold-app"></b></div>
       <p id="blindfold-message"></p>
     </section>${planMod ? planMod.PLAN_AND_HOLD_HTML : ""}${v34Mod ? v34Mod.V34_SURFACES_HTML : ""}`;
-
   const input = $("command-input"), transcript = $("transcript-text");
   const voice = $("voice-trace"), work = $("work-trace");
   const visual = typeof createHudOrb === "function" ? createHudOrb(stage, timers, reduced) : null;
@@ -75,7 +74,6 @@ function createHud(stage, client, timers = window) {
   const surfaceCtrl = a2uiMod ? a2uiMod.createSurfaceCardController(stage, () => render()) : null;
   const v34Ctrl = v34Mod ? v34Mod.createV34SurfacesController(stage, client, timers, () => render()) : null;
   const prefs = typeof createHudPrefs === "function" ? createHudPrefs(stage, timers, callTauri) : null;
-
   async function callTauri(cmd, args) {
     try { return await (window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke)?.(cmd, args); }
     catch { return null; }
@@ -90,7 +88,6 @@ function createHud(stage, client, timers = window) {
     lastWinW = width; lastWinH = height;
     callTauri("resize_hud_pill", { width, height });
   }
-
   let sheet, sheetWidth, resizeFrame;
   function scheduleMeasure() {
     if (!sheet || resizeFrame != null) return;
@@ -174,7 +171,7 @@ function createHud(stage, client, timers = window) {
     else if (active) syncWindowSize(barW, barH);
     else if (v34H || feedbackError) syncWindowSize(540, v34H + (feedback ? feedbackError ? 132 : 52 : 0));
     else syncWindowSize(prefs?.isCompact() ? 360 : 524, 52);
-    const needEsc = Boolean(answer || pending || hasPlan || hasSurface || state === "ARMED" || state === "EXECUTING" || state === "ROUTING");
+    const needEsc = Boolean((isMac && command) || answer || pending || hasPlan || hasSurface || state === "ARMED" || state === "EXECUTING" || state === "ROUTING");
     if (needEsc !== lastEscHook) { lastEscHook = needEsc; callTauri("set_escape_dismiss", { active: needEsc }); }
     if (state !== "EXECUTING") clearTopClickthrough();
   }
@@ -375,7 +372,6 @@ function createHud(stage, client, timers = window) {
     render();
   }
   if ($("result-close")) $("result-close").onclick = () => { timers.clearTimeout(resultTimer); feedback = feedbackError = false; render(); };
-
   function setCommand(open, { clear = false } = {}) {
     if (pending || paused || planCtrl?.isHeld() || planCtrl?.hasPlan()) return;
     command = open;
@@ -404,8 +400,7 @@ function createHud(stage, client, timers = window) {
       else lastEsc = now;
     }
   }
-  function resignKey() { focused = false; lastEsc = -Infinity; if (command) setCommand(false); }
-
+  function resignKey() { focused = false; lastEsc = -Infinity; if (command && !isMac) setCommand(false); }
   $("btn-command").onclick = () => setCommand(true);
   $("btn-mode").onclick = () => {
     const order = allowDrive ? ["dry_run", "background", "guide", "drive"] : ["dry_run", "background", "guide"];
@@ -436,7 +431,12 @@ function createHud(stage, client, timers = window) {
   window.addEventListener("focus", focus); window.addEventListener("blur", resignKey);
   window.addEventListener("keydown", event => {
     if (event.isComposing || event.repeat || event.defaultPrevented) return;
-    if ((focused || state === "ARMED") && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "d") { event.preventDefault(); setCommand(!command); }
+    const d = event.code === "KeyD" || event.key.toLowerCase() === "d";
+    if (isMac && d && event.ctrlKey && !event.metaKey && !!event.shiftKey !== !!event.altKey) {
+      event.preventDefault();
+      if (command) setCommand(false);
+      callTauri("trigger_circle_ask");
+    } else if ((focused || state === "ARMED") && d && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) { event.preventDefault(); setCommand(!command); }
     else if (event.key === "Escape") { event.preventDefault(); handleEscape(); }
   });
   reset();

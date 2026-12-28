@@ -74,7 +74,6 @@
 
   function updateRouterUi() {
     hide("secrets-cloudflare", selectedRouter !== "cloudflare");
-    hide("secrets-openrouter", true);
     hide("secrets-byom", selectedRouter !== "byom_api" && selectedVisionModel !== "gemini:gemini-helium");
     if ($("byom-provider")) $("byom-provider").value = selectedByomProvider;
     txt("byom-key-label", BYOM_LABELS[selectedByomProvider] || "API Key");
@@ -220,7 +219,7 @@
       card.onclick = () => {
         if (installing) return;
         selectedProfile = p.id;
-        if (p.id === "local_8gb" || p.id === "local_16gb") { selectedRouter = "local_ai"; updateRouterUi(); }
+        if (p.id === "local_8gb" || p.id === "local_16gb") { selectedRouter = "local_ai"; selectedVisionModel = ""; updateRouterUi(); renderVisionCards(); }
         else if (p.id === "paid_hybrid") { selectedRouter = "byom_api"; updateRouterUi(); }
         renderProfiles(); updateFooterButton();
       };
@@ -311,13 +310,14 @@
     }
     updateVoiceUi(); renderVisionCards(); renderProfiles(); renderDrives(); renderMicrophones(); renderRouterCards(); updateFooterButton(); window.__OPENDIVE_SETUP_POLISH__?.sync?.();
     window.__OPENDIVE_SETUP_PRESETS__?.sync?.(data, (p) => {
+      if (installing) return;
       if (p.profile) selectedProfile = p.profile;
       if (p.byomProvider) selectedByomProvider = p.byomProvider;
       if (p.router) selectedRouter = p.router;
       if ("visionModel" in p) selectedVisionModel = p.visionModel;
       updateRouterUi(); renderVisionCards(); renderProfiles(); updateFooterButton();
       if (p.openBrain) { userPinnedMode = true; setMode("workbench", "brain"); }
-    });
+    }, () => installing);
     if (!userPinnedMode) setMode(data.needs_setup ? "summary" : "workbench", "overview");
   }
 
@@ -378,7 +378,7 @@
     if (byomKey && BYOM_ENV_KEYS[selectedByomProvider]) { secrets[BYOM_ENV_KEYS[selectedByomProvider]] = byomKey; if (selectedByomProvider === "gemini" && !frKey) secrets.GEMINI_PAID_API_KEY = byomKey; }
     if (frKey) { secrets[frKey.startsWith("sk-or-") ? "OPENROUTER_API_KEY" : "GEMINI_PAID_API_KEY"] = frKey; if (!frKey.startsWith("sk-or-") && !byomKey) secrets.GEMINI_API_KEY = frKey; }
     if (selectedVisionModel) secrets.OPENDIVE_VISION_MODEL = selectedVisionModel;
-    Object.assign(secrets, window.__OPENDIVE_SETUP_PRESETS__?.collectSecrets?.(selectedByomProvider) || {});
+    Object.assign(secrets, window.__OPENDIVE_SETUP_PRESETS__?.collectSecrets?.(selectedByomProvider, selectedRouter) || {});
 
     const b = scan?.backends || {}, micObj = selectedMicObj();
     const resolvedProvider = selectedRouter === "local_ai"

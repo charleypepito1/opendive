@@ -17,12 +17,13 @@ def _run_node(script: str) -> dict[str, Any]:
     return json.loads(res.stdout)
 
 
-def _hud_harness_preamble() -> str:
+def _hud_harness_preamble(platform: str = "Win32") -> str:
     files = ", ".join(json.dumps(str(JS_ROOT / n)) for n in ("plan_card.js", "a2ui_cards.js", "v34_surfaces.js", "hud_pill.js"))
     return f"""
     const fs = require("fs");
     const vm = require("vm");
     const escCalls = [];
+    const listeners = {{}};
 
     function makeEl(tag = "div") {{
       return {{
@@ -62,9 +63,9 @@ def _hud_harness_preamble() -> str:
     const sandbox = {{
       window: {{
         __TAURI__: {{ core: {{ invoke(cmd, arg) {{ if (cmd === "set_escape_dismiss") escCalls.push(Boolean(arg?.active)); return Promise.resolve(); }} }} }},
-        addEventListener() {{}}, setTimeout: () => 1, clearTimeout() {{}},
+        addEventListener(type, fn) {{ listeners[type] = fn; }}, setTimeout: () => 1, clearTimeout() {{}},
       }},
-      document: doc, navigator: {{ platform: "Win32", userAgent: "Windows" }},
+      document: doc, navigator: {{ platform: {json.dumps(platform)} }},
       matchMedia: () => ({{ matches: true, addEventListener() {{}} }}),
       performance: {{ now: () => 0 }}, devicePixelRatio: 1,
       cancelAnimationFrame() {{}}, requestAnimationFrame: () => 0, setTimeout: () => 1, clearTimeout() {{}},
@@ -81,7 +82,63 @@ def _hud_harness_preamble() -> str:
     """
 
 
-def test_f07_global_escape_excludes_routing_executing_held_command_and_toasts() -> None:
+def test_macos_hud_routes_circle_shortcut_without_toggling_command() -> None:
+    data = _run_node(
+        _hud_harness_preamble("MacIntel")
+        + """
+    let triggers = 0;
+    sandbox.window.__TAURI__.core.invoke = cmd => { if (cmd === "trigger_circle_ask") triggers++; };
+    const press = mods => {
+      hud.focus();
+      listeners.keydown({key: "D", code: "KeyD", preventDefault() {}, ...mods});
+      return [triggers, hud.getState().commandOpen];
+    };
+    console.log(JSON.stringify([
+      press({ctrlKey:true, shiftKey:true}),
+      press({ctrlKey:true, shiftKey:true, repeat:true}),
+      press({ctrlKey:true, altKey:true, key:"∂"}),
+      press({metaKey:true}),
+      press({ctrlKey:true, metaKey:true, shiftKey:true}),
+      press({ctrlKey:true, shiftKey:true}),
+    ]));
+    """
+    )
+    assert data == [[1, False], [1, False], [2, False], [2, True], [2, True], [3, False]]
+
+
+def test_macos_command_survives_focus_loss_until_explicit_dismissal() -> None:
+    data = _run_node(
+        _hud_harness_preamble("MacIntel")
+        + """
+    const input = getEl("command-input"), form = getEl("command-bar");
+    const snapshot = () => [hud.getState().commandOpen, !form.hidden, currentEsc(), input.value];
+    getEl("btn-command").onclick();
+    input.value = "open notes";
+    listeners.blur();
+    const blur = snapshot();
+    hud.focus();
+    hud.resignKey();
+    const resign = snapshot();
+    hud.handleEscape();
+    const escape = snapshot();
+    hud.setCommand(true); input.value = "cancel this";
+    getEl("command-close").onclick();
+    const close = snapshot();
+    hud.setCommand(true); input.value = "open notes";
+    hud.resignKey();
+    const sent = [];
+    client.sendTypedCommand = text => { sent.push(text); return true; };
+    form.onsubmit({ preventDefault() {} });
+    hud.dispatchEvent({ type: "state_changed", state: "IDLE" });
+    console.log(JSON.stringify({blur, resign, escape, close, sent, submitted: snapshot()}));
+    """
+    )
+    assert data["blur"] == data["resign"] == [True, True, True, "open notes"]
+    assert data["escape"] == data["close"] == data["submitted"] == [False, False, False, ""]
+    assert data["sent"] == ["open notes"]
+
+
+def test_f07_global_escape_excludes_windows_command_held_and_toasts() -> None:
     script = (
         _hud_harness_preamble()
         + """
@@ -91,7 +148,7 @@ def test_f07_global_escape_excludes_routing_executing_held_command_and_toasts() 
     hud.dispatchEvent({ type: "state_changed", state: "ARMED" });
     results.armed = currentEsc();
 
-    // Disabled for ROUTING, EXECUTING, HELD
+    // Routing and execution use double Escape. HELD has its own controls.
     hud.dispatchEvent({ type: "state_changed", state: "ROUTING" });
     results.routing = currentEsc();
 
@@ -104,7 +161,7 @@ def test_f07_global_escape_excludes_routing_executing_held_command_and_toasts() 
     hud.dispatchEvent({ type: "state_changed", state: "IDLE" });
     results.idle = currentEsc();
 
-    // Disabled for focused command bar
+    // Windows keeps its local command-bar Escape behavior.
     hud.setCommand(true);
     results.command = currentEsc();
     hud.setCommand(false);

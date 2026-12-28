@@ -8,7 +8,8 @@ function createOverlay(root, timers) {
   const anims = host?.OpenDiveOverlayAnims ?? globals?.OpenDiveOverlayAnims;
   const cursorApi = host?.OpenDiveAgentCursor ?? globals?.OpenDiveAgentCursor;
   const cursor = cursorApi?.create(root, element, timers, () => void syncOverlayVisible());
-  const getActiveCount = () => targets.size + (cursor?.active ? 1 : 0);
+  let externalActiveFn = null;
+  const getActiveCount = () => targets.size + (cursor?.active ? 1 : 0) + (externalActiveFn?.() ? 1 : 0);
   const perceptionId = Symbol("status-seeing");
   const anchorId = Symbol("hud-anchor");
   let prefs = null;
@@ -420,5 +421,6 @@ function createOverlay(root, timers) {
     }
   }
 
-  return { dispatchEvent, clear, getActiveCount };
+  function setExternalActiveCheck(fn) { externalActiveFn = typeof fn === "function" ? fn : null; }
+  return { dispatchEvent, clear, getActiveCount, setExternalActiveCheck, syncVisibility: () => void syncOverlayVisible(false) };
 }

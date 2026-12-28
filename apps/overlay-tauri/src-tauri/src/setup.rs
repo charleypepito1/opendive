@@ -170,15 +170,28 @@ pub fn run_mic_test(input_device: Option<String>) -> Result<serde_json::Value, S
         .map_err(|err| format!("invalid JSON from mic test: {}", err))
 }
 
+static INSTALL_IN_PROGRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct InstallRunGuard;
+impl Drop for InstallRunGuard {
+    fn drop(&mut self) {
+        INSTALL_IN_PROGRESS.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// Spawn `opendive setup --install` in a background thread and stream NDJSON events to `setup-wizard`.
 pub fn start_setup_install<R: Runtime>(
     app: AppHandle<R>,
     req: SetupInstallRequest,
 ) -> Result<(), String> {
+    if INSTALL_IN_PROGRESS.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Err("Setup installation is already running.".to_string());
+    }
     let bin = resolve_daemon_bin();
-    thread::Builder::new()
+    let spawn_res = thread::Builder::new()
         .name("opendive-setup-install".to_string())
         .spawn(move || {
+            let _install_guard = InstallRunGuard;
             let mut cmd = Command::new(&bin);
             cmd.args([
                 "setup",
@@ -231,25 +244,14 @@ pub fn start_setup_install<R: Runtime>(
             if req.relax_blindfold {
                 cmd.arg("--relax-blindfold");
             }
-            if let Some(ref dir) = req.visual_redactor_dir {
-                let trimmed = dir.trim();
-                if !trimmed.is_empty() {
-                    cmd.args(["--visual-redactor-dir", trimmed]);
-                }
-            }
-            cmd.stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+            if let Some(ref dir) = req.visual_redactor_dir { let t = dir.trim(); if !t.is_empty() { cmd.args(["--visual-redactor-dir", t]); } }
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
             configure_hidden_command(&mut cmd);
 
             let mut child = match cmd.spawn() {
                 Ok(child) => child,
                 Err(err) => {
-                    let _ = app.emit_to(
-                        SETUP_WINDOW_LABEL,
-                        SETUP_PROGRESS_EVENT,
-                        serde_json::json!({"type": "error", "message": format!("failed to launch installer: {}", err)}),
-                    );
+                    let _ = app.emit_to(SETUP_WINDOW_LABEL, SETUP_PROGRESS_EVENT, serde_json::json!({"type": "error", "message": format!("failed to launch installer: {}", err)}));
                     return;
                 }
             };
@@ -311,9 +313,11 @@ pub fn start_setup_install<R: Runtime>(
                     serde_json::json!({"type": "error", "message": msg}),
                 );
             }
-        })
-        .map_err(|err| format!("failed spawning setup thread: {}", err))?;
-
+        });
+    if let Err(err) = spawn_res {
+        INSTALL_IN_PROGRESS.store(false, std::sync::atomic::Ordering::SeqCst);
+        return Err(format!("failed spawning setup thread: {}", err));
+    }
     Ok(())
 }
 

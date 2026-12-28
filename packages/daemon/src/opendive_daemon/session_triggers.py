@@ -1,14 +1,4 @@
-"""General session-scoped conditional voice triggers (WatchRules) and split-screen Co-Work coordination.
-
-Zero app-specific hardcoding:
-- Extracts conditional phrases such as "if I need a clue I'll say clue" or "whenever I say check, look at the left"
-  into live session WatchRules and strips them from the immediate goal so they do not fire prematurely.
-- Detects split-screen user/agent half ownership ("on the left side open X which I'll do and on the right side ..."),
-  configures zone-scoped PhysicalOverrideGuard so the user can interact freely in their half without aborting the agent,
-  and injects clean co-work / draft-without-sending instructions.
-- Dispatches spoken trigger words in < 1 ms (even while a background task is executing) via read-only region-scoped
-  visual Q&A without stealing focus from the user's active window.
-"""
+"""Session voice triggers, split-screen ownership and draft-only coordination."""
 
 from __future__ import annotations
 
@@ -62,10 +52,11 @@ _SIDE_MENTION_RE = re.compile(
     r"(?i)\bon\s+the\s+(?P<region>left|right)(?:\s+(?:side|half))?(?:\s+of\s+(?:my|the)\s+screen)?\s+"
     r"(?:(?:open|put|place|show|launch)\s+)?(?P<target>[a-z0-9][a-z0-9\s.'-]{1,40}?)(?=\s+(?:and|which|that|so|while|if)\b|[,.!?]|$)"
 )
-_TARGET_FIRST_RE = re.compile(
-    r"(?i)\b(?:open|put|place|show|launch|keep)\s+(?P<target>[a-z0-9][a-z0-9 '-]{0,39}?)"
-    r"\s+on\s+the\s+(?P<region>left|right)\b"
-)
+_LAYOUT_VERB = r"(?:open|put|place|show|launch|keep)"
+_POSITIONED_TARGET = r"(?P<target>[a-z0-9][a-z0-9 '-]{0,39}?)\s+on\s+the\s+(?P<region>left|right)\b"
+_TARGET_FIRST_RE = re.compile(rf"(?i)\b{_LAYOUT_VERB}\s+{_POSITIONED_TARGET}")
+# Only inherit the verb immediately after a positioned target, never from a standalone "and".
+_PAIRED_TARGET_RE = re.compile(rf"(?i),?\s+and\s+(?!{_LAYOUT_VERB}\s){_POSITIONED_TARGET}")
 _MAIL_RE = re.compile(r"(?i)\b(?:e-?mail|mail|gmail|outlook|inbox)\b")
 _COMPOSE_RE = re.compile(r"(?i)\b(?:craft|compose|prepare|write)\s+(?:a\s+)?(?:answers?|repl(?:y|ies)|responses?)\b")
 _TRIGGER_WRAPPER_RE = re.compile(
@@ -193,6 +184,9 @@ def extract_cowork_and_triggers(utterance: str, *, prior: CoWorkPlan | None = No
     for match in _TARGET_FIRST_RE.finditer(raw):
         side_k = "left" if match.group("region").lower() == "left" else "right"
         sides[side_k] = match.group("target").strip()
+        paired = _PAIRED_TARGET_RE.match(raw, match.end())
+        if paired and paired.group("region").lower() != side_k:
+            sides[_opposite_region(side_k)] = paired.group("target").strip()
 
     draft_only = bool(
         (prior.draft_only if prior is not None else False)
@@ -223,17 +217,14 @@ def extract_cowork_and_triggers(utterance: str, *, prior: CoWorkPlan | None = No
         spoiler_free = bool(_SPOILER_FREE_HINTS_RE.search(need) or _SPOILER_FREE_HINTS_RE.search(trig))
         region = user_region
         hint_target = user_target or "the user's active side of the screen"
+        location = f" on the {region} side of the screen" if region else ""
         if spoiler_free:
             instr = (
-                f"Inspect {hint_target}" + (f" on the {region} side of the screen" if region else "")
-                + f" and give one concise, spoiler-free {need} based on the current visible board/state "
+                f"Inspect {hint_target}{location} and give one concise, spoiler-free {need} based on the current visible board/state "
                 "without revealing or spelling the final answer."
             )
         else:
-            instr = (
-                f"Inspect {hint_target}" + (f" on the {region} side of the screen" if region else "")
-                + f" and help the user with: {need}."
-            )
+            instr = f"Inspect {hint_target}{location} and help the user with: {need}."
         rules.append(
             WatchRule(
                 trigger_phrase=trig,
@@ -357,11 +348,8 @@ def _format_cowork_label(plan: CoWorkPlan) -> str:
     if plan.draft_only:
         return "Drafting a reply"
     raw = " ".join((plan.immediate_goal or "").split()).strip(" .")
-    if not raw:
-        return "Working on your side"
-    if len(raw) > 54:
-        return raw[:51].rstrip() + "..."
-    return raw[0].upper() + raw[1:]
+    raw = raw or "Working on your side"
+    return raw[:51].rstrip() + "..." if len(raw) > 54 else raw[0].upper() + raw[1:]
 
 
 def _apply_cowork_plan(daemon: HeadlessDaemon, plan: CoWorkPlan) -> None:

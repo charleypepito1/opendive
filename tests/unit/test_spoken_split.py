@@ -268,3 +268,20 @@ async def test_fictional_email_draft_only_leaves_drafts_never_sends() -> None:
     red_res = await red_ex.run(goal, ContextProbe(utterance=goal, active_app="Mail"), max_steps=3)
     assert red_res.status == "needs_confirmation"
     assert sent_clicks == []
+
+
+@pytest.mark.parametrize("joiner", [" and ", ", and ", " and open "])
+def test_shared_verb_preserves_both_spoken_targets_without_ownership(joiner: str) -> None:
+    plan = extract_cowork_and_triggers(
+        f"Put text edit on the left{joiner}studio inbox on the right. "
+        "Draft replies to both. My rate's 2,500, sharing's fine, but no paid ads. Don't send anything."
+    )
+    assert dict(plan.sides) == {"left": "text edit", "right": "studio inbox"}
+    assert plan.draft_only
+    assert plan.user_region is plan.agent_region is None
+
+
+def test_shared_verb_preserves_reversed_layout_without_mail() -> None:
+    plan = extract_cowork_and_triggers("Show Notes on the right and Calendar on the left.")
+    assert dict(plan.sides) == {"right": "Notes", "left": "Calendar"}
+    assert not plan.active

@@ -363,7 +363,8 @@
     global.addEventListener("pointerup", finishDrag);
     global.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && active) cancel(true);
-      if (e.ctrlKey && e.shiftKey && (e.code === "KeyD" || e.key === "d" || e.key === "D") && !active) { e.preventDefault(); start(); }
+      // In Tauri, Ctrl+Shift+D arrives via native `circle-ask-trigger`; only use DOM fallback outside Tauri.
+      if (!global.__TAURI__?.event && e.ctrlKey && e.shiftKey && (e.code === "KeyD" || e.key === "d" || e.key === "D") && !active) { e.preventDefault(); start(); }
     });
 
     return { start, cancel, setQuestion, handleServerEvent, isActive: () => active, isListening: () => listening };

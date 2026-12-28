@@ -26,8 +26,7 @@ const MENU_QUIT: &str = "quit";
 
 /// Build and attach the OpenDive system tray menu.
 pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let show_label = format!("Show / Focus HUD ({})", crate::GLOBAL_HOTKEY_LABEL);
-    let show_item = MenuItem::with_id(app, MENU_SHOW_HUD, &show_label, true, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, MENU_SHOW_HUD, "Type a Command", true, None::<&str>)?;
     let circle_label = "Circle-to-Ask (Ctrl+Shift+D)";
     let circle_item = MenuItem::with_id(app, MENU_CIRCLE_ASK, circle_label, true, None::<&str>)?;
     let hide_item = MenuItem::with_id(app, MENU_HIDE_HUD, "Hide HUD", true, None::<&str>)?;
@@ -130,6 +129,7 @@ fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
             crate::hotkey_util::trigger_circle_ask(app);
         }
         MENU_HIDE_HUD => {
+            let _ = app.emit_to(HUD_PILL_LABEL, "tray-hide-hud", ());
             let _ = hide_hud_panel(app);
         }
         MENU_ABORT_TASK => {

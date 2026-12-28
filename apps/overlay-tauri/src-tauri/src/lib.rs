@@ -2,7 +2,7 @@
 //!
 //! Coordinates:
 //! - Window 1 (`overlay-canvas`): full-monitor transparent borderless overlay
-//!   with `set_ignore_cursor_events(true)` ALWAYS enforced.
+//!   with `set_ignore_cursor_events(true)` enforced whenever idle (temporarily interactive during Circle-to-Ask).
 //! - Window 2 (`hud-pill`): compact top-center interactive floating HUD pill.
 //! - macOS 26 Fullscreen Spaces via `tauri-nspanel` v2.1 (`panel_macos.rs`).
 //! - Zero-orphan Python daemon sidecar with open stdin pipe (`sidecar.rs`).
@@ -142,6 +142,8 @@ pub mod commands {
     #[tauri::command]
     pub fn hide_hud_pill(app: AppHandle) -> Result<(), String> { hide_hud_panel(&app) }
     #[tauri::command]
+    pub fn trigger_circle_ask(app: AppHandle) { crate::hotkey_util::trigger_circle_ask_from(&app, "hud"); }
+    #[tauri::command]
     pub fn set_hud_focus(app: AppHandle, focused: bool) -> Result<(), String> { set_hud_panel_focus(&app, focused) }
     #[tauri::command]
     pub fn set_hud_clickthrough(app: AppHandle, enabled: bool) -> Result<(), String> { set_hud_panel_clickthrough(&app, enabled) }
@@ -202,7 +204,7 @@ pub(crate) fn position_hud_pill(app: &AppHandle, width: f64, height: f64) -> Res
 fn configure_window_geometry(app: &AppHandle) -> Result<(), String> {
     let canvas = app.get_webview_window(OVERLAY_CANVAS_LABEL)
         .ok_or_else(|| format!("missing window '{}'", OVERLAY_CANVAS_LABEL))?;
-    // Hard invariant: overlay-canvas is ALWAYS click-through.
+    // Keep overlay-canvas click-through on startup (only disabled during active Circle-to-Ask).
     canvas.set_ignore_cursor_events(true)
         .map_err(|err| format!("failed to lock overlay-canvas click-through: {}", err))?;
     if let Ok(Some(monitor)) = app.primary_monitor() {
@@ -331,17 +333,7 @@ fn register_global_hotkey(app: &AppHandle) -> Result<(), (String, String)> {
 }
 
 pub(crate) fn set_global_escape_dismiss(app: &AppHandle, active: bool) -> Result<(), String> {
-    let (esc, gs) = (Shortcut::new(None, Code::Escape), app.global_shortcut());
-    if active && !gs.is_registered(esc) {
-        let _ = gs.on_shortcut(esc, |handle, _sc, ev| {
-            if matches!(ev.state, ShortcutState::Pressed) {
-                let _ = handle.emit_to(HUD_PILL_LABEL, HUD_ESCAPE_EVENT, ());
-                let _ = handle.emit_to(OVERLAY_CANVAS_LABEL, HUD_ESCAPE_EVENT, ());
-            }
-        });
-    } else if !active && gs.is_registered(esc) {
-        let _ = gs.unregister(esc);
-    }
+    crate::hotkey_util::set_global_escape_source(app, crate::hotkey_util::ESC_SOURCE_HUD, active);
     Ok(())
 }
 
@@ -385,7 +377,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_ws_handshake, commands::get_native_rpc_handshake, commands::get_hotkey_conflict,
             commands::get_browser_pairing_token, commands::show_hud_pill, commands::hide_hud_pill,
-            commands::set_hud_focus, commands::set_hud_clickthrough, commands::resize_hud_pill, commands::set_hud_anchor, commands::set_escape_dismiss, commands::set_overlay_visible, commands::set_overlay_clickthrough,
+            commands::trigger_circle_ask, commands::set_hud_focus, commands::set_hud_clickthrough, commands::resize_hud_pill, commands::set_hud_anchor, commands::set_escape_dismiss, commands::set_overlay_visible, commands::set_overlay_clickthrough,
             commands::scan_pc_setup, commands::test_microphone, commands::start_setup_install,
             commands::open_setup_wizard, commands::open_setup_link, commands::finish_setup_and_launch, commands::get_writing_style, commands::train_writing_style
         ])
@@ -404,7 +396,7 @@ pub fn run() {
                 handle.state::<HotkeyConflictState>().set(payload.clone());
                 let _ = handle.emit_to(HUD_PILL_LABEL, GLOBAL_HOTKEY_CONFLICT_EVENT, payload);
             }
-            if let Err(err) = crate::hotkey_util::register_circle_ask_hotkey(handle) { eprintln!("[opendive-overlay] circle-ask Option+D/Alt+D warning: {}", err); }
+            if let Err(err) = crate::hotkey_util::register_circle_ask_hotkey(handle) { eprintln!("[opendive-overlay] circle-ask Ctrl+Shift+D/Ctrl+Option+D warning: {}", err); }
             let first_run_handle = handle.clone();
             std::thread::spawn(move || {
                 if setup::needs_first_run_setup() {
