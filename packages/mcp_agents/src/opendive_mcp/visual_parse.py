@@ -38,6 +38,8 @@ def _normalize_step_payload(item: dict[str, Any]) -> dict[str, Any]:
         out["submit"] = False
     if "is_destructive_ui" in out and out["is_destructive_ui"] is None:
         out["is_destructive_ui"] = False
+    if "repeat_target" in out and out["repeat_target"] is None:
+        out["repeat_target"] = False
     if "memo" in out and out["memo"] is None:
         out["memo"] = ""
     if "state_summary" in out and out["state_summary"] is None:

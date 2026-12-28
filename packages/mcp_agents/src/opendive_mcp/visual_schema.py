@@ -41,7 +41,7 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     '{"action": "click|double_click|right_click|drag|move|zoom|type|press|scroll|slow_scroll|open_url|focus_tab|open_app|focus_app|window_manage|read_clipboard|remember|research|run_cli|wait|ask_user|done", '
     '"x": number|null, "y": number|null, "end_x": number|null, "end_y": number|null, "target_ref": string|null, '
     '"text": string|null, "direction": "down"|"up"|null, "amount": integer|null, '
-    '"submit": boolean, "label": string, "reasoning": string, "is_destructive_ui": boolean, "options": string[], '
+    '"submit": boolean, "label": string, "reasoning": string, "is_destructive_ui": boolean, "repeat_target": boolean, "options": string[], '
     '"memo": string, "state_summary": string, "next_obs": "auto"|"text_only"|"roi"|"full", "plan": string[], "plan_step": integer|null}.\n'
     "Guidelines:\n"
     "- Check 'Completed steps so far' (including '[VERIFIED: major screen/page transition]', '[LOCAL UI CHANGE]', and '[NO visual change]') BEFORE picking another action.\n"
@@ -75,6 +75,7 @@ VISUAL_PLANNER_SYSTEM_PROMPT = (
     "- SPLIT-SCREEN CO-WORK MODE: When '[CO-WORK MODE ...]' specifies a user-owned half (left or right) and an agent half, open and tile both windows first (window_manage 'tile_left' / 'tile_right'), then NEVER click, type in, or steal focus from the user's half while working on the agent's half. Do NOT execute conditional '[REGISTERED VOICE TRIGGERS ...]' upfront.\n"
     "- STATEFUL MULTI-STEP MEMORY: On ongoing multi-step tasks (games, forms, inbox sweeps, tables), write a compact <=220-char rolling \"state_summary\" (layout bounds/anchors + current state) so you don't re-discover the screen from scratch on the next turn. Set \"next_obs\":\"text_only\" if live DOM/OCR text delta + your saved state_summary are enough for the next step, \"roi\" if only the active board/panel needs pixels, or \"full\" after big page/app shifts.\n"
     "- CONTINUOUS GAMES (e.g. 'play chess', 'play this game'): Keep playing moves turn after turn until the game actually ends (checkmate/stalemate/win/loss/draw/game over) or the user stops you - NEVER emit action='done' after launching the game or making only 1-2 moves unless the user asked for 'one move'. Prefer an open browser game (e.g. chess.com/lichess) over launching a separate desktop Chess app unless explicitly asked.\n"
+    "- REPEAT VISUAL TARGETS (e.g. aim trainer, clicking moving/spawning bullseyes, dismissing repeated popups/badges, clicking all matching icons): set \"repeat_target\": true on your first non-destructive click step; OpenDive locks onto that visual target locally at ~20 ms/match ($0, 0 LLM calls) until no matching targets remain, then shows you the final screen to confirm done.\n"
     "- MEDIA PLAYBACK VERIFICATION: When asked to play/unpause/pause/fullscreen a video, if pressing space/k/f produces '[NO visual change]', NEVER assume it worked or move on - click the visible Play/Pause/Fullscreen button on the video player directly and verify it changed.\n"
     "- When the goal is visibly complete on screen, emit action='done' with a concise summary in text."
 )
@@ -96,6 +97,7 @@ class VisualPlanStep(StrictProtocolModel):
     label: str = ""
     reasoning: str = ""
     is_destructive_ui: bool = False
+    repeat_target: bool = False
     options: list[str] = Field(default_factory=list)
     memo: str = ""
     state_summary: str = ""

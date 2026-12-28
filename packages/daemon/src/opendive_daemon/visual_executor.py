@@ -14,6 +14,7 @@ from PIL import Image
 
 from opendive_daemon import brain_runtime as _br
 from opendive_daemon import gbuffer_live as _gl
+from opendive_daemon import local_visual_tracker as _lvt
 from opendive_daemon import noca_controls as _nc
 from opendive_daemon import red_binding as _rb
 from opendive_daemon import stateful_vision as _sv
@@ -385,7 +386,12 @@ class VisualActionExecutor:
                             blindfold_active=bool(_v38.check_live_blindfold_and_purge(probe, config=self.config, adapter=self.adapter)[0]),
                         )
                     return turn.terminal
-                if turn.settled_capture is not None:
+                if turn.repeat_target_template is not None and turn.settled_capture is not None:
+                    _, carried_capture, local_early = await _lvt.run_local_visual_tracking_burst(self, st, turn.repeat_target_template, initial_capture=turn.settled_capture, step_idx=step_idx, paint_wait_s=0.0 if self.batch_delay_s <= 0 else 0.02, miss_recheck_s=0.0 if self.batch_delay_s <= 0 else 0.04)
+                    if local_early is not None:
+                        local_early.model_calls = self._run_model_requests
+                        return local_early
+                elif turn.settled_capture is not None:
                     carried_capture = turn.settled_capture
                 elif self.step_delay_s > 0 and step_idx < max_steps and not turn.pivot_blocked:
                     if (st.world_state.expect_external_response or turn.acted_drag) and turn.acted_mutating:

@@ -114,16 +114,12 @@ class LiveAgentLoop:
         self._system1_planner, self._gbuffer_refresh_lock, self._last_gbuffer_refresh_thread = system1_planner, threading.Lock(), None
         self.speculative_capture = SpeculativeCaptureBuffer(keyframe_ring=keyframe_ring, keyframe_watcher=keyframe_watcher, mog_grounder=mog_grounder)
         self.visual_redactor: VisualRedactor | None = visual_redactor if visual_redactor is not None else build_visual_redactor(self.config)
-        self.icon_cache: IconCacheStore | None = icon_cache
+        in_pytest = os.environ.get("OPENDIVE_TEST_MODE") == "1" or "PYTEST_CURRENT_TEST" in os.environ
+        self.icon_cache: IconCacheStore | None = icon_cache if icon_cache is not None else (None if in_pytest else IconCacheStore())
         self.workflow_store: _wc.WorkflowStore = workflow_store if workflow_store is not None else _wc.WorkflowStore()
         if tiny_router is not None:
             self.tiny_router: TinyRouterRuntime | None = tiny_router
-        elif (
-            os.environ.get("OPENDIVE_TEST_MODE") != "1"
-            and "PYTEST_CURRENT_TEST" not in os.environ
-            and os.environ.get("OPENDIVE_TINY_ROUTER", "1").strip().lower() not in {"0", "false", "off"}
-            and discover_tiny_router_gguf() is not None
-        ):
+        elif not in_pytest and os.environ.get("OPENDIVE_TINY_ROUTER", "1").strip().lower() not in {"0", "false", "off"} and discover_tiny_router_gguf() is not None:
             self.icon_cache = self.icon_cache or IconCacheStore()
             self.tiny_router = TinyRouterRuntime(icon_cache=self.icon_cache)
         else:

@@ -206,7 +206,7 @@ def _move_pointer_macos(ix: int, iy: int, *, cg: Any | None = None, cf: Any | No
     finally:
         release(src)
 
-def _click_point_macos(ix: int, iy: int, *, btn: str, count: int, cg: Any | None = None, cf: Any | None = None) -> AdapterResult:
+def _click_point_macos(ix: int, iy: int, *, btn: str, count: int, instant: bool = False, cg: Any | None = None, cf: Any | None = None) -> AdapterResult:
     lib_cg, post, release, src = _macos_event_ctx(cg, cf)
     if not src:
         return AdapterResult(ok=False, code="click_error", message="Failed to allocate macOS CGEventSource")
@@ -214,7 +214,7 @@ def _click_point_macos(ix: int, iy: int, *, btn: str, count: int, cg: Any | None
     set_field = _mi.bind_c_func(lib_cg, "CGEventSetIntegerValueField", [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64])
     pt, (down_ev_t, up_ev_t, mb) = _CGPoint(float(ix), float(iy)), (3, 4, 1) if btn == "right" else (1, 2, 0)
     try:
-        if _sp.glide_cursor_macos(src=src, create_mouse=create, post_tagged=lambda ev: _post_tagged(ev, lib_cg, post, release), cg_point_cls=_CGPoint, x=float(ix), y=float(iy), start_pos=_get_cursor_pos()):
+        if _sp.glide_cursor_macos(src=src, create_mouse=create, post_tagged=lambda ev: _post_tagged(ev, lib_cg, post, release), cg_point_cls=_CGPoint, x=float(ix), y=float(iy), start_pos=None if instant else _get_cursor_pos(), instant=instant) and not instant:
             time.sleep(0.02)
         for idx in range(count):
             prep = (lambda ev, n=idx + 1: set_field(ev, _CG_MOUSE_EVENT_CLICK_STATE_FIELD, n)) if count > 1 else None
@@ -284,9 +284,9 @@ def _scroll_macos_tagged(direction: str = "down", amount: int = 360, *, x: float
     finally:
         release(src)
 
-def _win_set_cursor_tagged(x: float | None, y: float | None, *, settle_s: float = 0.0) -> None:
+def _win_set_cursor_tagged(x: float | None, y: float | None, *, settle_s: float = 0.0, instant: bool = False) -> None:
     if sys.platform == "win32" and x is not None and y is not None:
-        _sp.glide_cursor_windows(x, y, settle_s=settle_s, dpi_fn=ensure_windows_dpi_aware, user32=ctypes.windll.user32)  # type: ignore[attr-defined]
+        _sp.glide_cursor_windows(x, y, settle_s=settle_s, instant=instant, dpi_fn=ensure_windows_dpi_aware, user32=ctypes.windll.user32)  # type: ignore[attr-defined]
 
 def move_pointer(x: float, y: float) -> AdapterResult:
     """Move the native mouse cursor to logical screen coordinates (x, y) without clicking."""
@@ -302,7 +302,7 @@ def move_pointer(x: float, y: float) -> AdapterResult:
         return _run_macos_action("move_error", "Move pointer", lambda: _move_pointer_macos(ix, iy))
     return AdapterResult(ok=False, code="move_unavailable", message=f"Unsupported platform: {sys.platform}")
 
-def click_point(x: float, y: float, *, button: str = "left", clicks: int = 1) -> AdapterResult:
+def click_point(x: float, y: float, *, button: str = "left", clicks: int = 1, instant: bool = False) -> AdapterResult:
     """Click logical screen coordinates (x, y) natively on Windows/macOS."""
     global _LAST_AGENT_CLICK_XY
     ix, iy = round(float(x)), round(float(y))
@@ -310,7 +310,7 @@ def click_point(x: float, y: float, *, button: str = "left", clicks: int = 1) ->
     if sys.platform == "win32":
         try:
             user32, tag = ctypes.windll.user32, ctypes.c_size_t(_mi.OPENDIVE_EVENT_TAG)  # type: ignore[attr-defined]
-            _win_set_cursor_tagged(ix, iy, settle_s=0.02)
+            _win_set_cursor_tagged(ix, iy, settle_s=0.0 if instant else 0.02, instant=instant)
             down_flag, up_flag = (0x0008, 0x0010) if btn == "right" else (0x0002, 0x0004)
             for idx in range(count):
                 user32.mouse_event(down_flag, 0, 0, 0, tag)
@@ -322,7 +322,7 @@ def click_point(x: float, y: float, *, button: str = "left", clicks: int = 1) ->
         except Exception as exc:
             return AdapterResult(ok=False, code="click_error", message=f"Click failed: {exc}")
     if sys.platform == "darwin":
-        res = _run_macos_action("click_error", "Click", lambda: _click_point_macos(ix, iy, btn=btn, count=count))
+        res = _run_macos_action("click_error", "Click", lambda: _click_point_macos(ix, iy, btn=btn, count=count, instant=instant))
         if res.ok:
             _LAST_AGENT_CLICK_XY = (float(ix), float(iy))
         return res

@@ -12,6 +12,7 @@ from PIL import Image
 
 from opendive_daemon import brain_runtime as _br
 from opendive_daemon import icon_cache as _ic
+from opendive_daemon import local_visual_tracker as _lvt
 from opendive_daemon import noca_controls as _nc
 from opendive_daemon import stateful_vision as _sv
 from opendive_daemon import v37_runtime_wiring as _v37
@@ -108,6 +109,7 @@ class VisualRunState:
     recorded_steps: list[dict[str, Any]] = field(default_factory=list)
     world_state: _sv.WorldStateTracker = field(default_factory=_sv.WorldStateTracker)
     game_done_vetoes: int = 0
+    local_track_hits: int = 0
 
 
 @dataclass
@@ -124,6 +126,7 @@ class BatchTurnOutcome:
     acted_drag: bool = False
     post_action_img: Image.Image | None = None
     settled_capture: tuple[_vt.CapturedWindow, Image.Image] | None = None
+    repeat_target_template: Any | None = None
 
 
 async def _resolve_step_xy(
@@ -272,7 +275,7 @@ async def execute_visual_batch(
                 break
             step = z_step
         if step.action == "done":
-            game_veto = _sv.check_premature_game_done(
+            game_veto = None if st.local_track_hits > 0 else _sv.check_premature_game_done(
                 st.goal, step.text or "", step_idx=step_idx, max_steps=st.max_steps, consecutive_vetoes=st.game_done_vetoes,
             )
             if game_veto is not None:
@@ -397,6 +400,9 @@ async def execute_visual_batch(
                     window_bounds=(before_click_bounds.x, before_click_bounds.y, before_click_bounds.width, before_click_bounds.height) if before_click_bounds is not None else None,
                     gbuffer_elements=ex.desktop_gbuffer.snapshot().elements if ex.desktop_gbuffer is not None else (),
                 )
+            if changed and logical_xy is not None and step.action == "click" and not step.is_destructive_ui and (step.repeat_target or _lvt.goal_implies_repeat_target(st.goal)) and before_click_bounds is not None:
+                out.repeat_target_template = _lvt.extract_visual_target_template(label=step.label or "target", app_id=out.step_pre_app or st.probe.active_app or "", before_img=before_click_img, after_img=after_img, logical_xy=logical_xy, window_bounds=before_click_bounds)
+                out.settled_capture = (after_cap, after_img)
             st.history[-1] = f"{st.history[-1]} {note}"
             cur_img, cur_bounds = after_img, after_cap.window_bounds
             hit_major, hit_lbl = ex._record_major_click(step, "", major_jump, st.verified_major_clicks, st.history)
