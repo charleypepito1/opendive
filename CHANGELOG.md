@@ -2,6 +2,17 @@
 
 All notable changes to OpenDive are documented in this file.
 
+## [1.1.2] - 2026-12-28
+
+### Highlights
+- **Zero-LLM Intra-Task Local Visual Target Tracking:** Added `packages/daemon/src/opendive_daemon/local_visual_tracker.py` (pure-NumPy FFT ZNCC + Sobel double-angle full-window matcher, ~25 ms median on 2560x1600 Retina) wired directly into `VisualActionExecutor` so repeat target clicks (e.g. Aim Trainer or repeated icons/badges) run locally after the first vision call with 0 extra LLM calls.
+- **Cross-Platform `$0`-Idle Screen Watcher:** Added `packages/daemon/src/opendive_daemon/screen_watcher.py` (*"let me know when this download/build finishes"*) using local RAM pixel-diff + OS-native OCR with 0 LLM calls while waiting, strict per-tick Blindfold enforcement, and automatic notify-only downgrade for destructive follow-ups.
+- **Talk-Back Voice Mode & Safe Mid-Speech Speculative Execution:** Wired Apache-2.0 Kokoro-82M `int8` ONNX + WebRTC AEC3 into an opt-in HUD `Voice: Off/On` toggle (`talkback.py`) with instant barge-in/Blindfold cutoff, plus `speculative_speech.py` to pre-launch verified GREEN `open_app` prefixes mid-sentence after 2 stable partials (`>= 220 ms`).
+- **OpenRouter Zero-Retention Fast Lane & Onboarding v2:** Added `openrouter_routing.py` (`data_collection: deny`, `zdr: true`, Fireworks ordering for DeepSeek V4.1 Flash / Haiku 4.5) alongside 1-click 3-role presets for Gemini Helium, Claude Code CLI, ChatGPT/Codex, and 100% Local Offline, plus per-task HUD receipts (`model_calls` + latency) and a click-through top-center Co-Work pill.
+- **Spotlight Circle-to-Ask (`Ctrl+Shift+D`) & Self-Excluding Capture:** Upgraded Circle-to-Ask with spotlight cutout, corner resize, auto-listen voice, and ScreenCaptureKit self-exclusion on macOS so OpenDive sees through its own HUD without hiding it from recordings.
+- **Verified In-App Auto-Updater, Local Cron Schedules & Sandboxed Mini Apps:** Added pure-Rust FIPS 180-4 SHA-256 `latest.json` update verification (`updater.rs` + Tray `Check for Updates...`), atomic `0600` local schedules (`scheduler.py` + `opendive schedules` CLI, unattended RED hard-blocked), and 6 instant `$0` CSP-locked zero-network/zero-IPC mini apps (`mini_apps.py` + `mini_app.rs`).
+- **Security & Modularity Sweep:** Hardened Blindfold/RED/concurrency invariants, SPDX GPL/LGPL license checks, installer atomicity, and refactored the entire codebase to 0 file-size warnings across all 404 files (`1,703` pytest + `40` cargo test green).
+
 ## [1.1.1] - 2026-12-26
 
 ### Highlights
