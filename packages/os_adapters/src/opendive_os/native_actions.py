@@ -218,9 +218,12 @@ def _click_point_macos(ix: int, iy: int, *, btn: str, count: int, instant: bool 
             time.sleep(0.02)
         for idx in range(count):
             prep = (lambda ev, n=idx + 1: set_field(ev, _CG_MOUSE_EVENT_CLICK_STATE_FIELD, n)) if count > 1 else None
-            for ev_t in (down_ev_t, up_ev_t):
-                if ev := create(src, ev_t, pt, mb):
-                    _post_tagged(ev, lib_cg, post, release, prepare=prep)
+            if ev_d := create(src, down_ev_t, pt, mb):
+                _post_tagged(ev_d, lib_cg, post, release, prepare=prep)
+            if os.getenv("OPENDIVE_TEST_MODE") != "1" and "PYTEST_CURRENT_TEST" not in os.environ:
+                time.sleep(0.008 if instant else 0.016)
+            if ev_u := create(src, up_ev_t, pt, mb):
+                _post_tagged(ev_u, lib_cg, post, release, prepare=prep)
             if idx + 1 < count:
                 time.sleep(0.06)
         return AdapterResult(ok=True, code="ok", message=f"Clicked ({ix}, {iy})")

@@ -155,9 +155,17 @@ class AppIndex:
                 else (term.normalized,)
             )
             for q_variant in query_variants:
+                q_tokens = set(q_variant.split())
                 for c_variant in candidate_variants:
                     score = float(fuzz.WRatio(q_variant, c_variant, score_cutoff=min_score))
                     if score < min_score:
+                        continue
+                    # Reject partial-ratio false positives (e.g. "Chrome"->"Home", "Google Maps"->"Maps", "mac"->"Time Machine").
+                    base_ratio = float(fuzz.ratio(q_variant, c_variant))
+                    c_tokens = set(c_variant.split())
+                    if base_ratio < 78.0 and not (q_tokens == c_tokens or (len(q_tokens) == 1 and q_variant == c_variant)):
+                        continue
+                    if len(c_variant) <= 5 and len(q_variant) > len(c_variant) and q_variant[0] != c_variant[0] and c_variant not in q_tokens:
                         continue
                     tiebreak = (
                         abs(len(c_variant) - len(q_variant)),

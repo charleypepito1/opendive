@@ -234,16 +234,16 @@ class MacOSAdapter:
         return list_running_macos_apps() if self._runner is None else []
 
     def _discover_app_bundle(self, query: str) -> str | None:
-        """Resolve any installed macOS app via AppIndex + Spotlight ``mdfind`` fallback."""
+        """Resolve any installed macOS app via strict AppIndex + Spotlight prefix fallback."""
         from opendive_os.app_index import AppIndex
 
-        if (match := AppIndex(self.list_installed_apps()).match(query, min_score=76.0)) is not None and match.entry.path:
+        if (match := AppIndex(self.list_installed_apps()).match(query, min_score=88.0)) is not None and match.entry.path:
             return match.entry.path
         safe = re.sub(r"[^A-Za-z0-9 ._+-]", "", query).strip()
-        if not safe:
+        if len(safe) < 3:
             return None
         proc, err = self._run(
-            ["mdfind", f"kMDItemContentType == 'com.apple.application-bundle' && kMDItemFSName == '*{safe}*'c"],
+            ["mdfind", f"kMDItemContentType == 'com.apple.application-bundle' && kMDItemFSName == '{safe}*'c"],
             timeout=1.5,
         )
         if err is not None or proc is None or proc.returncode != 0:

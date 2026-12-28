@@ -40,6 +40,14 @@ SELF_EVIDENT_ACTIONS: frozenset[str] = frozenset(
 )
 
 
+def _canon_app_target(raw: str) -> str:
+    s = " ".join(raw.strip().lower().removesuffix(".app").split())
+    for suffix in (" browser", " desktop", " app"):
+        if s.endswith(suffix) and len(s) > len(suffix) + 1:
+            s = s[: -len(suffix)].strip()
+    return s.removeprefix("google ").strip() or s
+
+
 def action_signature(step: Any, logical_xy: tuple[float, float] | None = None) -> str:
     """Build a canonical signature for stuck-loop detection (buckets nearby clicks/types by 40 px)."""
     act = str(getattr(step, "action", "") or "").strip().lower()
@@ -50,6 +58,8 @@ def action_signature(step: Any, logical_xy: tuple[float, float] | None = None) -
     if act in {"scroll", "slow_scroll"}:
         return f"{act}:{str(getattr(step, 'direction', '') or 'down').strip().lower()}"
     target = " ".join(str(getattr(step, "text", None) or getattr(step, "label", None) or "").strip().lower().split())
+    if act in {"focus_app", "open_app"}:
+        return f"{act}:{_canon_app_target(target)[:80]}"
     return f"{act}:{target[:120]}"
 
 
@@ -60,9 +70,9 @@ def _pivot_guidance(action: str, label: str) -> str:
     if act == "type":
         return f"[STRATEGY PIVOT: typing at this field already ran {MAX_IDENTICAL_REPEATS} times with zero text appearing on screen. Do NOT emit type at the same spot again! Focus the target app first, click directly inside an editable text area (or press cmd+n / cmd+l / tab to create/focus an editor), or ask_user.]"
     if act in {"click", "double_click", "right_click"}:
-        return f"[STRATEGY PIVOT: {desc} at the same spot already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT click the same spot again! Try zoom to inspect exact pixels, a keyboard shortcut, scroll, focus_app, or a different element.]"
+        return f"[STRATEGY PIVOT: {desc} at the same spot already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT click the same spot again and do NOT loop focus_app if the target app is already active! Try zoom to inspect exact pixels, a keyboard shortcut, scroll, or a different element.]"
     if act in {"open_app", "focus_app", "focus_tab"}:
-        return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without progress. Check 'Open desktop windows' first - if the target app is already running (or an 'already running' dialog is shown), do NOT launch it again; dismiss any error popup and focus it, or emit ask_user.]"
+        return f"[STRATEGY PIVOT: {desc} already ran without helping - the app is already focused or unavailable. Do NOT call focus_app/open_app again! Interact directly with the visible screen (click, zoom, type, press) or emit ask_user.]"
     return f"[STRATEGY PIVOT: {desc} already ran {MAX_IDENTICAL_REPEATS} times without progress. Do NOT repeat the same action! Try a completely different approach or emit ask_user.]"
 
 
@@ -247,13 +257,17 @@ class CompactStepLedger:
         entry = LedgerEntry(step_index, obs_id, action, (label or "")[:80], clean_outcome, bool(changed), bool(major_jump), sig)
         self._entries.append(entry)
         if sig:
-            if (not changed and not major_jump) or action == "open_url":
+            already_focused = action == "focus_app" and "already focused" in clean_outcome.lower()
+            if already_focused:
+                # Immediately trip the pivot lockout on any second redundant focus_app for the same app.
+                self._sig_counts[sig] = max(MAX_IDENTICAL_REPEATS, self._sig_counts.get(sig, 0) + 1)
+            elif (not changed and not major_jump) or action in {"open_url", "focus_app"}:
                 self._sig_counts[sig] = self._sig_counts.get(sig, 0) + 1
             else:
                 self._sig_counts.pop(sig, None)
         if major_jump or (changed and action in _NAV_DEFER_DONE_ACTIONS):
-            # Screen or app switched cleanly: clear stale repeat counts from previous screens (keep open_url if just run).
-            keep = {sig: self._sig_counts[sig]} if (action == "open_url" and sig in self._sig_counts) else {}
+            # Preserve open_url and focus_app counts across switches so alternating focus_app can never loop forever.
+            keep = {k: v for k, v in self._sig_counts.items() if k.startswith(("open_url:", "focus_app:"))}
             self._sig_counts.clear()
             self._sig_counts.update(keep)
         elif changed and action in {"click", "double_click", "press"}:

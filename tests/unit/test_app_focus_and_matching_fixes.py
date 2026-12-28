@@ -1,0 +1,91 @@
+"""Regression tests for wrong-app fuzzy launches (Maps/Home) and repeated focus_app loops."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Literal
+
+from opendive_daemon.noca_controls import CompactStepLedger, action_signature
+from opendive_daemon.v36_runtime_wiring import execute_app_switch_action
+from opendive_daemon.visual_actions import build_screen_diagnosis_note
+from opendive_os.app_index import AppIndex
+from opendive_os.base import ActiveWindowInfo, AdapterResult, AppEntry
+from opendive_os.macos_apps import _app_name_word_match
+
+
+def test_app_index_rejects_unrelated_short_fuzzy_launches() -> None:
+    apps = [
+        AppEntry(name="Brave Browser", path="/Applications/Brave Browser.app", aliases=("brave",)),
+        AppEntry(name="Safari", path="/System/Applications/Safari.app"),
+        AppEntry(name="Spotify", path="/Applications/Spotify.app"),
+        AppEntry(name="Maps", path="/System/Applications/Maps.app"),
+        AppEntry(name="Home", path="/System/Applications/Home.app"),
+        AppEntry(name="Time Machine", path="/System/Applications/Time Machine.app"),
+        AppEntry(name="Screenshot", path="/System/Applications/Utilities/Screenshot.app"),
+        AppEntry(name="App Store", path="/System/Applications/App Store.app"),
+    ]
+    idx = AppIndex(apps)
+
+    # Unrelated strings must NEVER launch Maps, Home, Time Machine, or Screenshot.
+    assert idx.match("Chrome", min_score=76.0) is None
+    assert idx.match("Google Maps", min_score=76.0) is None
+    assert idx.match("mac", min_score=76.0) is None
+    assert idx.match("Screen", min_score=76.0) is None
+    assert idx.match("App", min_score=76.0) is None
+
+    # Legitimate exact names, aliases, and close typos still match.
+    assert idx.match("Brave", min_score=88.0) is not None
+    assert idx.match("Maps", min_score=88.0) is not None
+    m_typo = idx.match("Spottify", min_score=80.0)
+    assert m_typo is not None and m_typo.entry.name == "Spotify"
+
+
+def test_macos_running_app_word_match_rejects_substrings() -> None:
+    assert _app_name_word_match("brave", "brave browser") is True
+    assert _app_name_word_match("google maps", "maps") is False
+    assert _app_name_word_match("activity monitor", "tv") is False
+    assert _app_name_word_match("whatsapp", "app") is False
+    assert _app_name_word_match("chrome", "home") is False
+
+
+def test_focus_app_short_circuits_when_already_frontmost_and_blocks_loops() -> None:
+    class _FrontAdapter:
+        os_name: Literal["darwin"] = "darwin"
+
+        def __init__(self) -> None:
+            self.focus_calls = 0
+            self.open_calls = 0
+
+        def get_active_window(self) -> ActiveWindowInfo:
+            return ActiveWindowInfo(os_name="darwin", session_type="aqua", app_name="Brave Browser")
+
+        def focus_app(self, app_name: str) -> AdapterResult:
+            self.focus_calls += 1
+            return AdapterResult(ok=True, message=f"Focused {app_name}")
+
+        def open_app(self, app_name_or_path: str) -> AdapterResult:
+            self.open_calls += 1
+            return AdapterResult(ok=True, message=f"Opened {app_name_or_path}")
+
+    adapter = _FrontAdapter()
+    ok, msg = execute_app_switch_action("focus_app", "Brave", adapter)
+    assert ok is True
+    assert "already focused" in msg.lower()
+    assert adapter.focus_calls == 0
+    assert adapter.open_calls == 0
+
+    diag = build_screen_diagnosis_note(action="focus_app", desc=msg, changed=False, goal="Click target")
+    assert diag is not None
+    assert "APP ALREADY FOCUSED" in diag
+    assert "Do NOT call focus_app again" in diag
+
+    # Ledger canonicalizes "Brave" and "Brave Browser" and blocks the 2nd redundant focus immediately.
+    ledger = CompactStepLedger()
+    s1 = SimpleNamespace(action="focus_app", text="Brave", label="Brave")
+    s2 = SimpleNamespace(action="focus_app", text="Brave Browser", label="Brave Browser")
+    assert action_signature(s1) == action_signature(s2) == "focus_app:brave"
+    assert ledger.check_repeated_action_pivot(s1) is None
+    ledger.record(step_index=1, obs_id="s1", action="focus_app", label="Brave", outcome=msg, changed=False, sig=action_signature(s1))
+    pivot = ledger.check_repeated_action_pivot(s2)
+    assert pivot is not None
+    assert "Do NOT call focus_app" in pivot

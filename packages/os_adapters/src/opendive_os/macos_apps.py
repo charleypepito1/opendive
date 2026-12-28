@@ -7,6 +7,7 @@ import ctypes
 import ctypes.util
 import os
 import plistlib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -234,6 +235,15 @@ def macos_visible_window_pids() -> set[int]:
         return set()
 
 
+def _app_name_word_match(want_l: str, name_l: str) -> bool:
+    """Match running app names on word/prefix boundaries so 'Maps' never matches 'Google Maps' or 'Chrome'->'Home'."""
+    if not want_l or not name_l:
+        return False
+    if len(want_l) >= 3 and (name_l.startswith(want_l + " ") or re.search(rf"\b{re.escape(want_l)}\b", name_l)):
+        return True
+    return len(name_l) >= 4 and (len(name_l) / max(1, len(want_l))) >= 0.6 and bool(re.search(rf"\b{re.escape(name_l)}\b", want_l))
+
+
 def activate_macos_running_app(
     *, bundle_id: str | None = None, app_name: str | None = None, require_visible_window: bool = False
 ) -> str | None:
@@ -273,8 +283,8 @@ def activate_macos_running_app(
             rank = (
                 4 if (want_bid and bid.lower() == want_bid)
                 else 3 if (want_name_l and name.lower() == want_name_l)
-                else 2 if (want_name_l and (want_name_l in name.lower() or name.lower() in want_name_l))
-                else 1 if (want_name_l and bid and want_name_l in bid.lower())
+                else 2 if (want_name_l and _app_name_word_match(want_name_l, name.lower()))
+                else 1 if (want_name_l and len(want_name_l) >= 4 and bid and want_name_l in bid.lower().split("."))
                 else 0
             )
             if rank > 0 and (best is None or rank > best[0]):

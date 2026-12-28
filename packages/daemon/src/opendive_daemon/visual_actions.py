@@ -223,6 +223,11 @@ def build_screen_diagnosis_note(
             f"[SCREEN DIAGNOSIS: '{desc[:80]}' landed on a web search page {where} instead of the target site. "
             "Look at THIS screenshot first: if the target link/result is already visible on screen, CLICK it directly instead of re-typing the URL!]"
         )
+    if action == "focus_app" and "already focused" in (desc or "").lower():
+        return (
+            f"[APP ALREADY FOCUSED: {desc[:90]}. Do NOT call focus_app again! "
+            "Interact directly with the visible screen (click, zoom, type, press, scroll) or ask_user.]"
+        )
     if not changed and action in {"open_url", "open_app", "focus_app", "focus_tab", "type", "press"}:
         where = f" (currently on '{live_title[:50]}' | {live_url[:60]})" if (live_title or live_url) else ""
         return (

@@ -401,15 +401,26 @@ def format_open_windows_context(adapter: Any | None) -> str:
     return ""
 
 
+def _norm_app_token(raw: str) -> str:
+    s = " ".join((raw or "").strip().lower().removesuffix(".app").split())
+    for suffix in (" browser", " desktop", " app"):
+        if s.endswith(suffix) and len(s) > len(suffix) + 1:
+            s = s[: -len(suffix)].strip()
+    return s.removeprefix("google ").strip() or s
+
+
 def execute_app_switch_action(action: str, target: str, adapter: Any | None) -> tuple[bool, str]:
-    """Execute ``focus_app`` (with ``open_app`` fallback) or ``open_app`` via ``OSAdapter``."""
+    """Execute ``focus_app`` (short-circuiting when already focused) or ``open_app`` via ``OSAdapter``."""
     cleaned = target.strip()
     if adapter is None or not cleaned:
         return (False, "Missing app target or OSAdapter")
+    if action == "focus_app":
+        with contextlib.suppress(Exception):
+            cur = str(getattr(adapter.get_active_window(), "app_name", "") or "").strip()
+            if cur and _norm_app_token(cur) == _norm_app_token(cleaned):
+                return (True, f"{cur} is already focused (no app switch needed)")
     res = adapter.focus_app(cleaned) if action == "focus_app" else adapter.open_app(cleaned)
-    if not res.ok and action == "focus_app":
-        res = adapter.open_app(cleaned)
-    return (bool(res.ok), str(res.message))
+    return (bool(res.ok), str(res.message)) if (res.ok or action != "focus_app") else ((r2 := adapter.open_app(cleaned)).ok, str(r2.message))
 
 
 def execute_window_manage_action(command_name: str, target: str, adapter: Any | None) -> tuple[bool, str]:
@@ -429,11 +440,10 @@ def execute_window_manage_action(command_name: str, target: str, adapter: Any | 
 
 
 __all__ = [
-    "V36LiveBundle", "attach_live_frame_gate_v36", "bootstrap_v36_live",
-    "build_turn_outcome_from_dispatch", "execute_app_switch_action", "execute_window_manage_action",
-    "format_open_windows_context", "ground_and_overlay_v36", "handle_client_v36_event",
-    "handle_override_v36", "make_default_ring_v36", "make_initial_memory_status_v36",
-    "make_live_capture_sample_fn", "make_memory_status_event", "prepare_turn_v36",
-    "record_turn_outcome_v36", "resolve_default_skills_dir", "run_idle_housekeeping_v36",
+    "V36LiveBundle", "attach_live_frame_gate_v36", "bootstrap_v36_live", "build_turn_outcome_from_dispatch",
+    "execute_app_switch_action", "execute_window_manage_action", "format_open_windows_context",
+    "ground_and_overlay_v36", "handle_client_v36_event", "handle_override_v36", "make_default_ring_v36",
+    "make_initial_memory_status_v36", "make_live_capture_sample_fn", "make_memory_status_event",
+    "prepare_turn_v36", "record_turn_outcome_v36", "resolve_default_skills_dir", "run_idle_housekeeping_v36",
     "select_temporal_frames_v36", "sync_agent_loop_v36",
 ]

@@ -28,7 +28,7 @@ _CODES = {
     "phase": "listening transcribing thinking seeing acting verifying routing live idle error ready",
     "state": "idle armed routing awaiting_confirm executing held dictating",
     "method": "uia_invoke uia_click ocr_click dom_click ax_click",
-    "act": "click double_click right_click type press scroll hover drag navigate done ask_user wait",
+    "act": "click double_click right_click type press scroll slow_scroll hover move drag navigate open_url open_app focus_app focus_tab window_manage zoom remember done ask_user wait",
     "mode": "standby always_on push_to_talk hotkey background drive dry_run guide",
     "obs_mode": "text text_only roi full",
 }
