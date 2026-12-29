@@ -434,6 +434,20 @@ def get_default_ui_detector() -> OnnxVisualGBufferDetector | None:
         return _SINGLETON_DETECTOR if _SINGLETON_DETECTOR.available else None
 
 
+def prewarm_ui_detector_async() -> None:
+    """Compile the CoreML/ONNX execution graph silently in a daemon thread at app startup."""
+    det = get_default_ui_detector()
+    if det is None or not det.available:
+        return
+
+    def _warm() -> None:
+        with contextlib.suppress(Exception):
+            if det._ensure_session():
+                det.detect(Image.new("RGB", (64, 64), (20, 20, 20)))
+
+    threading.Thread(target=_warm, name="opendive-onnx-prewarm", daemon=True).start()
+
+
 __all__ = [
     "UI_VISUAL_CLASSES",
     "OnnxVisualGBufferDetector",
@@ -442,4 +456,5 @@ __all__ = [
     "discover_ui_detector_onnx",
     "get_default_ui_detector",
     "load_detector_class_names",
+    "prewarm_ui_detector_async",
 ]

@@ -124,6 +124,9 @@ class LiveAgentLoop:
             self.tiny_router = TinyRouterRuntime(icon_cache=self.icon_cache)
         else:
             self.tiny_router = None
+        if not in_pytest:
+            from opendive_mcp.gbuffer_vision_onnx import prewarm_ui_detector_async
+            prewarm_ui_detector_async()
 
     @property
     def visual_redactor_ready(self) -> bool:
