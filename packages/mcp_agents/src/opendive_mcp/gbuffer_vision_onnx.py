@@ -391,25 +391,12 @@ class OnnxVisualGBufferDetector:
                 quad = _quadrant_tag((x1 + x2) * 0.5, (y1 + y2) * 0.5, float(iw), float(ih))
                 attrs = ", ".join(a for a in (color, quad) if a)
                 lbl = f"{role} ({attrs})" if attrs else role
-                marks.append(VisualMark(
-                    mark_id=f"vis:{role}:{idx}",
-                    role=role,
-                    label=lbl,
-                    bounds=(round(lx, 1), round(ly, 1), round(lw, 1), round(lh, 1)),
-                    confidence=round(score, 3),
-                    color_tag=color,
-                    quadrant=quad,
-                ))
+                marks.append(VisualMark(f"vis:{role}:{idx}", role, lbl, (round(lx, 1), round(ly, 1), round(lw, 1), round(lh, 1)), round(score, 3), color, quad))
             _ = (time.perf_counter() - t0) * 1000.0
             return tuple(marks)
         return ()
 
-    def detect_gbuffer_dicts(
-        self,
-        image: Image.Image,
-        *,
-        window_bounds: ScreenRect | tuple[float, float, float, float] | None = None,
-    ) -> tuple[dict[str, Any], ...]:
+    def detect_gbuffer_dicts(self, image: Image.Image, *, window_bounds: ScreenRect | tuple[float, float, float, float] | None = None) -> tuple[dict[str, Any], ...]:
         """Convenience wrapper emitting ``DesktopGBuffer.update_from_sources(..., mog_marks=...)`` dicts."""
         return tuple(m.to_gbuffer_dict() for m in self.detect(image, window_bounds=window_bounds))
 
@@ -421,9 +408,7 @@ _SINGLETON_DETECTOR: OnnxVisualGBufferDetector | None = None
 def get_default_ui_detector() -> OnnxVisualGBufferDetector | None:
     """Return a shared ``OnnxVisualGBufferDetector`` if weights are installed locally."""
     global _SINGLETON_DETECTOR
-    if os.environ.get("OPENDIVE_TEST_MODE") == "1" or "PYTEST_CURRENT_TEST" in os.environ:
-        return None
-    if os.environ.get("OPENDIVE_VISUAL_GBUFFER", "1").strip().lower() in {"0", "false", "off"}:
+    if os.environ.get("OPENDIVE_TEST_MODE") == "1" or "PYTEST_CURRENT_TEST" in os.environ or os.environ.get("OPENDIVE_VISUAL_GBUFFER", "1").strip().lower() in {"0", "false", "off"}:
         return None
     with _SINGLETON_LOCK:
         if _SINGLETON_DETECTOR is None:
@@ -439,22 +424,7 @@ def prewarm_ui_detector_async() -> None:
     det = get_default_ui_detector()
     if det is None or not det.available:
         return
-
-    def _warm() -> None:
-        with contextlib.suppress(Exception):
-            if det._ensure_session():
-                det.detect(Image.new("RGB", (64, 64), (20, 20, 20)))
-
-    threading.Thread(target=_warm, name="opendive-onnx-prewarm", daemon=True).start()
+    threading.Thread(target=lambda: det._ensure_session() and det.detect(Image.new("RGB", (64, 64), (20, 20, 20))), name="opendive-onnx-prewarm", daemon=True).start()
 
 
-__all__ = [
-    "UI_VISUAL_CLASSES",
-    "OnnxVisualGBufferDetector",
-    "VisualMark",
-    "decode_detector_outputs",
-    "discover_ui_detector_onnx",
-    "get_default_ui_detector",
-    "load_detector_class_names",
-    "prewarm_ui_detector_async",
-]
+__all__ = ["UI_VISUAL_CLASSES", "OnnxVisualGBufferDetector", "VisualMark", "decode_detector_outputs", "discover_ui_detector_onnx", "get_default_ui_detector", "load_detector_class_names", "prewarm_ui_detector_async"]
