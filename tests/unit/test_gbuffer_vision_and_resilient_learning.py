@@ -180,7 +180,10 @@ def test_synthetic_taxonomy_v3_corpus_and_colab_notebooks_are_valid(tmp_path: Pa
         sys.path.insert(0, scripts_dir)
 
     from tiny_router.build_dataset_v3 import build_v3_splits
+    from vision_detector.taxonomy import UI_VISUAL_CLASSES as TAX_CLASSES
     from vision_detector.taxonomy import generate_synthetic_coco_split, render_synthetic_ui_sample
+
+    assert TAX_CLASSES == UI_VISUAL_CLASSES
 
     rng = random.Random(7)
     for kind in ("browser_media", "desktop_app", "aim_trainer", "chat_composer"):

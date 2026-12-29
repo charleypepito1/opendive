@@ -15,7 +15,15 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from opendive_mcp.gbuffer_vision_onnx import UI_VISUAL_CLASSES
+# Canonical 28-class universal UI & game-target visual taxonomy (kept in sync with gbuffer_vision_onnx.py).
+UI_VISUAL_CLASSES: tuple[str, ...] = (
+    "icon_play", "icon_pause", "icon_fullscreen", "icon_volume", "icon_settings",
+    "icon_close", "icon_back", "icon_forward", "icon_refresh", "icon_search",
+    "icon_menu", "icon_home", "icon_profile", "icon_share", "icon_like",
+    "icon_bookmark", "icon_download", "icon_upload", "icon_send", "icon_attach",
+    "icon_mic", "icon_camera", "icon_add", "button_unlabeled", "input_box",
+    "toggle_switch", "thumbnail", "target_marker",
+)
 
 CLASS_TO_ID: dict[str, int] = {name: idx for idx, name in enumerate(UI_VISUAL_CLASSES)}
 
