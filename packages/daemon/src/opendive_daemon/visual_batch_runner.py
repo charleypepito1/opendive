@@ -304,21 +304,22 @@ async def execute_visual_batch(
             out.terminal = term
             return out
         if step.action == "wait":
+            from opendive_daemon import session_compactor as _sc
             st.prev_step_was_major_click = False
             st.world_state.note_model_wait()
-            if ex.step_delay_s > 0:
-                waited_ok, wait_ms, s_cap, s_img = await _sv.wait_for_screen_response(
-                    cur_img, ex._capture_screen, max_wait_s=2.4, abort_check=st.abort_check,
-                )
+            if _sc.parse_semantic_wait_spec(step.text) is not None and ex.desktop_gbuffer is not None:
+                ok_sw, msg_sw = await _sc.wait_for_gbuffer_condition(ex.desktop_gbuffer, spec_text=step.text or "", timeout_s=4.5 if ex.step_delay_s > 0 else 0.2, poll_s=0.15 if ex.step_delay_s > 0 else 0.02, abort_check=st.abort_check)
+                st.world_state.note_change_wait_result(changed=ok_sw)
+                st.history.append(msg_sw)
+            elif ex.step_delay_s > 0:
+                waited_ok, wait_ms, s_cap, s_img = await _sv.wait_for_screen_response(cur_img, ex._capture_screen, max_wait_s=2.4, abort_check=st.abort_check)
                 st.world_state.note_change_wait_result(changed=waited_ok)
                 if s_cap is not None and s_img is not None:
-                    cur_img, cur_bounds = s_img, s_cap.window_bounds
-                    out.settled_capture = (s_cap, s_img)
+                    cur_img, cur_bounds, out.settled_capture = s_img, s_cap.window_bounds, (s_cap, s_img)
                 st.history.append(f"Waited {wait_ms / 1000.0:.2f}s ({'screen updated' if waited_ok else 'no change'})")
             else:
                 st.history.append("Waited for UI")
-            if (wait_app := ex._active_app_name()) and "opendive" not in wait_app.lower():
-                st.expected_app = wait_app
+            st.expected_app = wait_app if ((wait_app := ex._active_app_name()) and "opendive" not in wait_app.lower()) else st.expected_app
             b_idx += 1
             continue
         if step.action == "scroll" and st.prev_step_was_major_click and max(st.verified_major_clicks.values(), default=0) >= 2:

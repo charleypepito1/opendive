@@ -17,6 +17,7 @@ from opendive_daemon import gbuffer_live as _gl
 from opendive_daemon import local_visual_tracker as _lvt
 from opendive_daemon import noca_controls as _nc
 from opendive_daemon import red_binding as _rb
+from opendive_daemon import session_compactor as _sc
 from opendive_daemon import stateful_vision as _sv
 from opendive_daemon import task_continuation as _tc
 from opendive_daemon import v36_runtime_wiring as _v36
@@ -257,7 +258,7 @@ class VisualActionExecutor:
         plan_tracker = _nc.MultiStepPlanTracker(continuation.plan_steps) if (continuation is not None and continuation.plan_steps) else _nc.MultiStepPlanTracker.from_goal(goal)
         if continuation is not None and continuation.plan_steps:
             plan_tracker.current_step, plan_tracker.llm_owned = continuation.plan_current_step, continuation.plan_llm_owned
-        working_memory, brain_state = _nc.AgentWorkingMemory(), _br.BrainSessionState()
+        working_memory, brain_state, compactor = _nc.AgentWorkingMemory(), _br.BrainSessionState(), _sc.BackgroundSessionCompactor()
         if continuation is not None:
             for saved_note in continuation.working_memory_notes:
                 working_memory.add(saved_note)
@@ -369,7 +370,8 @@ class VisualActionExecutor:
                 t_frames = _v36.select_temporal_frames_v36(self.keyframe_ring, goal) if (total_turns == 1 and obs_mode == "full") else []
                 self.last_temporal_frames = t_frames if len(t_frames) >= 2 else self.last_temporal_frames
                 obs_ms = (time.perf_counter() - t_step) * 1000.0
-                rendered_hist = plan_tracker.inject_into_history(step_ledger.render_history(history), working_memory=working_memory)
+                compactor.maybe_schedule(step_idx=step_idx, history=history)
+                rendered_hist = plan_tracker.inject_into_history(step_ledger.render_history(compactor.apply(history, step_idx=step_idx)), working_memory=working_memory)
                 if (state_banner := st.world_state.build_state_banner()) is not None:
                     rendered_hist = [state_banner, *rendered_hist]
                 rendered_hist = _sv.compact_visual_history(rendered_hist)
@@ -424,7 +426,7 @@ class VisualActionExecutor:
             exhausted_receipt = self.whyline_log.record(task_id=resolved_task_id, epoch=epoch, step_index=max_steps, component="visual_executor", outcome=_ver.OutcomeCode.UNKNOWN, reason_code=_ver.WhylineReasonCode.MAX_STEPS_EXHAUSTED, evidence_fields={"max_steps": max_steps, "steps_taken": max_steps})
             return _with_cont(AgentRunResult(status="max_steps_exhausted", message=f"Exhausted max visual steps ({max_steps}) without completing goal", tier=ExecutionTier.TIER3A, steps_taken=max_steps, history=history, whyline_receipt=exhausted_receipt), step_idx)
         finally:
-            self._emit(_ev.OverlayClearEvent(target_id=None))
+            compactor.cancel(); self._emit(_ev.OverlayClearEvent(target_id=None))  # noqa: E702
 
 
 async def run_visual_task(

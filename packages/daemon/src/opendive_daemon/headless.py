@@ -21,6 +21,7 @@ from opendive_daemon import overlay_prefs_voice as _opv
 from opendive_daemon import repeat_escalation as _re
 from opendive_daemon import self_ui_and_teach as _st
 from opendive_daemon import session_triggers as _st_tr
+from opendive_daemon import task_agenda as _ta
 from opendive_daemon import task_queue as _tq
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon import vision_pause as _vp
@@ -100,8 +101,7 @@ class HeadlessDaemon:
         self._last_trigger_ref: _cb.TriggerContextRef | None = None
         self._last_deictic: _cb.DeicticResolution | None = None
         self._armed_trigger: TriggerSource | None = None
-        self.task_queue = _tq.TaskQueue()
-        self._draining_queue = False
+        self.task_queue, self.task_agenda, self._draining_queue = _tq.TaskQueue(), _ta.TaskAgenda(), False
         self.watch_rules = _st_tr.WatchRuleRegistry()
         self.active_cowork: _st_tr.CoWorkPlan | None = None
 
@@ -395,6 +395,7 @@ class HeadlessDaemon:
                     if pq_out is not None:
                         return pq_out
         orig_cleaned = cleaned
+        self.task_agenda.set_active(orig_cleaned, effective_source, active_app=probe.active_app or "")
         cleaned, skip_fastpath = _re.apply_repeat_precheck(self.repeat_tracker, cleaned, probe, skip_fastpath=skip_fastpath, has_agent_loop=self.agent_loop is not None, learning_runtime=self.learning_runtime, emit=self._emit, config=self.config)
         self._last_prepared_turn = _v36.prepare_turn_v36(self.learning_runtime, orig_cleaned, probe)
         t_route = time.perf_counter()
@@ -411,18 +412,19 @@ class HeadlessDaemon:
             self.repeat_tracker.record(orig_cleaned, app_id=probe.active_app, tier=out.tier, message=out.message, prepared_turn=self._last_prepared_turn)
         if self.learning_runtime is not None and self._last_prepared_turn is not None:
             _v36.record_turn_outcome_v36(self.learning_runtime, self._last_prepared_turn, _v36.build_turn_outcome_from_dispatch(out, probe, self._last_prepared_turn, config=self.config), self._emit)
+        self.task_agenda.clear_active()
+        if not self._draining_queue and out.status == "executed" and self.fsm.state == DaemonState.IDLE and self._pending_question is None and self.task_agenda.depth > 0 and len(self.task_queue) == 0 and (res_it := self.task_agenda.pop_paused()) is not None:
+            self.task_queue.enqueue(res_it.utterance, res_it.trigger_source)
         if not self._draining_queue and out.status == "executed" and self.fsm.state == DaemonState.IDLE and self._pending_question is None and len(self.task_queue) > 0:
             return self._drain_task_queue(out)
         self.task_queue.reset_if_empty()
         return out
 
     def enqueue_tasks(self, texts: Sequence[str], trigger_source: TriggerSource = TriggerSource.TYPED) -> int:
-        """Queue one or more tasks to run sequentially after any active task completes."""
         return self.task_queue.enqueue_many(texts, trigger_source)
 
     def _drain_task_queue(self, last_out: DispatchOutcome) -> DispatchOutcome:
-        self._draining_queue = True
-        final_out = last_out
+        self._draining_queue, final_out = True, last_out
         try:
             while self._pending_question is None and self.fsm.state == DaemonState.IDLE and (nxt := self.task_queue.pop_next()) is not None:
                 item, idx, total = nxt

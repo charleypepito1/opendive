@@ -9,6 +9,7 @@ from uuid import uuid4
 from opendive_daemon.browser_bridge import BlindfoldBlockedError
 from opendive_daemon.diag_log import log_diag
 from opendive_daemon.dispatch_helpers import DispatchOutcome
+from opendive_daemon.task_agenda import parse_agenda_command
 from opendive_os import AdapterResult
 from opendive_protocol import events as _ev
 from opendive_protocol.actions import ActionKind, ActionPlan, ContextProbe
@@ -41,8 +42,31 @@ def handle_discourse_precheck(
         has_pending_question=pq_active, question_options=pq.options if (pq_active and pq is not None) else (),
     )
 
+    agenda = getattr(daemon, "task_agenda", None)
+    if agenda is not None and (ag_cmd := parse_agenda_command(text, is_executing=(daemon.fsm.state == DaemonState.EXECUTING), has_paused=(agenda.depth > 0))) is not None:
+        if ag_cmd.kind == "pause_and_run":
+            paused_item = agenda.pause_active(note="user_interruption")
+            daemon.on_abort("voice_pause_interrupt")
+            if paused_item is not None:
+                daemon._emit(_ev.StatusUpdateEvent(phase="thinking", detail=f"Paused '{paused_item.utterance[:36]}' - running '{ag_cmd.new_command[:36]}'"))
+            return (None, ag_cmd.new_command, False)
+        if ag_cmd.kind == "drop_previous":
+            dropped = agenda.drop_top_paused()
+            msg = f"Dropped paused task '{dropped.utterance[:48]}'" if dropped is not None else "No paused task to drop"
+            daemon._emit(_ev.ActionResultEvent(action_id=f"ag-{uuid4().hex[:8]}", status="ok", message=msg, tier=ExecutionTier.TIER0, latency_ms=max(0.0, stt_ms)))
+            return (DispatchOutcome(status="executed", state=daemon.fsm.state, tier="agenda", message=msg), "", False)
+        if ag_cmd.kind in {"scratch_and_resume", "resume_previous"}:
+            if daemon.fsm.state == DaemonState.EXECUTING:
+                daemon.on_abort("voice_scratch_resume")
+            resumed = agenda.pop_paused()
+            if resumed is not None:
+                daemon._emit(_ev.StatusUpdateEvent(phase="thinking", detail=f"Resuming '{resumed.utterance[:48]}'"))
+                return (None, resumed.utterance, False)
+
     if daemon.fsm.state == DaemonState.EXECUTING:
         if match.intent == DiscourseIntent.SOFT_STOP_DONE:
+            if agenda is not None:
+                agenda.clear_all()
             daemon.on_abort("user_done")
             daemon._emit(_ev.ActionResultEvent(action_id=f"disc-{uuid4().hex[:8]}", status="ok", message="All good - stopped", tier=ExecutionTier.TIER0, latency_ms=max(0.0, stt_ms)))
             return (DispatchOutcome(status="executed", state=daemon.fsm.state, tier="discourse", message="All good - stopped"), "", False)
@@ -55,6 +79,8 @@ def handle_discourse_precheck(
             daemon.on_abort("voice_redirect")
             return (None, match.cleaned_text, False)
         if match.intent == DiscourseIntent.HARD_ABORT:
+            if agenda is not None:
+                agenda.clear_all()
             daemon.on_abort("voice_abort")
             return (DispatchOutcome(status="aborted", state=daemon.fsm.state, tier="discourse", message="Stopped"), "", False)
 
