@@ -91,9 +91,10 @@ _WEB_NAV_SYS1_SKIP_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _INTERACTIVE_GAME_GOAL_RE = re.compile(
-    r"\b(?:play\s+(?:(?:this|the|a|my|some)\s+)?(?:game(?:\s+of\s+\w+)?|match|round|puzzle|chess|checkers|solitaire|wordle|sudoku|"
-    r"minesweeper|tetris|snake|2048|poker|blackjack|crossword|connections|strands|aim\s+trainer|geoguessr|tic[\s-]?tac[\s-]?toe)|"
-    r"(?:beat|finish|solve|win)\s+(?:(?:this|the)\s+)?(?:game|puzzle|level|board|match|round|sudoku|wordle|crossword|chess)|"
+    r"\b(?:play\s+(?:(?:this|the|a|my|some)\s+)?(?:game(?:\s+of\s+\w+)?|match|round|rounds|puzzle|chess|checkers|solitaire|wordle|sudoku|"
+    r"minesweeper|tetris|snake|2048|poker|blackjack|crossword|connections|strands|aim\s+trainer|aimlab|human\s+benchmark|geoguessr|"
+    r"tic[\s-]?tac[\s-]?toe|krillion|balatro|skribbl|gartic|trivia|quiz)|"
+    r"(?:beat|finish|solve|win)\s+(?:(?:this|the|a)\s+)?(?:game|puzzle|level|board|match|round|rounds|sudoku|wordle|crossword|chess|krillion)|"
     r"make\s+(?:(?:a|the|my|our)\s+)?(?:next\s+)?move)\b",
     flags=re.IGNORECASE,
 )

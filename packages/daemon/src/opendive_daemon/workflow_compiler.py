@@ -296,29 +296,34 @@ class WorkflowStore:
         if "[CO-WORK MODE:" in utterance or "[RETRY:" in utterance or "[DRAFT-ONLY MODE:" in utterance or _sg.is_destructive_utterance(utterance)[0]:
             return None
         norm_key = normalize_utterance_key(utterance)
-        if len(norm_key) < 4:
+        if len(norm_key) < 4 or len(norm_key) > 220:
             return None
         template, param_name, step_dicts = _parameterize_steps(norm_key, [dict(s) for s in recorded_steps])
+        if len(template) < 2 or len(template) > 220:
+            return None
         try:
             steps = tuple(CompiledStep.model_validate(s) for s in step_dicts)
         except Exception:
             return None
-        scope_app = app_id.strip()
-        etld = "" if steps[0].action in _SELF_CONTAINED_START else extract_etld_scope(url)
+        scope_app = app_id.strip()[:120]
+        etld = ("" if steps[0].action in _SELF_CONTAINED_START else extract_etld_scope(url))[:120]
         wf_id = f"cwf_{hashlib.sha256(f'{template}|{scope_app.lower()}|{etld}'.encode()).hexdigest()[:12]}"
-        with self._lock:
-            prev = self._workflows.get(wf_id)
-            wf = CompiledWorkflow(
-                workflow_id=wf_id, template=template, param_name=param_name, app_scope=scope_app, etld_scope=etld,
-                steps=steps, verified_runs=(prev.verified_runs + 1) if prev is not None else 1,
-                replay_hits=prev.replay_hits if prev is not None else 0, consecutive_failures=0, quarantined=False, last_used_at=time.time(),
-            )
-            self._workflows[wf_id] = wf
-            if len(self._workflows) > MAX_STORED_WORKFLOWS:
-                self._workflows.pop(min(self._workflows.values(), key=lambda w: w.last_used_at).workflow_id, None)
-            self._save_locked()
-            log_diag(f"workflow_compiled: steps={len(wf.steps)}")
-            return wf
+        try:
+            with self._lock:
+                prev = self._workflows.get(wf_id)
+                wf = CompiledWorkflow(
+                    workflow_id=wf_id, template=template, param_name=param_name, app_scope=scope_app, etld_scope=etld,
+                    steps=steps, verified_runs=(prev.verified_runs + 1) if prev is not None else 1,
+                    replay_hits=prev.replay_hits if prev is not None else 0, consecutive_failures=0, quarantined=False, last_used_at=time.time(),
+                )
+                self._workflows[wf_id] = wf
+                if len(self._workflows) > MAX_STORED_WORKFLOWS:
+                    self._workflows.pop(min(self._workflows.values(), key=lambda w: w.last_used_at).workflow_id, None)
+                self._save_locked()
+                log_diag(f"workflow_compiled: steps={len(wf.steps)}")
+                return wf
+        except Exception:
+            return None
 
     def match(self, utterance: str, *, app_id: str = "", url: str = "") -> tuple[CompiledWorkflow, dict[str, str]] | None:
         """Find an active (non-quarantined) compiled workflow matching ``utterance`` and scope."""

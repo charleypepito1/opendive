@@ -254,3 +254,18 @@ def test_camel_security_and_blindfold_block_unsafe_compilation(tmp_path: Path) -
     assert ok_wf is not None
     assert store.forget("calendar") == 1
     assert store.list_workflows() == []
+
+    # Long (>220 char) one-off voice commands skip compilation cleanly instead of raising ValidationError.
+    long_utt = "open mail on the right side of my screen and put krillion on the left side " * 4
+    assert len(long_utt) > 220
+    assert store.compile_and_save(long_utt, [{"action": "open_app", "target": "Mail"}]) is None
+
+    # Named interactive games (e.g. Krillion) trigger premature-done guard, while media does not.
+    from opendive_daemon.fastpath_guards import is_interactive_game_goal
+    from opendive_daemon.stateful_vision import check_premature_game_done, compact_visual_history
+
+    assert is_interactive_game_goal("put krillion on the left and play krillion") is True
+    assert is_interactive_game_goal("play music on spotify") is False
+    assert check_premature_game_done("play krillion", "Completed round 1", step_idx=11, max_steps=16) is not None
+    compacted = compact_visual_history(["[COMPACTED HISTORY (steps 1..7)]: opened mail", *[f"step {i}" for i in range(10)]])
+    assert compacted[0].startswith("[COMPACTED HISTORY")

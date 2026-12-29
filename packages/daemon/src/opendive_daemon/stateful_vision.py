@@ -394,7 +394,7 @@ def compact_visual_history(lines: list[str], *, max_recent: int = 6) -> list[str
     headers: list[str] = []
     body: list[str] = []
     for line in lines:
-        if line.startswith(("[LIVE STATE:", "[PLAN", "[MEMORY", "[GOAL", "[WORKING MEMORY")):
+        if line.startswith(("[LIVE STATE:", "[PLAN", "[MEMORY", "[GOAL", "[WORKING MEMORY", "[COMPACTED HISTORY")):
             headers.append(line)
         else:
             body.append(line)

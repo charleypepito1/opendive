@@ -400,10 +400,16 @@ class MacOSAdapter:
             )
         elif command in _WINDOW_BOUNDS:
             pos_expr, size_expr = _WINDOW_BOUNDS[command]
+            # Exit macOS native Fullscreen Space & unminimize before tiling; AX position/size is ignored in Fullscreen.
+            front_line = "    set frontmost to true\n" if cleaned_target is not None else ""
             script = (
                 'tell application "Finder" to set desktopBounds to bounds of window of desktop\n'
                 "set screenW to item 3 of desktopBounds\nset screenH to item 4 of desktopBounds\n"
-                f'tell application "System Events"\n  tell ({proc_expr})\n'
+                f'tell application "System Events"\n  tell ({proc_expr})\n{front_line}'
+                '    try\n      if value of attribute "AXFullScreen" of window 1 is true then\n'
+                '        set value of attribute "AXFullScreen" of window 1 to false\n        delay 0.75\n'
+                "      end if\n    end try\n"
+                '    try\n      if value of attribute "AXMinimized" of window 1 is true then set value of attribute "AXMinimized" of window 1 to false\n    end try\n'
                 f"    set position of window 1 to {pos_expr}\n"
                 f"    set size of window 1 to {size_expr}\n"
                 "  end tell\nend tell"

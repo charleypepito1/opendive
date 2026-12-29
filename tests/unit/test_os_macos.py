@@ -282,6 +282,10 @@ def test_window_manage_commands_escaping_and_permission_denied() -> None:
     assert escaped_res.ok is True
     assert r'App \"Quoted\" \\1' in calls[-1][2]
 
+    tile_mail = adapter.window_manage(WindowCommand.TILE_RIGHT, target="Mail")
+    assert tile_mail.ok is True
+    assert 'attribute "AXFullScreen"' in calls[-1][2] and "set frontmost to true" in calls[-1][2]
+
     assert adapter.window_manage(WindowCommand.CLOSE, target="-flag").ok is False
 
     denied = MacOSAdapter(runner=lambda argv: _fail(argv, "osascript is not allowed assistive access. (-25211)"))
