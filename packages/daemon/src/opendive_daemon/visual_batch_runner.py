@@ -393,8 +393,10 @@ async def execute_visual_batch(
             before_click_img, before_click_bounds = cur_img, cur_bounds
             after_cap, after_img = ex._capture_screen()
             changed, major_jump, note = ex._verify_and_record(before_img=cur_img, after_cap=after_cap, after_img=after_img, logical_xy=logical_xy, task_id=st.resolved_task_id, epoch=st.epoch, step_idx=step_idx, recrop_attempt=recrop_used)
-            if changed and ex.icon_cache is not None and logical_xy is not None and step.action in _RECROP_CLICK_ACTIONS:
-                _ic.maybe_learn_verified_icon_click(ex.icon_cache, app_id=out.step_pre_app or st.probe.active_app or "", label=step.label or "", before_img=before_click_img, logical_xy=logical_xy, window_bounds=(before_click_bounds.x, before_click_bounds.y, before_click_bounds.width, before_click_bounds.height) if before_click_bounds is not None else None, gbuffer_elements=ex.desktop_gbuffer.snapshot().elements if ex.desktop_gbuffer is not None else ())
+            if changed and logical_xy is not None and step.action in _RECROP_CLICK_ACTIONS:
+                learned_ic = _ic.maybe_learn_verified_icon_click(ex.icon_cache, app_id=out.step_pre_app or st.probe.active_app or "", label=step.label or "", before_img=before_click_img, logical_xy=logical_xy, window_bounds=(before_click_bounds.x, before_click_bounds.y, before_click_bounds.width, before_click_bounds.height) if before_click_bounds is not None else None, gbuffer_elements=ex.desktop_gbuffer.snapshot().elements if ex.desktop_gbuffer is not None else ()) if ex.icon_cache is not None else None
+                from opendive_daemon.gbuffer_live import find_gbuffer_anchor_at_point
+                _wc.attach_anchors_to_last_step(st.recorded_steps, icon_id=learned_ic.icon_id if learned_ic is not None else "", anchor_text=find_gbuffer_anchor_at_point(ex.desktop_gbuffer, logical_xy))
             if changed and logical_xy is not None and step.action == "click" and not step.is_destructive_ui and (step.repeat_target or _lvt.goal_implies_repeat_target(st.goal)) and before_click_bounds is not None:
                 out.repeat_target_template = _lvt.extract_visual_target_template(label=step.label or "target", app_id=out.step_pre_app or st.probe.active_app or "", before_img=before_click_img, after_img=after_img, logical_xy=logical_xy, window_bounds=before_click_bounds)
                 out.settled_capture = (after_cap, after_img)

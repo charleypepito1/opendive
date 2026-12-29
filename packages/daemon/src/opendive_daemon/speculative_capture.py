@@ -371,6 +371,14 @@ class SpeculativeCaptureBuffer:
         """Non-blocking async wrapper around ``consume_fresh`` so callers never stall the event loop."""
         return await asyncio.to_thread(self.consume_fresh, max_age_s=max_age_s, wait_s=wait_s)
 
+    def peek_fresh(self, *, max_age_s: float = 6.0) -> PrefetchedVisualFrame | None:
+        """Non-destructively inspect the ready speculative frame if still fresh."""
+        with self._lock:
+            frame = self._frame
+        if frame is None or max_age_s <= 0.0 or (self._clock() - frame.captured_at) > max_age_s:
+            return None
+        return frame
+
     def clear(self) -> None:
         """Discard any cached or in-flight speculative frame immediately."""
         with self._lock:

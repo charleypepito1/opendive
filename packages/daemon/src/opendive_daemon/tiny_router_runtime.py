@@ -88,9 +88,9 @@ def discover_tiny_router_gguf(models_dir: Path | None = None) -> Path | None:
     ram_gb = psutil.virtual_memory().total / (1024**3)
     # 8-12 GB Macs stay strictly on the 378 MB 0.6B/0.8B tier; >=16 GB / RTX prefers Ministral-3-3B V2.
     order = (
-        ("opendive-ministral-3-3b-v2.gguf", "Ministral-3-3B-Instruct-2512.Q4_K_M.gguf", "opendive-qwen3-1.7b-v2.gguf", "opendive-qwen3-0.6b-v2.gguf", "Qwen3-0.6B.Q4_K_M.gguf")
+        ("opendive-ministral-3-3b-v3.gguf", "opendive-qwen3-1.7b-v3.gguf", "opendive-qwen3-0.6b-v3.gguf", "opendive-ministral-3-3b-v2.gguf", "Ministral-3-3B-Instruct-2512.Q4_K_M.gguf", "opendive-qwen3-1.7b-v2.gguf", "opendive-qwen3-0.6b-v2.gguf", "Qwen3-0.6B.Q4_K_M.gguf")
         if ram_gb >= 15.0
-        else ("opendive-qwen3-0.6b-v2.gguf", "opendive-botpsy-0.8b-v2.gguf", "Qwen3-0.6B.Q4_K_M.gguf")
+        else ("opendive-qwen3-0.6b-v3.gguf", "opendive-qwen3-0.6b-v2.gguf", "opendive-botpsy-0.8b-v2.gguf", "Qwen3-0.6B.Q4_K_M.gguf")
     )
     return next((root / name for name in order if (root / name).is_file()), None)
 
@@ -278,7 +278,7 @@ class TinyRouterRuntime:
 
         elem_map = {f"e{i}": el for i, el in enumerate(elements[:32], start=1)}
         icon_map = {f"i{i}": ic for i, ic in enumerate(cached_icons[:6], start=1)}
-        lines = [f'{eid} [{el.source}:{el.role}] "{el.label.replace(chr(34), chr(39))[:64]}"' for eid, el in elem_map.items()]
+        lines = [f'{eid} [{"vis" if el.source == "mog" else el.source}:{el.role}] "{el.label.replace(chr(34), chr(39))[:64]}"' for eid, el in elem_map.items()]
         lines.extend(f'{iid} [icon:cached] "{ic.label}"' for iid, ic in icon_map.items())
         wins = ", ".join(open_windows[:10]) if open_windows else "none"
         turn = f"Utterance: {utterance.strip()}\nActiveApp: {active_app or 'unknown'}\nOpenWindows: {wins}\nGBuffer:\n" + ("\n".join(lines) if lines else "none")

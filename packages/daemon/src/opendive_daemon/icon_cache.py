@@ -371,6 +371,29 @@ class IconCacheStore:
                 )
         return out
 
+    def get_by_id(self, icon_id: str) -> CachedIconEntry | None:
+        """Look up a single cached icon patch by ``icon_id`` for resilient workflow replay."""
+        clean_id = icon_id.strip()
+        if not clean_id:
+            return None
+        with self._lock, sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT icon_id, app_id, label, patch_png, rx, ry, rw, rh, scale_captured, hits "
+                "FROM icons WHERE icon_id = ? LIMIT 1",
+                (clean_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        iid, aid, lbl, blob, rx, ry, rw, rh, sc, hits = row
+        with contextlib.suppress(Exception), Image.open(io.BytesIO(blob)) as im:
+            return CachedIconEntry(
+                icon_id=str(iid), app_id=str(aid), label=str(lbl),
+                patch_gray=np.asarray(im.convert("L"), dtype=np.float32),
+                rel_roi=(float(rx), float(ry), float(rw), float(rh)),
+                scale_captured=float(sc), hits=int(hits),
+            )
+        return None
+
     def purge_app(self, app_id: str) -> None:
         clean_app = app_id.strip().lower()
         if not clean_app:
@@ -393,9 +416,11 @@ def maybe_learn_verified_icon_click(
     """Auto-cache a 36x36 patch after a verified VLM click on an unlabeled icon (Blindfold-safe)."""
     if icon_cache is None or blindfold_active or before_img is None or logical_xy is None or not app_id.strip() or not label.strip():
         return None
-    # Only cache when no DOM/UIA/OCR text element already covers the clicked spot.
+    # Only cache when no DOM/UIA/OCR text element already covers the clicked spot (visual mog boxes are OK).
     cx, cy = logical_xy
     for el in gbuffer_elements:
+        if getattr(el, "source", "") == "mog":
+            continue
         bounds = getattr(el, "bounds", None)
         if isinstance(bounds, tuple) and len(bounds) == 4:
             bx, by, bw, bh = bounds

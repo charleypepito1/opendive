@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from opendive_daemon.diag_log import log_diag
 from opendive_daemon.workflow_replay import (
     _fill_param,
     _run_compiled_step,
@@ -43,8 +44,8 @@ QUARANTINE_FAILURE_LIMIT = 2
 
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SAFE_URL_RE = re.compile(r"^https?://[^\s]{3,500}$", re.IGNORECASE)
-_LEAD_FILLER_RE = re.compile(r"^(?:(?:hey\s+opendive|opendive|ok(?:ay)?|hey|yo|please|can\s+you|could\s+you|just)\s+)+", re.IGNORECASE)
-_TRAIL_FILLER_RE = re.compile(r"(?:\s+(?:please|thanks|thank\s+you|for\s+me))?[.!?\s]*$", re.IGNORECASE)
+_LEAD_FILLER_RE = re.compile(r"^(?:(?:hey\s+opendive|opendive|ok(?:ay)?|hey|yo|please|can\s+you|could\s+you|would\s+you|just|go\s+ahead\s+and)\s+)+", re.IGNORECASE)
+_TRAIL_FILLER_RE = re.compile(r"(?:\s+(?:please|thanks|thank\s+you|for\s+me|right\s+now|again))?[.!?\s]*$", re.IGNORECASE)
 _SELF_CONTAINED_START = frozenset({"open_url", "open_app", "focus_app"})
 
 
@@ -91,6 +92,8 @@ class CompiledStep(BaseModel):
     submit: bool = False
     rel_x: float | None = Field(default=None, ge=0.0, le=1.0)
     rel_y: float | None = Field(default=None, ge=0.0, le=1.0)
+    icon_id: str = Field(default="", max_length=80)
+    anchor_text: str = Field(default="", max_length=120)
     wait_ms: int = Field(default=0, ge=0, le=1500)
 
     @model_validator(mode="after")
@@ -186,6 +189,24 @@ def record_visual_step_for_compiler(
         kind: CompiledAction = "dom_type" if label else "type_xy"
         if kind == "dom_type" or (rel_x is not None and rel_y is not None):
             recorded.append({"action": kind, "target": label, "value": step.text, "submit": bool(step.submit), "rel_x": rel_x, "rel_y": rel_y, "wait_ms": 120})
+
+
+def attach_anchors_to_last_step(
+    recorded: list[dict[str, Any]],
+    *,
+    icon_id: str = "",
+    anchor_text: str = "",
+) -> None:
+    """Attach learned visual icon patch ID and/or G-Buffer text anchor to the most recent recorded click/type."""
+    if not recorded:
+        return
+    last = recorded[-1]
+    if last.get("action") not in {"dom_click", "dom_type", "click_xy", "type_xy"}:
+        return
+    if icon_id:
+        last["icon_id"] = icon_id[:80]
+    if anchor_text and not _sg.is_destructive_target(anchor_text, action=str(last.get("action") or "")):
+        last["anchor_text"] = anchor_text[:120]
 
 
 def _parameterize_steps(norm_key: str, raw_steps: list[dict[str, Any]]) -> tuple[str, str, list[dict[str, Any]]]:
@@ -296,6 +317,7 @@ class WorkflowStore:
             if len(self._workflows) > MAX_STORED_WORKFLOWS:
                 self._workflows.pop(min(self._workflows.values(), key=lambda w: w.last_used_at).workflow_id, None)
             self._save_locked()
+            log_diag(f"workflow_compiled: steps={len(wf.steps)}")
             return wf
 
     def match(self, utterance: str, *, app_id: str = "", url: str = "") -> tuple[CompiledWorkflow, dict[str, str]] | None:
@@ -355,7 +377,7 @@ class WorkflowStore:
 
 __all__ = [
     "CompiledAction", "CompiledStep", "CompiledWorkflow", "WorkflowStore",
-    "_fill_param", "_run_compiled_step",
+    "_fill_param", "_run_compiled_step", "attach_anchors_to_last_step",
     "default_workflow_store_path", "extract_etld_scope", "normalize_utterance_key",
     "record_visual_step_for_compiler", "replay_compiled_workflow",
 ]

@@ -93,9 +93,27 @@ async def run_direct_hit_stage_for_loop(
             decompose_multi_step_plan,
             is_interactive_game_goal,
         )
+        from opendive_daemon.gbuffer_live import refresh_gbuffer_for_visual_step
 
         if not is_interactive_game_goal(utterance) and len(decompose_multi_step_plan(utterance)) < 2:
             snap = loop.desktop_gbuffer.snapshot()
+            spec = getattr(loop, "speculative_capture", None)
+            if not snap.elements and spec is not None and hasattr(spec, "peek_fresh"):
+                fresh = spec.peek_fresh()
+                if fresh is not None and getattr(fresh, "base_img", None) is not None:
+                    await refresh_gbuffer_for_visual_step(
+                        gbuffer=loop.desktop_gbuffer,
+                        probe=active_probe,
+                        active_app=active_probe.active_app or "",
+                        config=loop.config,
+                        adapter=loop._adapter,
+                        win_native_rpc=loop.win_native_rpc,
+                        browser_bridge=getattr(loop, "browser_bridge", None),
+                        image=fresh.base_img,
+                        window_bounds=fresh.captured.window_bounds,
+                        visual_redactor_ready=bool(getattr(loop, "visual_redactor_ready", False)),
+                    )
+                    snap = loop.desktop_gbuffer.snapshot()
             tr_res = await tiny_router.try_route_and_execute(
                 utterance,
                 active_probe,

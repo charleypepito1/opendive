@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from opendive_daemon import v36_runtime_wiring as _v36
 from opendive_daemon.agent_backends import AgentRunResult
+from opendive_daemon.diag_log import log_diag
 from opendive_os import native_actions as _na
 from opendive_os.base import OSAdapter
 from opendive_protocol import events as _ev
@@ -29,9 +30,74 @@ def _fill_param(text: str, params: Mapping[str, str]) -> str:
     return out
 
 
+async def _resolve_resilient_point(
+    step: CompiledStep,
+    target: str,
+    *,
+    icon_cache: Any | None,
+    desktop_gbuffer: Any | None,
+) -> tuple[tuple[float, float] | None, str]:
+    """Resolve click/type target locally via (1) icon_cache template, (2) live G-Buffer/OCR, (3) rel_xy."""
+    from opendive_mcp.vision_tier3 import capture_active_window_ram
+
+    cap = None
+    with contextlib.suppress(Exception):
+        cap = await asyncio.to_thread(capture_active_window_ram, None)
+    b = getattr(cap, "window_bounds", None) if cap is not None else None
+    img = getattr(cap, "image", None) if cap is not None else None
+
+    # 1. Visual template match (~25 ms, survives window moves, resizes, and Light/Dark switches).
+    if step.icon_id and icon_cache is not None and img is not None and callable(getattr(icon_cache, "get_by_id", None)):
+        from opendive_daemon.icon_cache import match_icon_in_image
+
+        entry = icon_cache.get_by_id(step.icon_id)
+        if entry is not None:
+            wb_t = (b.x, b.y, b.width, b.height) if b is not None else None
+            m = await asyncio.to_thread(match_icon_in_image, img, entry, window_bounds=wb_t)
+            if m.matched:
+                return (m.center_xy, f"icon:{entry.label}")
+
+    # 2. Live G-Buffer or Apple Vision RAM OCR text anchor match (~35 ms, works on native non-browser apps).
+    anchor = (step.anchor_text or target).strip()
+    if anchor:
+        if desktop_gbuffer is not None:
+            from opendive_daemon.desktop_gbuffer import query_snapshot_candidates
+
+            cands = query_snapshot_candidates(desktop_gbuffer.snapshot(), anchor, limit=1, include_disabled=False)
+            if cands and cands[0][1] >= 0.84:
+                return (cands[0][0].center, f"gbuf:{cands[0][0].label}")
+        if img is not None and b is not None:
+            from rapidfuzz import fuzz
+
+            from opendive_daemon.desktop_gbuffer import normalize_label
+            from opendive_os.native_ocr import scan_screen_native_ocr
+
+            ocr = await asyncio.to_thread(scan_screen_native_ocr, image=img, window_bounds=(b.x, b.y, b.width, b.height))
+            want = normalize_label(anchor)
+            if ocr.ok and want:
+                best_pt: tuple[float, float] | None = None
+                best_sc = 0.0
+                for el in ocr.elements:
+                    cand_lbl = normalize_label(el.text)
+                    if not cand_lbl:
+                        continue
+                    sc = 1.0 if cand_lbl == want else (float(fuzz.ratio(want, cand_lbl)) / 100.0)
+                    if sc > best_sc and sc >= 0.86:
+                        best_sc = sc
+                        best_pt = el.center
+                if best_pt is not None:
+                    return (best_pt, f"ocr:{anchor}")
+
+    # 3. Relative window-fraction fallback.
+    if step.rel_x is not None and step.rel_y is not None and b is not None and b.width > 0 and b.height > 0:
+        return ((b.x + step.rel_x * b.width, b.y + step.rel_y * b.height), "rel_xy")
+    return (None, "unresolved")
+
+
 async def _run_compiled_step(
     step: CompiledStep, params: Mapping[str, str], *, probe: ContextProbe,
     config: OpenDiveConfig, adapter: OSAdapter | None, browser_bridge: Any | None,
+    icon_cache: Any | None = None, desktop_gbuffer: Any | None = None,
 ) -> tuple[bool, str]:
     target = _fill_param(step.target, params)
     value = _fill_param(step.value, params)
@@ -75,6 +141,9 @@ async def _run_compiled_step(
                 res = await browser_bridge.call("click_text", {"query": target}, timeout_s=1.5, safety=config.safety, probe=probe)
                 if isinstance(res, dict) and res.get("clicked"):
                     return (True, f"Clicked '{target}' via DOM")
+        pt, via = await _resolve_resilient_point(step, target, icon_cache=icon_cache, desktop_gbuffer=desktop_gbuffer)
+        if pt is not None and (click_res := await asyncio.to_thread(_na.click_point, pt[0], pt[1])).ok:
+            return (True, f"Clicked '{target or via}' via {via}")
         return (False, f"dom_click_missed:{target}")
     if act == "dom_type":
         if browser_bridge is not None and getattr(browser_bridge, "is_connected", False):
@@ -82,20 +151,26 @@ async def _run_compiled_step(
                 res = await browser_bridge.type_text(value, query=target or None, submit=step.submit, probe=probe, safety=config.safety, timeout_s=2.0)
                 if isinstance(res, dict) and (res.get("ok") or res.get("typed")):
                     return (True, f"Typed '{value[:32]}' via DOM")
+        pt, via = await _resolve_resilient_point(step, target, icon_cache=icon_cache, desktop_gbuffer=desktop_gbuffer)
+        if pt is not None and adapter is not None and (await asyncio.to_thread(_na.click_point, pt[0], pt[1])).ok:
+            await asyncio.sleep(0.05)
+            t_res = await asyncio.to_thread(adapter.inject_text, value)
+            if t_res.ok:
+                if step.submit:
+                    await asyncio.sleep(0.04)
+                    await asyncio.to_thread(_na.press_hotkey, "enter")
+                return (True, f"Typed '{value[:32]}' via {via}")
         return (False, f"dom_type_missed:{target}")
-    if act in {"click_xy", "type_xy"} and step.rel_x is not None and step.rel_y is not None:
-        from opendive_mcp.vision_tier3 import capture_active_window_ram
-
-        cap = await asyncio.to_thread(capture_active_window_ram, None)
-        b = getattr(cap, "window_bounds", None)
-        if b is None or b.width <= 0 or b.height <= 0:
+    if act in {"click_xy", "type_xy"}:
+        pt, via = await _resolve_resilient_point(step, target, icon_cache=icon_cache, desktop_gbuffer=desktop_gbuffer)
+        if pt is None:
             return (False, f"{act}_missing_bounds")
-        cx, cy = b.x + step.rel_x * b.width, b.y + step.rel_y * b.height
+        cx, cy = pt
         click_res = await asyncio.to_thread(_na.click_point, cx, cy)
         if not click_res.ok:
             return (False, click_res.message)
         if act == "click_xy":
-            return (True, f"Clicked ({cx:.0f},{cy:.0f})")
+            return (True, f"Clicked ({cx:.0f},{cy:.0f}) via {via}")
         if adapter is None:
             return (False, "no_adapter")
         await asyncio.sleep(0.05)
@@ -105,7 +180,7 @@ async def _run_compiled_step(
         if step.submit:
             await asyncio.sleep(0.04)
             await asyncio.to_thread(_na.press_hotkey, "enter")
-        return (True, f"Typed '{value[:32]}' at ({cx:.0f},{cy:.0f})")
+        return (True, f"Typed '{value[:32]}' at ({cx:.0f},{cy:.0f}) via {via}")
     return (False, f"unsupported_replay_step:{act}")
 
 
@@ -113,6 +188,7 @@ async def replay_compiled_workflow(
     workflow: CompiledWorkflow, params: Mapping[str, str], *, probe: ContextProbe,
     config: OpenDiveConfig, adapter: OSAdapter | None, browser_bridge: Any | None,
     emit: Callable[[Any], None], abort_check: Callable[[], bool] | None = None, dry_run: bool = False,
+    icon_cache: Any | None = None, desktop_gbuffer: Any | None = None,
 ) -> AgentRunResult | None:
     """Deterministically replay a compiled workflow at $0 LLM cost; return None to fall back cleanly."""
     if _sg.check_blindfold(probe, _sg.blindfold_config_from_safety(config.safety)).blocked:
@@ -138,7 +214,7 @@ async def replay_compiled_workflow(
                 if _sg.check_blindfold(live_p, _sg.blindfold_config_from_safety(config.safety)).blocked:
                     return AgentRunResult(status="blocked", message="Blocked by sensitive_app_blindfold", tier=ExecutionTier.TIER0, steps_taken=idx - 1, history=history)
         emit(_ev.StatusUpdateEvent(phase="acting", detail=f"Replaying step {idx}/{len(workflow.steps)} ($0)", step_index=idx, total_steps=len(workflow.steps)))
-        ok, desc = await _run_compiled_step(step, params, probe=probe, config=config, adapter=adapter, browser_bridge=browser_bridge)
+        ok, desc = await _run_compiled_step(step, params, probe=probe, config=config, adapter=adapter, browser_bridge=browser_bridge, icon_cache=icon_cache, desktop_gbuffer=desktop_gbuffer)
         if not ok:
             return None
         history.append(desc)
@@ -146,5 +222,6 @@ async def replay_compiled_workflow(
             await asyncio.sleep(min(step.wait_ms, 500) / 1000.0)
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    log_diag(f"workflow_replayed: id={workflow.workflow_id} steps={len(workflow.steps)} ms={elapsed_ms:.1f}")
     msg = f"Replayed learned workflow ({len(workflow.steps)} steps, $0, {elapsed_ms:.0f} ms)"
-    return AgentRunResult(status="ok", message=msg, tier=ExecutionTier.TIER0, steps_taken=len(workflow.steps), history=history)
+    return AgentRunResult(status="ok", message=msg, tier=ExecutionTier.TIER0, steps_taken=len(workflow.steps), history=history, model_calls=0)

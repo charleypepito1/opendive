@@ -307,7 +307,7 @@ class LiveAgentLoop:
             replayed = await _wc.replay_compiled_workflow(
                 wf, wf_params, probe=probe, config=self.config, adapter=self._adapter,
                 browser_bridge=self.browser_bridge, emit=self._emit, abort_check=abort_check,
-                dry_run=(mode == ev.ExecutionMode.DRY_RUN),
+                dry_run=(mode == ev.ExecutionMode.DRY_RUN), icon_cache=self.icon_cache, desktop_gbuffer=self.desktop_gbuffer,
             )
             if replayed is not None:
                 if replayed.status == "ok":

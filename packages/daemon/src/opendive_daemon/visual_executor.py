@@ -341,7 +341,7 @@ class VisualActionExecutor:
                 live_app = raw_live if (raw_live and "opendive" not in raw_live.lower()) else (st.expected_app or (probe.active_app if "opendive" not in (probe.active_app or "").lower() else ""))
                 live_tab, _ = await asyncio.gather(
                     _va.fetch_live_browser_tab(self.browser_bridge, safety=self.config.safety, probe=probe),
-                    _gl.refresh_gbuffer_for_visual_step(gbuffer=self.desktop_gbuffer, probe=probe, active_app=live_app or "", config=self.config, adapter=self.adapter, win_native_rpc=self.win_native_rpc, browser_bridge=self.browser_bridge, visual_redactor_ready=bool(self.visual_redactor is not None and getattr(self.visual_redactor, "ready", False))),
+                    _gl.refresh_gbuffer_for_visual_step(gbuffer=self.desktop_gbuffer, probe=probe, active_app=live_app or "", config=self.config, adapter=self.adapter, win_native_rpc=self.win_native_rpc, browser_bridge=self.browser_bridge, image=base_img, window_bounds=captured.window_bounds, visual_redactor_ready=bool(self.visual_redactor is not None and getattr(self.visual_redactor, "ready", False))),
                 )
                 curr_snap = self.desktop_gbuffer.snapshot() if self.desktop_gbuffer is not None else None
                 delta_text, delta_count = _sv.build_gbuffer_delta_text(st.world_state.prev_gbuffer_snap, curr_snap, transform=st.world_state.prev_transform)

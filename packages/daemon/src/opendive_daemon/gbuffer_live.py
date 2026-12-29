@@ -95,24 +95,56 @@ async def refresh_gbuffer_for_visual_step(
     adapter: OSAdapter | None = None,
     win_native_rpc: WinNativeRpcClient | None = None,
     browser_bridge: Any | None = None,
+    image: Any | None = None,
+    window_bounds: Any | None = None,
+    visual_detector: Any | None = None,
     visual_redactor_ready: bool = False,
-    timeout_s: float = 0.22,
+    timeout_s: float = 0.25,
 ) -> None:
-    """Refresh ``DesktopGBuffer`` in parallel (DOM + Neural Engine OCR / UIA) within a tight latency cap."""
+    """Refresh ``DesktopGBuffer`` in parallel (DOM + Neural Engine OCR / UIA + ONNX visual boxes)."""
     if gbuffer is None:
         return
+    in_test = os.environ.get("OPENDIVE_TEST_MODE") == "1" or "PYTEST_CURRENT_TEST" in os.environ
     want_dom = bool(browser_bridge is not None and getattr(browser_bridge, "is_connected", False) and (not active_app or is_browser_process(active_app)))
-    want_rpc = bool(win_native_rpc is not None and os.environ.get("OPENDIVE_TEST_MODE") != "1")
-    if not want_dom and not want_rpc:
+    want_rpc = bool(win_native_rpc is not None and not in_test)
+    want_img = image is not None and (visual_detector is not None or not in_test)
+    if not want_dom and not want_rpc and not want_img:
         return
 
     eff_probe = probe.model_copy(update={"active_app": active_app or probe.active_app})
     dom_elems: tuple[dict[str, Any], ...] = ()
-    if want_dom:
+    vis_marks: tuple[dict[str, Any], ...] = ()
+
+    async def _run_vis_det() -> tuple[dict[str, Any], ...]:
+        if image is None:
+            return ()
+        det = visual_detector
+        if det is None:
+            from opendive_mcp.gbuffer_vision_onnx import get_default_ui_detector
+
+            det = get_default_ui_detector()
+        if det is None or not getattr(det, "available", True):
+            return ()
+        with contextlib.suppress(Exception):
+            return await asyncio.wait_for(
+                asyncio.to_thread(det.detect_gbuffer_dicts, image, window_bounds=window_bounds),
+                timeout=min(0.18, timeout_s),
+            )
+        return ()
+
+    if want_dom and want_img:
+        dom_elems, vis_marks = await asyncio.gather(
+            fetch_live_dom_elements(browser_bridge, active_app=active_app, safety=config.safety, probe=eff_probe, timeout_s=min(0.14, timeout_s)),
+            _run_vis_det(),
+        )
+    elif want_dom:
         dom_elems = await fetch_live_dom_elements(
             browser_bridge, active_app=active_app, safety=config.safety, probe=eff_probe, timeout_s=min(0.14, timeout_s),
         )
-    if want_rpc or dom_elems:
+    elif want_img:
+        vis_marks = await _run_vis_det()
+
+    if want_rpc or dom_elems or vis_marks or (want_img and not in_test):
         with contextlib.suppress(Exception):
             await asyncio.wait_for(
                 asyncio.to_thread(
@@ -122,11 +154,44 @@ async def refresh_gbuffer_for_visual_step(
                     config=config,
                     adapter=adapter,
                     win_native_rpc=win_native_rpc if want_rpc else None,
+                    image=image if (want_img and not in_test) else None,
+                    window_bounds=window_bounds if (want_img and not in_test) else None,
                     dom_elements=dom_elems,
+                    mog_marks=vis_marks,
                     visual_redactor_ready=visual_redactor_ready,
                 ),
                 timeout=timeout_s,
             )
+
+
+def find_gbuffer_anchor_at_point(
+    gbuffer: DesktopGBuffer | None,
+    logical_xy: tuple[float, float] | None,
+    *,
+    max_dist_px: float = 48.0,
+) -> str:
+    """Return the best G-Buffer text/DOM/visual label containing or closest to ``logical_xy``."""
+    if gbuffer is None or logical_xy is None:
+        return ""
+    px, py = logical_xy
+    best_lbl, best_rank = "", (2, 1e9)
+    for el in gbuffer.snapshot().elements:
+        lbl = (el.label or "").strip()
+        if not lbl or lbl == "[REDACTED]" or len(lbl) > 80:
+            continue
+        x, y, w, h = el.bounds
+        if w <= 1.0 or h <= 1.0:
+            continue
+        inside = (x - 4.0) <= px <= (x + w + 4.0) and (y - 4.0) <= py <= (y + h + 4.0)
+        cx, cy = x + w * 0.5, y + h * 0.5
+        dist = ((cx - px) ** 2 + (cy - py) ** 2) ** 0.5
+        if not inside and dist > max_dist_px:
+            continue
+        src_pri = 0 if el.source in {"dom", "uia", "ax"} else (1 if el.source == "ocr" else 2)
+        rank = (0 if inside else 1, src_pri * 100.0 + dist)
+        if rank < best_rank:
+            best_rank, best_lbl = rank, lbl
+    return best_lbl
 
 
 def format_gbuffer_for_vlm(
@@ -162,7 +227,8 @@ def format_gbuffer_for_vlm(
         if not (0.0 <= nx <= 1000.0 and 0.0 <= ny <= 1000.0):
             continue
         lbl = el.label.replace('"', "'")[:64]
-        line = f'- [{el.source}:{el.role}] "{lbl}" @({round(nx)}, {round(ny)})' + (" [disabled]" if not el.enabled else "")
+        src_tag = "vis" if el.source == "mog" else el.source
+        line = f'- [{src_tag}:{el.role}] "{lbl}" @({round(nx)}, {round(ny)})' + (" [disabled]" if not el.enabled else "")
         if total_len + len(line) + 1 > _MAX_PROMPT_CHARS:
             break
         lines.append(line)
@@ -179,6 +245,7 @@ def format_gbuffer_for_vlm(
 __all__ = [
     "extract_dom_gbuffer_elements",
     "fetch_live_dom_elements",
+    "find_gbuffer_anchor_at_point",
     "format_gbuffer_for_vlm",
     "refresh_gbuffer_for_visual_step",
 ]
