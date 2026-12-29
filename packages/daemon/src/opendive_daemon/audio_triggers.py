@@ -17,6 +17,14 @@ def sync_confirm_mic(runner: AudioPipelineRunner, awaiting: bool) -> bool:
     """Auto-listen with the mic while ``AWAITING_CONFIRM`` so the user can say 'Yes, do it' or 'Cancel'."""
     if not awaiting:
         runner._confirm_since_monotonic = None
+        # Cancel any in-flight confirm-mic STT chunk immediately so stale audio can never
+        # fire spoken_steer after the user clicks Approve and cancel their approved action!
+        if runner.finalizer_worker is not None:
+            runner.finalizer_worker.cancel_pending()
+        if hasattr(runner.speech_branch, "reset"):
+            runner.speech_branch.reset()  # type: ignore[union-attr]
+        with runner._mic_lock:
+            runner._mic_session_gen += 1
         if runner.daemon.fsm.state not in {DaemonState.ARMED, DaemonState.DICTATING}:
             runner.close_mic_if_trigger_only("confirm_resolved")
         return False

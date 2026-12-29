@@ -268,7 +268,7 @@ class AudioPipelineRunner:
                 else:
                     self._armed_since_monotonic = None
                     if cur_state == DaemonState.AWAITING_CONFIRM:
-                        if self._confirm_since_monotonic is not None and (time.monotonic() - self._confirm_since_monotonic) >= 35.0:
+                        if self._confirm_since_monotonic is not None and (time.monotonic() - self._confirm_since_monotonic) >= 15.0:
                             self._confirm_since_monotonic = None
                             close_mic_reason = "confirm_mic_timeout"
                     else:
@@ -293,6 +293,8 @@ class AudioPipelineRunner:
             self.daemon.on_abort(abort_reason)
         if close_mic_reason is not None:
             self.close_mic_if_trigger_only(close_mic_reason)
+            if close_mic_reason == "confirm_mic_timeout" and self.daemon.fsm.state == DaemonState.AWAITING_CONFIRM and self.daemon.on_event is not None:
+                self.daemon.on_event(StatusUpdateEvent(phase="idle", detail="Click Yes or Cancel"))
         if exec_interrupt_utt is not None:
             self.daemon.on_utterance(exec_interrupt_utt, TriggerSource.VOICE)
             if self.daemon.fsm.state == DaemonState.ARMED:

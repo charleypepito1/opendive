@@ -109,7 +109,7 @@ class SttFinalizerWorker:
         self._queue: deque[FinalizationJob] = deque()
         self._thread: threading.Thread | None = None
         self._stopped = self._running_job = False
-        self._next_job_id = self._dropped_count = self._completed_count = 0
+        self._next_job_id = self._dropped_count = self._completed_count = self._cancel_gen = 0
 
     @property
     def in_flight(self) -> bool:
@@ -174,8 +174,9 @@ class SttFinalizerWorker:
             return True
 
     def cancel_pending(self) -> int:
-        """Drop all queued (not yet running) finalization jobs."""
+        """Drop all queued finalization jobs and suppress any currently in-flight job's callback."""
         with self._cond:
+            self._cancel_gen += 1
             dropped = len(self._queue)
             self._queue.clear()
             self._dropped_count += dropped
@@ -215,10 +216,15 @@ class SttFinalizerWorker:
                 if not self._queue and self._stopped:
                     return
                 job = self._queue.popleft()
+                job_gen = self._cancel_gen
                 self._running_job = True
             queue_wait_ms = max(0.0, (time.monotonic() - job.enqueued_at) * 1000.0)
             try:
                 raw_text, stt_ms = job.finalize_fn()
+                with self._cond:
+                    if job_gen != self._cancel_gen:
+                        self._dropped_count += 1
+                        continue
                 cleaned, _ = strip_goodbye_word(raw_text)
                 if cleaned:
                     res = UtteranceResult(

@@ -274,12 +274,18 @@ async def run_ws_server_loop(
             t_cmd.add_done_callback(bg_tasks.discard)
         elif isinstance(event, ev.ConfirmDecisionEvent):
             if audio_runner_ref[0] is not None:
-                # Close confirm mic asynchronously so clicking "Yes, do it" executes immediately (~0ms vs 2s stall).
+                # Immediately discard pending confirm-mic STT before closing hardware asynchronously.
+                if audio_runner_ref[0].finalizer_worker is not None:
+                    audio_runner_ref[0].finalizer_worker.cancel_pending()
                 t_mic = asyncio.create_task(asyncio.to_thread(audio_runner_ref[0].sync_confirm_mic, False))
                 bg_tasks.add(t_mic)
                 t_mic.add_done_callback(bg_tasks.discard)
-            await asyncio.to_thread(daemon.confirm_red, event.action_id, approved=(event.decision == "approve"))
-            broadcast_runtime_settings()
+            async def _run_confirm_decision(act_id: str = event.action_id, ok_flag: bool = (event.decision == "approve")) -> None:
+                await asyncio.to_thread(daemon.confirm_red, act_id, approved=ok_flag)
+                broadcast_runtime_settings()
+            t_conf = asyncio.create_task(_run_confirm_decision())
+            bg_tasks.add(t_conf)
+            t_conf.add_done_callback(bg_tasks.discard)
         elif isinstance(event, ev.AbortRequestEvent):
             circle_listen.clear()
             micro_acks.stop()

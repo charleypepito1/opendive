@@ -286,11 +286,16 @@ class DuplexAudioStream:
     def _close_stream_locked(self) -> None:
         stream, self._stream = self._stream, None
         if stream is not None:
-            # Prefer Pa_AbortStream on real sounddevice streams so CoreAudio never hangs draining playback.
-            with contextlib.suppress(Exception):
-                (abort_fn() if callable(abort_fn := getattr(stream, "abort", None)) else stream.stop())
-            with contextlib.suppress(Exception):
-                stream.close()
+            def _teardown() -> None:
+                with contextlib.suppress(Exception):
+                    (abort_fn() if callable(abort_fn := getattr(stream, "abort", None)) else stream.stop())
+                with contextlib.suppress(Exception):
+                    stream.close()
+            if self._stream_factory is _default_stream_factory:
+                t = threading.Thread(target=_teardown, name="opendive-audio-close", daemon=True)
+                t.start(); t.join(timeout=1.2)  # noqa: E702
+            else:
+                _teardown()
         self.clear_frames()
 
     def start(self) -> tuple[AudioDeviceInfo, AudioDeviceInfo]:

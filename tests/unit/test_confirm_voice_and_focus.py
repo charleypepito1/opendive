@@ -231,3 +231,31 @@ def test_macos_restore_non_hud_focus_prefers_live_app_over_stale_and_uses_fast_a
     assert activated == ["Discord"]
     assert _na.last_remembered_window_title() == "Discord"
 
+
+def test_cancel_pending_suppresses_in_flight_confirm_stt_result() -> None:
+    import threading
+
+    from opendive_audio.finalizer_worker import SttFinalizerWorker
+
+    started = threading.Event()
+    release = threading.Event()
+    delivered: list[str] = []
+
+    worker = SttFinalizerWorker(on_utterance=lambda u: delivered.append(u.text))
+    try:
+        def _slow_stt() -> tuple[str, float]:
+            started.set()
+            release.wait(timeout=2.0)
+            return ("stale confirm audio", 120.0)
+
+        worker.submit(_slow_stt)
+        assert started.wait(timeout=1.0)
+        # User clicks "Yes, do it" while STT is still running -> cancel_pending MUST suppress callback!
+        worker.cancel_pending()
+        release.set()
+        assert worker.drain(timeout_s=2.0)
+        assert delivered == []
+    finally:
+        worker.stop(timeout_s=1.0)
+
+
